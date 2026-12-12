@@ -6,6 +6,12 @@ Notable user-facing changes are recorded here using
 
 ## [Unreleased]
 
+### Fixed
+
+- Simulation traces now agree with the reported merge count when fractional
+  delays put a review completion at the cutoff. The review consumes service
+  but remains unresolved.
+
 ## [0.1.1] - 2026-10-31
 
 First PyPI release. Version 0.1.0 was published on GitHub and TestPyPI only.

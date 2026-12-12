@@ -135,8 +135,20 @@ in-progress and unresolved counts; closed outcomes balance the conservation
 ledger rather than disappearing from reporting. Reviewer accounting separates
 active seconds from clipped duty seconds.
 Internal event arithmetic is exact; public times and durations remain floats.
+If an event's time rounds to the horizon in the trace, the engine censors it.
+Even the nearest representable time before the horizon remains in the run.
 The runner remains a Python API, while the persisted `simulate` and `report`
 commands resolve and render its versioned artifacts without network access.
+
+To check the cutoff by hand, take three synthetic pull requests ready at 0.3 s.
+After 0.7 s of concurrent verification, all three queue at 1 s. One reviewer
+works continuously for 10 s per review, with immediate merges. The scheduled
+completions are 11, 21 and 31 s. At a 21 s cutoff, the second review consumes
+all 10 s but its completion falls outside the run. The third never starts.
+At 22 s, the second has merged and the third has consumed 1 s. In both runs
+the waits total 0 + 10 + 20 = 30 PR-seconds, so the time-average queue lengths
+are 30/21 and 30/22. Reproduce both comparisons from a checkout with
+`uv run pytest -q tests/unit/simulation/metrics_test.py::test_saturated_fifo_cutoff`.
 
 v0.1.0 models a **CI-before-review, one-required-review** workflow with a single
 central FIFO queue. It does not reproduce repositories that review in parallel

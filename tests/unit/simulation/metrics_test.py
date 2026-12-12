@@ -1,5 +1,6 @@
 """Hand-computed measurement ledgers, including carry-in and censored work."""
 
+import math
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -46,6 +47,47 @@ def test_hand_computed_window() -> None:
     assert all_work.unresolved_share == Metric(0.5)
     assert cohort.unresolved_share == Metric(2 / 3)
     assert all_work.requested_changes == all_work.unreviewed_merges == 0
+
+
+@pytest.mark.parametrize("end, merges, last_start", [(21, 1, None), (22, 2, 21)])
+def test_saturated_fifo_cutoff(end: int, merges: int, last_start: int | None) -> None:
+    span = UTCInterval(START, START + timedelta(seconds=end))
+    result = run_fifo(
+        tuple(PullRequest(key, "author", WorkOrigin.HUMAN, 0.3) for key in "ABC"),
+        (Reviewer("r", (span,)),),
+        span=span,
+        service_seconds=10,
+        loops=RevisionLoops(verification_seconds=0.7),
+        measurement=MetricWindow(0, end, 10, 1),
+    )
+    assert result.metrics is not None
+    metrics = result.metrics.all_work
+    final = result.boundaries[-1]
+    assert final.merges == metrics.merges == merges
+    assert final.unresolved == metrics.wip_end == 3 - merges
+    assert [p.first_review_at for p in result.pull_requests] == [1, 11, last_start]
+    assert [p.first_review_completed_at for p in result.pull_requests] == [11, last_start, None]
+    assert [p.active_review_seconds for p in result.pull_requests] == [10, 10, end - 21]
+    assert metrics.queue_wait_seconds == 0 + 10 + 20
+    assert metrics.queue_time_average == 30 / end
+
+
+def test_only_the_completion_rounding_to_the_cutoff_is_censored() -> None:
+    span = UTCInterval(START, START + timedelta(seconds=10))
+    result = run_fifo(
+        (PullRequest("A", "a", WorkOrigin.HUMAN, math.nextafter(8.7, 0)), PullRequest("B", "a", WorkOrigin.HUMAN, 8.7)),
+        (Reviewer("r1", (span,)), Reviewer("r2", (span,))),
+        span=span,
+        service_seconds=1,
+        loops=RevisionLoops(verification_seconds=0.3),
+        measurement=MetricWindow(0, 10, 1, 0),
+    )
+    earlier, tied = result.pull_requests
+    assert earlier.first_review_completed_at == earlier.terminal_at == math.nextafter(10, 0)
+    assert tied.censored and tied.first_review_completed_at is None
+    assert result.metrics is not None
+    assert result.boundaries[-1].merges == result.metrics.all_work.merges == 1
+    assert tied.active_review_seconds == result.reviewers[1].active_seconds == 1
 
 
 def test_empty_and_no_completed_review_are_not_zero_latency() -> None:

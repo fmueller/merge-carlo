@@ -272,6 +272,10 @@ def run_fifo(
         now = heapq.heappop(events)
         while events and events[0] == now:
             heapq.heappop(events)
+        # An exact sum can fall just short of the cutoff but round to it in
+        # traces and metrics. Let the horizon event account for the full interval.
+        if now < horizon and float(now) == horizon:
+            continue
         active_assignments = {
             reviewer_id: pr_id
             for reviewer_id, pr_id in assigned.items()
@@ -280,7 +284,7 @@ def run_fifo(
         if meter is not None:
             meter.advance(states, float(previous), float(now), set(active_assignments.values()))
         for reviewer_id, pr_id in active_assignments.items():
-            seconds = now - previous
+            seconds = min(now - previous, service_by_pr[pr_id] - service_used[pr_id])
             service_used[pr_id] += seconds
             total_service[pr_id] += seconds
             states[pr_id] = states[pr_id].consume_review_service(
