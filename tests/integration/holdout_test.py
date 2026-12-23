@@ -1,0 +1,157 @@
+"""A collected fixture repository through evidence preparation and strict validation."""
+
+import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from merge_carlo.cli import app
+from merge_carlo.store import ProjectedStore, WorkspaceKey
+
+pytestmark = pytest.mark.integration
+
+START = datetime(2026, 1, 5, tzinfo=UTC)
+CUTOFF = START + timedelta(weeks=8)
+END = CUTOFF + timedelta(weeks=8)
+
+
+def _respond(request: httpx.Request) -> httpx.Response:
+    """One ready PR a day, reviewed after a day and merged after two, forever."""
+    path = request.url.path
+    if path == "/repos/example/repo":
+        return httpx.Response(200, json={"id": 91})
+    if path.endswith("/pulls"):
+        if request.url.params["state"] == "open":
+            return httpx.Response(200, json=[])
+        rows = []
+        for day in range((END - START).days):
+            created = START + timedelta(days=day, hours=9)
+            merged = (created + timedelta(days=2)).isoformat()
+            rows.append(
+                {
+                    "id": day + 1,
+                    "number": day + 1,
+                    "state": "closed",
+                    "created_at": created.isoformat(),
+                    "updated_at": merged,
+                    "closed_at": merged,
+                    "merged_at": merged,
+                    "draft": False,
+                    "title": "PRIVATE_TITLE",
+                    "user": {"id": 1000 + day, "type": "User", "login": "PRIVATE_LOGIN"},
+                }
+            )
+        return httpx.Response(200, json=rows)
+    number = int(path.split("/")[-2])
+    created = START + timedelta(days=number - 1, hours=9)
+    if path.endswith("/reviews"):
+        submitted = (created + timedelta(days=1)).isoformat()
+        review = {"id": number, "state": "APPROVED", "submitted_at": submitted, "user": {"id": 7, "type": "User"}}
+        return httpx.Response(200, json=[review])
+    merged_event = {"id": number, "event": "merged", "created_at": (created + timedelta(days=2)).isoformat()}
+    return httpx.Response(200, json=[merged_event])
+
+
+def test_collected_dataset_reaches_strict_held_out_validation_and_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(_respond))
+    monkeypatch.setenv("GITHUB_TOKEN", "PRIVATE_TOKEN")
+    key, effort = tmp_path / "key", {"kind": "constant", "seconds": 600}
+    inputs = {
+        "attribution.yaml": yaml.safe_dump({"readiness_policy": "created_at_proxy"}),
+        "assumptions.json": json.dumps(
+            {"review_effort": dict.fromkeys(("human", "ai", "non_ai_automation", "unknown"), effort)}
+        ),
+        "scenarios.yaml": yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "execution": {
+                    "observation_start": CUTOFF.replace(tzinfo=None).isoformat(),
+                    "replications": 20,
+                    "calendars": [
+                        {
+                            "name": "daily",
+                            "timezone": "UTC",
+                            "windows": [
+                                {"name": str(day), "weekday": day, "start": "09:00", "end": "17:00"} for day in range(7)
+                            ],
+                        }
+                    ],
+                    "reviewers": [{"name": "reviewer", "calendar": "daily"}],
+                },
+                "scenarios": [],
+            }
+        ),
+    }
+    for name, text in inputs.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    def run(command: str, *args: object) -> tuple[int, str]:
+        result = CliRunner().invoke(app, [command, *map(str, args)])
+        return result.exit_code, result.output
+
+    code, output = run(
+        "collect", "--repo", "example/repo", "--start", START.isoformat(), "--end", END.isoformat(),
+        "--out", tmp_path / "data", "--workspace", key, "--attribution-config", tmp_path / "attribution.yaml",
+    )  # fmt: skip
+    assert code == 0, output
+    (tmp_path / "reviewers.json").write_text(json.dumps([WorkspaceKey(key).actor(7)]), encoding="utf-8")
+    prepared = tmp_path / "prepared"
+    prepare = (
+        "--dataset", tmp_path / "data/dataset.sqlite", "--workspace", key, "--cutoff", CUTOFF.isoformat(),
+        "--human-reviewers", tmp_path / "reviewers.json", "--assumptions", tmp_path / "assumptions.json",
+        "--scenarios", tmp_path / "scenarios.yaml",
+    )  # fmt: skip
+    code, output = run("prepare-validation", *prepare, "--timezone", "UTC", "--out", prepared)
+    assert code == 0, output
+    assert "56 held-out arrivals; 0 excluded for unknown readiness" in output
+    with ProjectedStore(tmp_path / "data/dataset.sqlite", WorkspaceKey(key), existing_only=True) as store:
+        dataset_hash = store.content_hash(store.manifests()[0].id)
+    assert json.loads((prepared / "replay-evidence.json").read_text())["dataset_content_hash"] == dataset_hash
+
+    # Real elapsed review takes a day, assumed active effort ten minutes: the gate must fail, held out.
+    evidence = prepared / "replay-evidence.json"
+    code, output = run("validate", "--input", evidence, "--out", tmp_path / "validation", "--strict")
+    assert code == 4, output
+    validation = json.loads((tmp_path / "validation/validation.json").read_text())
+    assert (validation["protocol"], validation["status"]) == ("held_out", "fail")
+    assert validation["observed_mature_pull_requests"] == 49
+
+    model = prepared / "model/model.json"
+    code, output = run(
+        "simulate", "--model", model, "--scenarios", tmp_path / "scenarios.yaml", "--out", tmp_path / "x"
+    )
+    assert code == 0, output
+    code, output = run(
+        "report", "--results", tmp_path / "x", "--validation", tmp_path / "validation/validation.json",
+        "--out", tmp_path / "report.md",
+    )  # fmt: skip
+    assert code == 0, output
+    published = b"".join(path.read_bytes() for path in prepared.rglob("*") if path.is_file())
+    assert b"PRIVATE" not in published
+    assert str(tmp_path).encode() not in published
+
+    code, output = run("prepare-validation", *prepare, "--timezone", "Nowhere/Land", "--out", tmp_path / "bad")
+    assert code == 2, output
+
+    with sqlite3.connect(tmp_path / "data/dataset.sqlite") as database:
+        database.execute("UPDATE pull_requests SET payload = '{}' WHERE id = 1")
+    code, output = run("prepare-validation", *prepare, "--timezone", "UTC", "--out", tmp_path / "bad")
+    assert code == 2, output
+
+    code, output = run(
+        "collect", "--repo", "example/repo", "--start", START.isoformat(), "--end", END.isoformat(),
+        "--out", tmp_path / "partial", "--workspace", key, "--attribution-config", tmp_path / "attribution.yaml",
+        "--max-records", 10,
+    )  # fmt: skip
+    assert code == 3, output
+    partial = ("--dataset", tmp_path / "partial/dataset.sqlite", *prepare[2:])
+    code, output = run("prepare-validation", *partial, "--timezone", "UTC", "--out", tmp_path / "bad")
+    assert code == 3, output
+    assert not (tmp_path / "bad").exists()

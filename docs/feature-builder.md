@@ -17,7 +17,9 @@ incomplete or repeated lifecycle histories do not enter arrival templates.
 
 A substantive review is the first submitted approval or changes-requested review
 after readiness by a declared-human non-author. Pending drafts are not
-submissions, and human comment-only submissions have a separate count. An
+submissions, and human comment-only submissions have a separate count. A
+dismissed review counts as substantive at its submission time without a decision,
+because the projected dataset does not retain which decision was dismissed. An
 incomplete review collection cannot establish a first review or fixed-horizon
 outcome. Requested-change prevalence is explicitly labeled, carries its mature
 within-horizon decision denominator, and is not a defect rate.

@@ -48,9 +48,11 @@ Each repository directory contains:
 `summary.md` and `summary.json` link these artifacts. Partial or unavailable
 pull-request, review, or lifecycle collections stop that repository before
 feature construction and calibration; no successful report is fabricated. A
-simulation report is not held-out validation. Preparing replay evidence and
-running `merge-carlo validate --strict` remain separate because v0.1 does not
-infer intervention validity from an in-sample simulation.
+simulation report is not held-out validation. To validate, pass a repository's
+dataset to [`merge-carlo prepare-validation`](validation.md#prepare-evidence-from-a-collected-dataset),
+then run `merge-carlo validate --strict`. The runner's `experiment/` uses a
+different model, so a combined report needs a simulation of the prepared model.
+Neither step establishes intervention validity.
 
 The runner is intended for authorized local release testing. Do not publish the
 dataset, private workspace, reviewer roster, or repository-specific model

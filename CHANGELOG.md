@@ -6,11 +6,30 @@ Notable user-facing changes are recorded here using
 
 ## [Unreleased]
 
+### Added
+
+- Prepare held-out validation from a collected dataset with
+  `merge-carlo prepare-validation`. It splits at an explicit cutoff, calibrates
+  only on history dated before it, and writes evidence for `validate`. Pull
+  requests it cannot replay are counted, and `validate` withholds a verdict when
+  they exceed a fifth of the validation interval. A result remains historical
+  and descriptive. See
+  [validation](docs/validation.md#prepare-evidence-from-a-collected-dataset).
+- `validate` rejects evidence whose replay model, duty or arrivals differ from
+  the hashes it declares, and `report` rejects a validation that names a
+  different calibrated model. Simulate the prepared `model/model.json` when you
+  want one combined report.
+
 ### Fixed
 
+- Calibration now counts a dismissed review at its submission time instead of
+  skipping to a later review. Its original decision is unknown, so it leaves
+  requested-change prevalence.
 - `collect` now records conversions to draft. GitHub's event name was not
   recognized, so they were dropped silently. Collect again to add them to an
   existing dataset.
+- `simulate` loads a calibrated model whose history contains a review or merge in
+  the same second as readiness.
 - Simulation traces now agree with the reported merge count when fractional
   delays put a review completion at the cutoff. The review consumes service
   but remains unresolved.

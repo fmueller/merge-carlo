@@ -13,13 +13,19 @@ from merge_carlo import __version__
 from merge_carlo.artifacts import Evidence, write_experiment
 from merge_carlo.attribution import AttributionConfig
 from merge_carlo.cohort import SourceError, collect_cohort
-from merge_carlo.configuration import export_schemas
+from merge_carlo.configuration import export_schemas, load_scenario_config
 from merge_carlo.demo import demo_experiment
 from merge_carlo.experiment import report as render_saved_report
 from merge_carlo.experiment import simulate as run_simulation
 from merge_carlo.github import GitHubTransport, TransportLimits
-from merge_carlo.inspection import InspectionError, write_inspection
-from merge_carlo.store import ProjectedStore, WorkspaceKey
+from merge_carlo.holdout import (
+    IncompleteCollectionError,
+    prepare_holdout,
+    read_assumptions,
+    read_human_reviewers,
+)
+from merge_carlo.inspection import InspectionError, read_dataset, write_inspection
+from merge_carlo.store import ProjectedStore, WorkspaceKey, dataset_content_hash
 from merge_carlo.validation import load_validation_evidence, run_validation, write_validation
 
 
@@ -249,6 +255,50 @@ def inspect(
         _emit(ctx, "Cannot inspect: invalid or inaccessible dataset/output.", 2)
         raise typer.Exit(code=2) from None
     _emit(ctx, f"Dataset inspection: {out / 'report.md'}")
+
+
+@app.command("prepare-validation")
+def prepare_validation(
+    ctx: typer.Context,
+    dataset: Annotated[Path, typer.Option(help="Projected SQLite dataset from collect.")],
+    workspace: Annotated[Path, typer.Option(help="Private key directory used for that collection.")],
+    cutoff: Annotated[str, typer.Option(help="Timezone-aware training cutoff (ISO 8601); validation starts here.")],
+    timezone: Annotated[str, typer.Option(help="Model timezone for training weeks and weekly merge counts.")],
+    human_reviewers: Annotated[Path, typer.Option(help="JSON array of declared-human reviewer pseudonyms.")],
+    assumptions: Annotated[Path, typer.Option(help="JSON active review-effort assumptions.")],
+    scenarios: Annotated[Path, typer.Option(help="Scenario YAML supplying duty, seed and replications.")],
+    out: Annotated[Path, typer.Option(help="Empty or absent directory for the model and replay evidence.")],
+) -> None:
+    """Split a collected dataset at a cutoff and prepare held-out replay evidence."""
+    try:
+        # Bounds the dataset and revalidates its stored rows, including the single extraction.
+        read_dataset(dataset)
+        with ProjectedStore(dataset, WorkspaceKey(workspace), existing_only=True) as store:
+            manifests = store.manifests()
+            data = store.export(manifests[0].id)
+        record = prepare_holdout(
+            data,
+            dataset_content_hash=dataset_content_hash(data),
+            retrieved_at=manifests[0].retrieved_at,
+            cutoff=datetime.fromisoformat(cutoff),
+            timezone=timezone,
+            human_reviewers=read_human_reviewers(human_reviewers),
+            assumptions=read_assumptions(assumptions),
+            scenarios=load_scenario_config(scenarios),
+            out=out,
+        )
+    except IncompleteCollectionError as exc:
+        _emit(ctx, f"Cannot prepare validation: {exc}.", 3)
+        raise typer.Exit(code=3) from None
+    except (OSError, ValueError, OverflowError) as exc:
+        _emit(ctx, f"Cannot prepare validation: {exc}.", 2)
+        raise typer.Exit(code=2) from None
+    _emit(ctx, f"Held-out evidence: {out / 'replay-evidence.json'}")
+    _emit(
+        ctx,
+        f"{record.validation.included} held-out arrivals; {record.validation.unknown_readiness} excluded for unknown "
+        f"readiness. Calibration evidence: {record.evidence_status}.",
+    )
 
 
 @app.command()

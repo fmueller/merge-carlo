@@ -253,6 +253,11 @@ def _canonical(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def dataset_content_hash(data: dict[str, object]) -> str:
+    """Hash one exported extraction, so a caller can bind exactly what it read."""
+    return hashlib.sha256(_canonical(data).encode()).hexdigest()
+
+
 def project_observation(kind: Kind, raw: dict[str, object]) -> dict[str, object]:
     """Validate and allowlist a transient record; actor pseudonymization is at save."""
     try:
@@ -444,7 +449,7 @@ class ProjectedStore:
                 self._db.execute("ROLLBACK")
 
     def content_hash(self, extraction_id: UUID) -> str:
-        return hashlib.sha256(_canonical(self.export(extraction_id)).encode()).hexdigest()
+        return dataset_content_hash(self.export(extraction_id))
 
     def manifests(self) -> list[Manifest]:
         """Read extraction identities for resume without a persisted page cursor."""

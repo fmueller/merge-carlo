@@ -3,8 +3,10 @@
 import hashlib
 import json
 import math
+import re
 import shutil
 import tempfile
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import median
@@ -15,12 +17,18 @@ import numpy as np
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from pydantic.dataclasses import dataclass
 
-from merge_carlo.calibration import Unavailable
+from merge_carlo.calibration import (
+    ConstantDuration,
+    DurationDistribution,
+    LognormalDuration,
+    Unavailable,
+)
 from merge_carlo.reporting import markdown, wilson
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.engine import Reviewer, RevisionLoops, run_fifo
 from merge_carlo.simulation.randomness import random_stream
+from merge_carlo.simulation.runner import ServiceDistribution
 
 type ValidationStatus = Literal["pass", "fail", "insufficient_evidence"]
 type ValidationProtocol = Literal["held_out", "in_sample_diagnostic"]
@@ -62,13 +70,18 @@ class ValidationThresholds:
     first_review_median_tolerance_seconds: float = 14_400
     weekly_merges_tolerance: float = 2.0
     initialization_backlog_tolerance: float = 5.0
+    max_unplaced_fraction: float = 0.2
 
     def __post_init__(self) -> None:
         if type(self.min_mature_pull_requests) is not int or self.min_mature_pull_requests < 1:
             raise ValueError("minimum mature pull requests must be a positive integer")
         if type(self.min_replications) is not int or self.min_replications < 1:
             raise ValueError("minimum replications must be a positive integer")
-        probabilities = (self.reviewed_share_tolerance, self.merged_share_tolerance)
+        probabilities = (
+            self.reviewed_share_tolerance,
+            self.merged_share_tolerance,
+            self.max_unplaced_fraction,
+        )
         nonnegative = (
             self.first_review_median_tolerance_seconds,
             self.weekly_merges_tolerance,
@@ -91,6 +104,8 @@ class ObservedOutcomes:
     first_review_elapsed_seconds: tuple[float, ...]
     weekly_merge_counts: tuple[int, ...]
     initial_backlog: int
+    initial_backlog_unknown: int = 0
+    arrivals_unplaced: int = 0
 
     def __post_init__(self) -> None:
         for successes, cohort in (
@@ -103,6 +118,8 @@ class ObservedOutcomes:
         _validate_samples(self.first_review_elapsed_seconds, "first-review elapsed times", empty=True)
         _validate_counts(self.weekly_merge_counts, "weekly merge counts")
         _validate_count(self.initial_backlog, "initial backlog")
+        _validate_count(self.initial_backlog_unknown, "unknown initial backlog")
+        _validate_count(self.arrivals_unplaced, "unplaced arrivals")
 
 
 @dataclass(frozen=True, slots=True, config=ConfigDict(extra="forbid"))
@@ -227,6 +244,8 @@ class HeldOutEvidence:
     replay_arrivals_content_hash: str = "0" * 64
     thresholds: ValidationThresholds = ValidationThresholds()
     in_sample_diagnostic: bool = False
+    source_model_content_hash: str | None = None
+    replay_arrivals: int = 0
 
 
 @dataclass(frozen=True, slots=True, config=ConfigDict(extra="forbid"))
@@ -250,7 +269,7 @@ class ReplayDuty:
 class FrozenReplayModel:
     model_version: str
     timezone: str
-    service_seconds: float
+    service_seconds: float | None
     verification_seconds: float = 0
     author_response_seconds: float = 0
     verification_failure_probability: float = 0
@@ -259,6 +278,23 @@ class FrozenReplayModel:
     max_review_visits: int = 100
     max_verification_attempts: int = 100
     coordination_seconds: float = 0
+    review_effort: DurationDistribution | None = None
+
+    def service(self, root_seed: int, replication: int, pr_ids: Iterable[str]) -> float | dict[str, float]:
+        """Return constant service, or active effort sampled with simulate's keyed streams."""
+        effort = self.review_effort
+        if (self.service_seconds is None) == (effort is None):
+            raise ValueError("replay model requires exactly one of service seconds and review effort")
+        if effort is None:
+            assert self.service_seconds is not None
+            return self.service_seconds
+        if isinstance(effort, ConstantDuration):
+            distribution = ServiceDistribution("constant", (effort.seconds,))
+        elif isinstance(effort, LognormalDuration):
+            distribution = ServiceDistribution("lognormal", (effort.median_seconds, effort.sigma))
+        else:
+            distribution = ServiceDistribution("empirical", effort.seconds)
+        return {pr_id: distribution.sample(root_seed, replication, pr_id) for pr_id in pr_ids}
 
     def loops(self) -> RevisionLoops:
         return RevisionLoops(
@@ -288,6 +324,9 @@ class ValidationInput:
     replications: int
     thresholds: ValidationThresholds = ValidationThresholds()
     in_sample_diagnostic: bool = False
+    source_model_content_hash: str | None = None
+    model_content_hash: str | None = None
+    replay_arrivals_content_hash: str | None = None
 
 
 class _ResultModel(BaseModel):
@@ -363,6 +402,9 @@ class ValidationResult(_ResultModel):
     absolute_backlog_forecast_supported: bool
     unsupported: dict[str, Unavailable]
     structural_fit_limitations: tuple[StructuralFitLimitation, ...]
+    source_model_content_hash: str | None = None
+    initial_backlog_unknown: int = Field(default=0, ge=0, strict=True)
+    arrivals_unplaced: int = Field(default=0, ge=0, strict=True)
 
     @model_validator(mode="after")
     def check_structural_fit_limitations(self) -> Self:
@@ -411,8 +453,20 @@ def _validate_split(
         raise ValueError("validation interval overlaps parameter fitting")
 
 
-def load_validation_evidence(path: Path) -> HeldOutEvidence:
-    """Read one bounded, versioned offline validation input."""
+def replay_content_hashes(
+    model: FrozenReplayModel, reviewer_duty: tuple[ReplayDuty, ...], arrivals: tuple[ReplayArrival, ...]
+) -> tuple[str, str]:
+    """Bind the replay model with its reviewer duty, and the exact arrivals."""
+    # Omitting unset fields keeps hashes of constant-service evidence stable.
+    model_value = TypeAdapter(FrozenReplayModel).dump_python(model, mode="json", exclude_none=True)
+    model_value["reviewer_duty"] = TypeAdapter(tuple[ReplayDuty, ...]).dump_python(reviewer_duty, mode="json")
+    return _content_hash(model_value), _content_hash(
+        TypeAdapter(tuple[ReplayArrival, ...]).dump_python(arrivals, mode="json")
+    )
+
+
+def load_validation_input(path: Path) -> ValidationInput:
+    """Read one bounded, versioned offline validation input without replaying it."""
     with path.open("rb") as source:
         payload = source.read(16 * 1024 * 1024 + 1)
     if len(payload) > 16 * 1024 * 1024:
@@ -427,13 +481,17 @@ def load_validation_evidence(path: Path) -> HeldOutEvidence:
     if type(schema_version) is not int or schema_version != 1:
         raise ValueError("unsupported validation evidence schema")
     try:
-        request = TypeAdapter(ValidationInput).validate_json(json.dumps(data), strict=True)
+        return TypeAdapter(ValidationInput).validate_json(json.dumps(data), strict=True)
     except ValueError:
         raise ValueError("invalid validation evidence") from None
-    return replay_held_out(request)
 
 
-def _weekly_counts(event_seconds: tuple[float, ...], start: datetime, end: datetime, timezone: str) -> tuple[int, ...]:
+def load_validation_evidence(path: Path) -> HeldOutEvidence:
+    """Read one validation input and replay its held-out arrivals."""
+    return replay_held_out(load_validation_input(path))
+
+
+def weekly_counts(event_seconds: tuple[float, ...], start: datetime, end: datetime, timezone: str) -> tuple[int, ...]:
     try:
         zone = ZoneInfo(timezone)
     except ZoneInfoNotFoundError:
@@ -529,7 +587,7 @@ def replay_elapsed_delay_benchmark(request: ValidationInput) -> DelayBenchmark:
                     len(merged_mature),
                     float(median(review_delays)) if review_delays else None,
                     len(review_delays),
-                    _weekly_counts(merged_at, start, end, request.model.timezone),
+                    weekly_counts(merged_at, start, end, request.model.timezone),
                     0,
                 ),
                 categories,
@@ -556,6 +614,16 @@ def replay_held_out(request: ValidationInput) -> HeldOutEvidence:
         character not in "0123456789abcdef" for character in request.dataset_content_hash
     ):
         raise ValueError("invalid dataset content hash")
+    if request.source_model_content_hash is not None and not re.fullmatch(
+        r"[0-9a-f]{64}", request.source_model_content_hash
+    ):
+        raise ValueError("invalid source model content hash")
+    model_hash, arrivals_hash = replay_content_hashes(request.model, request.reviewer_duty, request.arrivals)
+    if request.model_content_hash not in (None, model_hash) or request.replay_arrivals_content_hash not in (
+        None,
+        arrivals_hash,
+    ):
+        raise ValueError("replay content does not match its declared hashes")
     start = request.validation_interval_start.astimezone(UTC)
     end = request.validation_interval_end.astimezone(UTC)
     span = UTCInterval(start, end)
@@ -598,7 +666,7 @@ def replay_held_out(request: ValidationInput) -> HeldOutEvidence:
             proposals,
             reviewers,
             span=span,
-            service_seconds=request.model.service_seconds,
+            service_seconds=request.model.service(request.root_seed, replication, (row.pr_id for row in proposals)),
             loops=request.model.loops(),
             coordination_seconds=request.model.coordination_seconds,
             root_seed=request.root_seed,
@@ -630,7 +698,7 @@ def replay_held_out(request: ValidationInput) -> HeldOutEvidence:
                 len(merged),
                 float(median(delays)) if delays else None,
                 len(delays),
-                _weekly_counts(
+                weekly_counts(
                     tuple(
                         pull.terminal_at
                         for pull in result.pull_requests
@@ -643,9 +711,6 @@ def replay_held_out(request: ValidationInput) -> HeldOutEvidence:
                 0,
             )
         )
-    model_value = TypeAdapter(FrozenReplayModel).dump_python(request.model, mode="json")
-    model_value["reviewer_duty"] = TypeAdapter(tuple[ReplayDuty, ...]).dump_python(request.reviewer_duty, mode="json")
-    arrivals_value = TypeAdapter(tuple[ReplayArrival, ...]).dump_python(request.arrivals, mode="json")
     benchmark = replay_elapsed_delay_benchmark(request)
     return HeldOutEvidence(
         request.model.model_version,
@@ -657,10 +722,12 @@ def replay_held_out(request: ValidationInput) -> HeldOutEvidence:
         request.observed,
         tuple(replayed),
         benchmark,
-        _content_hash(model_value),
-        _content_hash(arrivals_value),
+        model_hash,
+        arrivals_hash,
         request.thresholds,
         request.in_sample_diagnostic,
+        request.source_model_content_hash,
+        len(request.arrivals),
     )
 
 
@@ -805,7 +872,19 @@ def run_validation(evidence: HeldOutEvidence) -> ValidationResult:
         flags.append("too_few_defined_first_review_replications")
     if any(not row.reviewed_mature_pull_requests or not row.merged_mature_pull_requests for row in replications):
         flags.append("empty_replay_mature_cohort")
+    unplaced = observed.arrivals_unplaced
+    if unplaced > evidence.thresholds.max_unplaced_fraction * (unplaced + evidence.replay_arrivals):
+        flags.append("excessive_unplaced_arrivals")
+    simulated_backlog = _quantiles(tuple(float(row.initial_backlog) for row in replications))
     evaluate = not flags
+    undetermined = False
+    if observed.initial_backlog_unknown and simulated_backlog.value is not None:
+        low = observed.initial_backlog - simulated_backlog.value
+        high = low + observed.initial_backlog_unknown
+        smallest = max(low, -high, 0)
+        undetermined = smallest <= evidence.thresholds.initialization_backlog_tolerance < max(abs(low), abs(high))
+        if undetermined:
+            flags.append("undetermined_initial_backlog")
 
     reviewed = _gate(
         "reviewed_within_48_hours_share",
@@ -867,19 +946,21 @@ def run_validation(evidence: HeldOutEvidence) -> ValidationResult:
             high=float(observed.initial_backlog),
             sample_size=1,
         ),
-        _quantiles(tuple(float(row.initial_backlog) for row in replications)),
+        simulated_backlog,
         1,
         tuple(1 for _ in replications),
         evidence.thresholds.initialization_backlog_tolerance,
-        evaluate,
+        evaluate and not undetermined,
     )
     gates = (reviewed, merged, review_elapsed, weekly_merges, initialization)
-    if flags:
-        status: ValidationStatus = "insufficient_evidence"
+    # An undetermined backlog withholds its own gate, never a definite failure elsewhere.
+    # Every other flag withholds all gates, so none of them can fail.
+    if any(gate.passed is False for gate in gates):
+        status: ValidationStatus = "fail"
     elif all(gate.passed for gate in gates):
         status = "pass"
     else:
-        status = "fail"
+        status = "insufficient_evidence"
     discrepancy = Estimate(
         value=initialization.absolute_error,
         low=None if initialization.absolute_error is None else initialization.absolute_error,
@@ -916,6 +997,9 @@ def run_validation(evidence: HeldOutEvidence) -> ValidationResult:
             for name in ("defect_escape_rate", "security_risk_change", "policy_safety")
         },
         structural_fit_limitations=_STRUCTURAL_FIT_LIMITATIONS,
+        source_model_content_hash=evidence.source_model_content_hash,
+        initial_backlog_unknown=observed.initial_backlog_unknown,
+        arrivals_unplaced=observed.arrivals_unplaced,
     )
 
 
@@ -995,6 +1079,18 @@ def render_fit_diagnostics(result: ValidationResult) -> str:
             f"gate: {'not evaluated' if initialization.passed is None else str(initialization.passed).lower()}. "
             f"Absolute backlog forecasting: {backlog_forecast}."
         )
+    unplaced = (
+        f"{result.arrivals_unplaced} arrivals could not be replayed (unknown readiness, no author, "
+        "or already used for fitting) and were "
+        "excluded from both sides. "
+        if result.arrivals_unplaced
+        else ""
+    )
+    if result.initial_backlog_unknown:
+        initialization_text += (
+            f" {result.initial_backlog_unknown} more were open with unknown readiness or author, so the observed "
+            "count is a lower bound; the gate is decided only when every possible count agrees."
+        )
     limitations = "\n".join(
         f"- `{limitation}` — {_STRUCTURAL_FIT_LIMITATION_LABELS[limitation]}; unsupported in v0.1 and a "
         "structural-fit limitation to investigate, not a measured cause."
@@ -1004,7 +1100,7 @@ def render_fit_diagnostics(result: ValidationResult) -> str:
         "## Fit diagnostics\n\n"
         f"Protocol: `{result.protocol}`; status: `{evidence_label}`. {protocol_warning}\n\n"
         f"Mature observed cohort: {result.observed_mature_pull_requests}. Replay replications: "
-        f"{result.replay_replications}. Evidence flags: {flags}.\n\n"
+        f"{result.replay_replications}. {unplaced}Evidence flags: {flags}.\n\n"
         f"{gate_table}\n\n"
         "### Benchmark comparison\n\n"
         "Elapsed-delay resampling benchmark: this is a descriptive reference, not an intervention model. "
@@ -1029,11 +1125,16 @@ def render_fit_diagnostics(result: ValidationResult) -> str:
 
 def render_validation_report(result: ValidationResult) -> str:
     """Render exact estimates, fit limits, and claim limits."""
+    source_model = (
+        f"calibrated source model content hash: `{markdown(result.source_model_content_hash)}`; "
+        if result.source_model_content_hash is not None
+        else ""
+    )
     return (
         "# Historical descriptive validation\n\n"
         f"Model: `{markdown(result.model_version)}`; model content hash: `{markdown(result.model_content_hash)}`; "
-        f"replay arrivals content hash: `{markdown(result.replay_arrivals_content_hash)}`; dataset content hash: "
-        f"`{markdown(result.dataset_content_hash)}`. "
+        f"{source_model}replay arrivals content hash: `{markdown(result.replay_arrivals_content_hash)}`; "
+        f"dataset content hash: `{markdown(result.dataset_content_hash)}`. "
         f"Training cutoff: `{result.training_cutoff.isoformat()}`. Validation interval: "
         f"`{result.validation_interval_start.isoformat()}` to `{result.validation_interval_end.isoformat()}`.\n\n"
         f"{render_fit_diagnostics(result)}\n\n"

@@ -1,0 +1,499 @@
+"""Chronological split, leakage and lineage of prepared held-out evidence."""
+
+import json
+from copy import deepcopy
+from datetime import datetime
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from merge_carlo.calibration import load_assumptions
+from merge_carlo.configuration import ScenarioConfig
+from merge_carlo.holdout import (
+    IncompleteCollectionError,
+    PreparationRecord,
+    prepare_holdout,
+    read_human_reviewers,
+)
+from merge_carlo.validation import load_validation_evidence, run_validation
+
+pytestmark = pytest.mark.unit
+
+CUTOFF = "2026-02-02T00:00:00Z"
+END = "2026-03-02T00:00:00Z"
+OBSERVED = "2026-03-20T00:00:00Z"
+type Row = dict[str, Any]
+
+
+class Dataset:
+    """A complete collection made once, after every interval ended."""
+
+    def __init__(self, policy: str = "created_at_proxy") -> None:
+        self.data: dict[str, Any] = {
+            "schema_version": 1,
+            "manifest": {
+                "repository_id": 17,
+                "api_version": "2022-11-28",
+                "analysis_start": "2026-01-05T00:00:00Z",
+                "analysis_end": END,
+            },
+            "pull_requests": [],
+            "reviews": [],
+            "lifecycle_events": [],
+            "ci_observations": [],
+            "derived_features": [],
+            "collection_status": [{"kind": "pull_requests", "pr_id": None, "status": "complete", "reason": None}],
+        }
+        self.policy = policy
+
+    def pull(self, pr_id: int, created: str, *, origin: str = "unknown", **fields: object) -> Row:
+        row: Row = {
+            "id": pr_id,
+            "number": pr_id,
+            "state": "open",
+            "created_at": created,
+            "updated_at": created,
+            "observed_at": OBSERVED,
+            "closed_at": None,
+            "merged_at": None,
+            "draft": False,
+            "user": {"id": f"author-{pr_id}", "type": "User"},
+            "head": {"sha": "a" * 40},
+            **fields,
+        }
+        self.data["pull_requests"].append(row)
+        # What the collector stores from the final history; the split must not trust it.
+        self.data["derived_features"].append(
+            {
+                "id": pr_id,
+                "pr_id": pr_id,
+                "ready_at": created,
+                "readiness_basis": "supported_reconstruction",
+                "readiness_policy": self.policy,
+                "origin": origin,
+                "origin_basis": "unmapped" if origin == "unknown" else "assumed",
+                "fit_eligible": True,
+                "fit_exclusion_reason": None,
+                "basis": "derived",
+            }
+        )
+        self.data["collection_status"] += [
+            {"kind": kind, "pr_id": pr_id, "status": "complete", "reason": None}
+            for kind in ("reviews", "lifecycle_events")
+        ]
+        return row
+
+    def review(self, pr_id: int, at: str, state: str = "APPROVED", user: str = "human-1") -> None:
+        self.data["reviews"].append(
+            {
+                "id": len(self.data["reviews"]) + 1,
+                "pr_id": pr_id,
+                "state": state,
+                "submitted_at": at,
+                "observed_at": OBSERVED,
+                "user": {"id": user, "type": "User"},
+            }
+        )
+
+    def event(self, pr_id: int, name: str, at: str) -> None:
+        self.data["lifecycle_events"].append(
+            {"id": len(self.data["lifecycle_events"]) + 1, "pr_id": pr_id, "event": name, "created_at": at}
+        )
+
+    def prepare(
+        self,
+        out: Path,
+        *,
+        cutoff: str = CUTOFF,
+        timezone: str = "UTC",
+        human_effort: Row | None = None,
+        scenarios: Row | None = None,
+    ) -> PreparationRecord:
+        effort = {"kind": "constant", "seconds": 600}
+        return prepare_holdout(
+            self.data,
+            dataset_content_hash="a" * 64,
+            retrieved_at=datetime.fromisoformat(OBSERVED),
+            cutoff=datetime.fromisoformat(cutoff),
+            timezone=timezone,
+            human_reviewers=frozenset({"human-1", "human-2", "author-10"}),
+            assumptions=load_assumptions(
+                {
+                    "review_effort": {
+                        **dict.fromkeys(("ai", "non_ai_automation", "unknown"), effort),
+                        "human": human_effort or effort,
+                    }
+                }
+            ),
+            scenarios=ScenarioConfig.model_validate(scenarios or scenario()),
+            out=out,
+        )
+
+
+def scenario(*, absences: tuple[Row, ...] = ()) -> Row:
+    windows = [{"name": "mon", "weekday": 0, "start": "09:00", "end": "17:00"}]
+    return {
+        "schema_version": 1,
+        "execution": {
+            "observation_start": "2026-02-02T00:00:00",
+            "root_seed": 9,
+            "replications": 2,
+            "calendars": [{"name": "weekday", "timezone": "UTC", "windows": windows, "absences": absences}],
+            "reviewers": [{"name": "reviewer", "calendar": "weekday"}],
+        },
+        "scenarios": [],
+    }
+
+
+def dataset(policy: str = "created_at_proxy") -> Dataset:
+    value = Dataset(policy)
+    # Fitting interval [2026-01-05, 2026-02-02).
+    value.pull(1, "2026-01-06T00:00:00Z", merged_at="2026-01-08T00:00:00Z", closed_at="2026-01-08T00:00:00Z")
+    value.review(1, "2026-01-07T00:00:00Z")
+    value.pull(2, "2026-01-12T00:00:00Z")
+    value.pull(3, "2026-01-01T00:00:00Z")
+    value.event(3, "ready_for_review", "2026-01-13T00:00:00Z")
+    # Validation interval [2026-02-02, 2026-03-02).
+    value.pull(10, "2026-02-03T00:00:00Z", merged_at="2026-02-06T00:00:00Z", closed_at="2026-02-06T00:00:00Z")
+    value.event(10, "ready_for_review", "2026-02-03T00:00:00Z")
+    value.review(10, "2026-02-04T00:00:00Z")
+    return value
+
+
+def evidence(out: Path) -> dict[str, Any]:
+    return cast(dict[str, Any], json.loads((out / "replay-evidence.json").read_text()))
+
+
+@pytest.mark.parametrize(("policy", "usable"), [("created_at_proxy", 3), ("strict", 1)])
+def test_history_after_the_cutoff_cannot_change_the_fitted_model(tmp_path: Path, policy: str, usable: int) -> None:
+    before = dataset(policy)
+    before.prepare(tmp_path / "before")
+
+    after = deepcopy(before)
+    pulls = {row["id"]: row for row in after.data["pull_requests"]}
+    # The formerly untouched PR 2 gets every kind of later activity.
+    pulls[2].update(merged_at="2026-02-05T00:00:00Z", closed_at="2026-02-05T00:00:00Z", draft=True)
+    for pr_id in (1, 2, 3):
+        pulls[pr_id].update(updated_at="2026-02-20T00:00:00Z", additions=500, head={"sha": "b" * 40})
+        after.review(pr_id, "2026-02-03T00:00:00Z", "CHANGES_REQUESTED")
+    after.review(2, CUTOFF)
+    after.event(2, "ready_for_review", CUTOFF)
+    after.event(3, "reopened", "2026-02-10T00:00:00Z")
+    after.pull(11, CUTOFF, origin="ai", merged_at="2026-02-03T00:00:00Z")
+    after.pull(12, "2026-02-09T00:00:00Z", user=None)
+    # The store exports rows ordered by their final content, such as close time.
+    after.data["pull_requests"].reverse()
+    after.prepare(tmp_path / "after")
+
+    for name in ("model.json", "calibration.json", "model-card.md"):
+        assert (tmp_path / "before/model" / name).read_bytes() == (tmp_path / "after/model" / name).read_bytes()
+    assert (
+        evidence(tmp_path / "before")["benchmark_observations"]
+        == evidence(tmp_path / "after")["benchmark_observations"]
+    )
+    calibration = json.loads((tmp_path / "before/model/calibration.json").read_text())
+    assert calibration["usable_pull_requests"] == usable
+    # Neither counts nor bounds describe the holdout, which would move the evidence flags.
+    assert sum(calibration["coverage"]["origin_counts"].values()) == 3
+    assert calibration["coverage"]["readiness_basis_counts"]["supported_reconstruction"] == 0
+    assert calibration["coverage"]["analysis_end"] == CUTOFF
+
+
+def test_replay_arrivals_hold_only_what_was_known_on_arrival(tmp_path: Path) -> None:
+    before, after = dataset(), dataset()
+    after.data["pull_requests"][-1].update(merged_at=None, closed_at=None, draft=True, updated_at=OBSERVED)
+    after.event(10, "closed", "2026-02-05T00:00:00Z")
+    after.event(10, "reopened", "2026-02-07T00:00:00Z")
+    after.event(10, "converted_to_draft", "2026-02-08T00:00:00Z")
+    after.event(10, "ready_for_review", "2026-02-09T00:00:00Z")
+    after.pull(9, "2026-02-03T00:00:00Z")
+    before.pull(9, "2026-02-03T00:00:00Z")
+    before.data["pull_requests"].reverse()
+    first = before.prepare(tmp_path / "before")
+    second = after.prepare(tmp_path / "after")
+
+    old, new = evidence(tmp_path / "before"), evidence(tmp_path / "after")
+    assert old["arrivals"] == [
+        {"pr_id": pr_id, "author_id": f"author-{pr_id}", "origin": "unknown", "ready_at": "2026-02-03T00:00:00Z"}
+        for pr_id in ("9", "10")
+    ]
+    assert new["arrivals"] == old["arrivals"]
+    assert first.replay_arrivals_content_hash == second.replay_arrivals_content_hash
+    assert old["observed"]["merged_within_7_days_successes"] == 1
+    assert new["observed"]["merged_within_7_days_successes"] == 0
+
+
+def test_observed_outcomes_use_the_replay_population_and_horizons(tmp_path: Path) -> None:
+    value = dataset()
+    # First decision was dismissed later: its time counts, the later approval does not.
+    value.pull(20, "2026-02-09T00:00:00Z", merged_at="2026-02-16T00:00:00Z")
+    value.review(20, "2026-02-11T00:00:00Z", "DISMISSED")
+    value.review(20, "2026-02-13T00:00:00Z")
+    # Review one second past 48 hours; merge one second past seven days.
+    value.pull(21, "2026-02-09T00:00:00Z", merged_at="2026-02-16T00:00:01Z")
+    value.review(21, "2026-02-11T00:00:01Z")
+    # Only an own, an undeclared, a comment-only and a post-merge review.
+    value.pull(22, "2026-02-10T00:00:00Z", merged_at="2026-02-11T00:00:00Z", user={"id": "human-1", "type": "User"})
+    value.review(22, "2026-02-10T01:00:00Z")
+    value.review(22, "2026-02-10T02:00:00Z", user="bot")
+    value.review(22, "2026-02-10T03:00:00Z", "COMMENTED", "human-2")
+    value.review(22, "2026-02-12T00:00:00Z", user="human-2")
+    # Too late for either cohort; its merge falls on the excluded end.
+    value.pull(23, "2026-02-28T00:00:01Z", merged_at=END)
+    value.review(23, "2026-03-01T00:00:01Z")
+    # Merged work that arrived earlier is backlog at the start, not a holdout merge.
+    value.pull(24, "2025-12-01T00:00:00Z", merged_at="2026-02-04T00:00:00Z")
+    # Closed at the cutoff and reopened later: not part of the initial backlog.
+    value.pull(25, "2026-01-07T00:00:00Z")
+    value.event(25, "closed", "2026-01-20T00:00:00Z")
+    value.event(25, "reopened", "2026-02-20T00:00:00Z")
+    value.prepare(tmp_path / "out")
+
+    data = evidence(tmp_path / "out")
+    day = 86400.0
+    assert {row["pr_id"] for row in data["arrivals"]} == {"10", "20", "21", "22", "23"}
+    assert data["observed"] == {
+        "reviewed_within_48_hours_successes": 2,
+        "reviewed_mature_pull_requests": 4,
+        "merged_within_7_days_successes": 3,
+        "merged_mature_pull_requests": 4,
+        "first_review_elapsed_seconds": [day, 2 * day, 2 * day + 1, day],
+        "weekly_merge_counts": [1, 1, 2, 0],
+        "initial_backlog": 3,
+        "initial_backlog_unknown": 0,
+        "arrivals_unplaced": 0,
+    }
+    # PR 24 arrived before the fitting interval; PR 25 was closed at the cutoff.
+    assert [
+        (row["ready_at"], row["completion_category"], row["first_review_elapsed_seconds"])
+        for row in data["benchmark_observations"]
+    ] == [
+        ("2026-01-06T00:00:00Z", "merged", day),
+        ("2026-01-12T00:00:00Z", "not_completed", None),
+        ("2026-01-13T00:00:00Z", "not_completed", None),
+        ("2026-01-07T00:00:00Z", "closed_without_merge", None),
+    ]
+
+
+def test_evidence_binds_split_model_and_inputs_and_stays_held_out(tmp_path: Path) -> None:
+    record = dataset().prepare(tmp_path / "out")
+    data = evidence(tmp_path / "out")
+    assert data["in_sample_diagnostic"] is False
+    assert (data["fitting_interval_start"], data["training_cutoff"]) == ("2026-01-05T00:00:00Z", CUTOFF)
+    assert (data["validation_interval_start"], data["validation_interval_end"]) == (CUTOFF, END)
+    assert (data["root_seed"], data["replications"]) == (9, 2)
+    assert [row["start"] for row in data["reviewer_duty"]] == [f"2026-02-{day:02}T09:00:00Z" for day in (2, 9, 16, 23)]
+    result = run_validation(load_validation_evidence(tmp_path / "out/replay-evidence.json"))
+    assert result.protocol == "held_out"
+    assert result.dataset_content_hash == record.dataset_content_hash == "a" * 64
+    assert result.model_content_hash == record.replay_model_content_hash
+    assert result.replay_arrivals_content_hash == record.replay_arrivals_content_hash
+    assert result.source_model_content_hash == record.source_model_content_hash
+    # Declared, so that validate can reject later edits.
+    assert data["model_content_hash"] == record.replay_model_content_hash
+    assert data["replay_arrivals_content_hash"] == record.replay_arrivals_content_hash
+
+
+def test_population_exclusions_and_reviews_before_readiness(tmp_path: Path) -> None:
+    value = dataset()
+    value.pull(70, "2026-02-04T00:00:00Z")
+    value.review(70, "2026-02-05T00:00:00Z")
+    value.pull(71, "2026-02-04T00:00:00Z", closed_at="2026-02-05T00:00:00Z")
+    for pr_id in (70, 71):
+        value.event(pr_id, "ready_for_review", "2026-02-06T00:00:00Z")
+    value.pull(72, "2026-02-04T00:00:00Z", user=None)
+    record = value.prepare(tmp_path / "out").validation
+    assert (record.included, record.missing_author, record.completed_before_readiness) == (2, 1, 1)
+    observed = evidence(tmp_path / "out")["observed"]
+    assert observed["first_review_elapsed_seconds"] == [86400.0]
+    assert observed["arrivals_unplaced"] == 1
+
+
+def test_weekly_merges_use_the_model_timezone(tmp_path: Path) -> None:
+    value = dataset()
+    value.pull(80, "2026-02-04T00:00:00Z", merged_at="2026-02-08T23:30:00Z")
+    value.prepare(tmp_path / "out", timezone="Europe/Berlin")
+    data = evidence(tmp_path / "out")
+    assert data["model"]["timezone"] == "Europe/Berlin"
+    assert data["observed"]["weekly_merge_counts"][:2] == [1, 1]
+
+
+def test_unknown_readiness_and_origin_are_counted_not_guessed(tmp_path: Path) -> None:
+    value = dataset("strict")
+    value.pull(30, "2026-02-04T00:00:00Z", origin="ai")
+    value.event(30, "ready_for_review", "2026-02-05T00:00:00Z")
+    value.pull(31, "2026-02-04T00:00:00Z")
+    record = value.prepare(tmp_path / "out")
+    assert [row["pr_id"] for row in evidence(tmp_path / "out")["arrivals"]] == ["10", "30"]
+    assert record.validation.included == 2
+    assert record.validation.unknown_readiness == 1
+    assert record.validation.origin_counts == {"human": 0, "ai": 1, "non_ai_automation": 0, "unknown": 2}
+    assert record.fitting.unknown_readiness == 2
+    assert evidence(tmp_path / "out")["observed"]["arrivals_unplaced"] == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "cutoff", "message"),
+    [
+        ({}, "2026-02-25T00:00:00Z", "no held-out arrival has seven-day follow-up"),
+        ({}, "2026-01-12T00:00:00Z", "no fitting arrival has seven-day follow-up"),
+        ({"observed_at": "2026-03-01T23:59:59Z"}, CUTOFF, "collected before the validation interval ended"),
+        ({"observed_at": None}, CUTOFF, "collected before the validation interval ended"),
+        ({}, "2026-01-05T00:00:00Z", "cutoff must fall inside the analysis interval"),
+        ({}, END, "cutoff must fall inside the analysis interval"),
+        ({}, "2026-02-02T00:00:00", "cutoff must be timezone aware"),
+    ],
+)
+def test_unsupported_splits_write_nothing(tmp_path: Path, change: Row, cutoff: str, message: str) -> None:
+    value = dataset()
+    value.data["pull_requests"][0].update(change)
+    with pytest.raises(ValueError, match=message):
+        value.prepare(tmp_path / "out", cutoff=cutoff)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("scenarios", "message"),
+    [
+        # Fails only after the model was staged.
+        (scenario(absences=({"start": "2026-02-02T00:00:00", "end": "2026-03-02T00:00:00"},)), "no reviewer duty"),
+        # Without execution duty, simulate would borrow an intervention's calendar.
+        (
+            {
+                "schema_version": 1,
+                "scenarios": [{"name": "less-duty", "calendars": scenario()["execution"]["calendars"]}],
+            },
+            "must declare calendars and reviewers",
+        ),
+    ],
+)
+def test_missing_baseline_duty_writes_nothing(tmp_path: Path, scenarios: Row, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        dataset().prepare(tmp_path / "out", scenarios=scenarios)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("text", ['"abc"', "[1]", '[""]', "{"])
+def test_reviewer_roster_must_be_an_array_of_identifiers(tmp_path: Path, text: str) -> None:
+    (tmp_path / "roster.json").write_text(text)
+    with pytest.raises(ValueError, match="human reviewers"):
+        read_human_reviewers(tmp_path / "roster.json")
+
+
+@pytest.mark.parametrize(
+    ("kind", "missing"), [("pull_requests", False), ("reviews", False), ("lifecycle_events", False), ("reviews", True)]
+)
+def test_incomplete_or_missing_source_collections_fail_closed(tmp_path: Path, kind: str, missing: bool) -> None:
+    value = dataset()
+    statuses = value.data["collection_status"]
+    row = next(item for item in statuses if item["kind"] == kind)
+    if missing:
+        statuses.remove(row)
+    else:
+        row["status"] = "partial"
+    with pytest.raises(IncompleteCollectionError):
+        value.prepare(tmp_path / "out")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_missing_attribution_is_rejected(tmp_path: Path) -> None:
+    value = dataset()
+    value.data["derived_features"].pop()
+    with pytest.raises(ValueError, match="one derived attribution per pull request"):
+        value.prepare(tmp_path / "out")
+
+
+def test_a_later_draft_cycle_does_not_move_an_arrival(tmp_path: Path) -> None:
+    value = dataset()
+    value.pull(40, "2026-02-04T00:00:00Z", merged_at="2026-02-13T00:00:00Z")
+    value.review(40, "2026-02-05T00:00:00Z", "CHANGES_REQUESTED")
+    # Converting to draft first proves the pull request was not opened as one.
+    value.event(40, "converted_to_draft", "2026-02-06T00:00:00Z")
+    value.event(40, "ready_for_review", "2026-02-12T00:00:00Z")
+    value.prepare(tmp_path / "out")
+    data = evidence(tmp_path / "out")
+    assert [(row["pr_id"], row["ready_at"]) for row in data["arrivals"]] == [
+        ("10", "2026-02-03T00:00:00Z"),
+        ("40", "2026-02-04T00:00:00Z"),
+    ]
+    assert data["observed"]["reviewed_within_48_hours_successes"] == 2
+    assert data["observed"]["merged_within_7_days_successes"] == 1
+
+
+def test_a_fitted_pull_request_is_never_also_a_held_out_arrival(tmp_path: Path) -> None:
+    value = dataset()
+    value.event(2, "ready_for_review", "2026-02-10T00:00:00Z")
+    record = value.prepare(tmp_path / "out")
+    data = evidence(tmp_path / "out")
+    assert [row["pr_id"] for row in data["arrivals"]] == ["10"]
+    assert len(data["benchmark_observations"]) == 3
+    assert (record.validation.included, record.validation.already_fitted) == (1, 1)
+    assert record.fitting.already_fitted == 0
+    # Dropping its load must be able to withhold the verdict.
+    assert data["observed"]["arrivals_unplaced"] == 1
+    # It was still a draft at the cutoff, so it is not open review work either.
+    assert data["observed"]["initial_backlog"] == 1
+
+
+def test_open_work_with_unknown_readiness_or_author_is_reported_beside_the_backlog(tmp_path: Path) -> None:
+    value = dataset("strict")
+    value.pull(50, "2025-11-01T00:00:00Z")
+    value.pull(51, "2025-11-01T00:00:00Z", closed_at="2026-01-10T00:00:00Z")
+    value.pull(52, "2026-01-10T00:00:00Z", user=None)
+    value.event(52, "ready_for_review", "2026-01-11T00:00:00Z")
+    value.prepare(tmp_path / "out")
+    observed = evidence(tmp_path / "out")["observed"]
+    # PR 3 is known; PRs 2, 50 and 52 are open but cannot be placed.
+    assert (observed["initial_backlog"], observed["initial_backlog_unknown"]) == (1, 3)
+
+
+@pytest.mark.parametrize(
+    ("events", "backlog"),
+    [
+        ((("closed", "2026-01-14"), ("reopened", "2026-01-15")), 2),
+        ((("converted_to_draft", "2026-01-14"),), 1),
+        ((("ready_for_review", "2026-01-14"), ("converted_to_draft", "2026-01-15")), 1),
+        ((("converted_to_draft", "2026-01-14"), ("ready_for_review", "2026-01-15")), 2),
+        # Opened as a draft: later history or the final state is the only evidence.
+        ((), 1),
+        ((("ready_for_review", "2026-03-10"),), 1),
+        ((("converted_to_draft", "2026-03-10"),), 2),
+    ],
+)
+def test_backlog_counts_work_open_for_review_at_the_cutoff(
+    tmp_path: Path, events: tuple[tuple[str, str], ...], backlog: int
+) -> None:
+    value = dataset()
+    value.data["pull_requests"][1]["draft"] = True
+    for name, day in events:
+        value.event(2, name, f"{day}T00:00:00Z")
+    if events and events[-1][0] == "reopened":
+        value.data["pull_requests"][1]["draft"] = False
+    record = value.prepare(tmp_path / "out")
+    assert evidence(tmp_path / "out")["observed"]["initial_backlog"] == backlog
+    assert record.drafts_at_cutoff == 2 - backlog
+
+
+def test_prepared_evidence_carries_the_whole_effort_distribution(tmp_path: Path) -> None:
+    value = dataset()
+    seconds = [600.0, 5 * 86400.0]
+    value.prepare(tmp_path / "out", human_effort={"kind": "empirical", "seconds": seconds})
+    data = evidence(tmp_path / "out")
+    assert data["model"]["review_effort"] == {"kind": "empirical", "seconds": seconds}
+    assert data["model"]["service_seconds"] is None
+
+
+def test_zero_elapsed_delays_are_valid_history(tmp_path: Path) -> None:
+    value = dataset()
+    value.pull(60, "2026-01-08T00:00:00Z", merged_at="2026-01-08T00:00:00Z")
+    value.review(60, "2026-01-08T00:00:00Z")
+    value.prepare(tmp_path / "out")
+    assert evidence(tmp_path / "out")["benchmark_observations"][-1]["completion_elapsed_seconds"] == 0
+
+
+def test_output_with_existing_content_is_preserved(tmp_path: Path) -> None:
+    (tmp_path / "keep").write_text("keep")
+    with pytest.raises(ValueError, match="empty or absent"):
+        dataset().prepare(tmp_path)
+    assert [path.name for path in tmp_path.iterdir()] == ["keep"]

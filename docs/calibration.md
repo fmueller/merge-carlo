@@ -6,7 +6,9 @@ It returns a versioned model, a calibration record, and the inputs needed to
 render a deterministic model card. `write_calibration` publishes `model.json`,
 `calibration.json`, and `model-card.md` together into an empty or absent
 directory. The persisted `simulate` command consumes the resulting `model.json`;
-model calibration itself remains a Python API in v0.1.0, not a CLI command.
+model calibration itself remains a Python API, except that
+[`prepare-validation`](validation.md#prepare-evidence-from-a-collected-dataset)
+calibrates the fitting interval of a held-out split.
 
 After `collect` and `inspect`, the exported projected dataset, a data-only
 coverage record, explicit human-reviewer identifiers, and active-effort
@@ -77,10 +79,10 @@ sigma are not accepted as an alternative lognormal parameterization.
 
 The two descriptive duration parameters `first_substantive_review_elapsed` and
 `ready_to_merge_elapsed` may be serialized as an empty empirical sample when a
-valid extraction has no qualifying observations. They are descriptive outputs
-and are not consumed as simulation service times; persisted model loading
-allows this exact empty shape while still rejecting empty or malformed active
-effort distributions. This compatibility rule fixes the alpha-blocking case
+valid extraction has no qualifying observations, and may contain zero seconds.
+They are descriptive outputs and are not consumed as simulation service times;
+persisted model loading allows these shapes while still rejecting empty, zero or
+malformed active effort distributions. This compatibility rule fixes the alpha-blocking case
 where calibration succeeded on a small repository but persisted `simulate`
 could not reload the resulting model.
 

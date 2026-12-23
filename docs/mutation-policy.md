@@ -255,7 +255,7 @@ floor, but these modules score lower there: `attribution` 165/188 (87.8%),
   10 calendar tests fail under CEST, but all 22 pass under `TZ=UTC`.
   `_timestamp` mutant 13 fails 3 attribution tests under CEST and none under
   `TZ=UTC`. GitHub-hosted runners use UTC.
-- Five drop or falsify the SQLite `uri=` argument: `inspection` `_read_dataset`
+- Five drop or falsify the SQLite `uri=` argument: `inspection` `read_dataset`
   17, 19, and 23, and `store` `ProjectedStore.__init__` 5 and 7. Without
   `uri=True`, SQLite treats a `file:` name as a URI only if it was compiled
   with `SQLITE_USE_URI`. The locked local interpreter's SQLite 3.50.4 was not

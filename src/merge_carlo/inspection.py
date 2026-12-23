@@ -168,7 +168,7 @@ def _fraction(count: int, total: int) -> float | None:
     return count / total if total else None
 
 
-def _read_dataset(path: Path) -> dict[str, object]:
+def read_dataset(path: Path) -> dict[str, object]:
     """Read one extraction without requiring the private pseudonymization key."""
     try:
         total_bytes = sum(
@@ -263,7 +263,7 @@ def _distribution(rows: list[dict[str, object]], field: str) -> dict[str, object
 
 def inspect_dataset(path: Path) -> dict[str, object]:
     """Build a deterministic, de-identified summary from one projected extraction."""
-    data = _read_dataset(path)
+    data = read_dataset(path)
     manifest = cast(dict[str, object], data["manifest"])
     pulls = _records(data, "pull_requests")
     features = _records(data, "derived_features")

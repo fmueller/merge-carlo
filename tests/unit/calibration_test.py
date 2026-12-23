@@ -273,7 +273,7 @@ def test_model_card_renders_all_unavailable_quantities_as_null_with_reason() -> 
     for label in ("Application version", "Python version", "Dependency versions"):
         normalized = re.sub(rf"^- {label}: `[^`]+`", f"- {label}: `<runtime>`", normalized, flags=re.MULTILINE)
     assert hashlib.sha256(normalized.encode()).hexdigest() == (
-        "29de3771f619c2dfebda6c681448b93ad134252765693c3f9572c8493b38e8f2"
+        "31749c0f5c058309a876f5b7784ba83a3ae66926bc89f2447287783ab05c183b"
     )
 
 

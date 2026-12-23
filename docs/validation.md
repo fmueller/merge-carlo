@@ -2,19 +2,152 @@
 
 `merge-carlo validate` applies configurable engineering gates to a prepared,
 offline replay-evidence file. It does not fetch data, fit parameters, tune a
-model, or rerun reporting artifacts. The producer freezes the model and
-chronological split before inspecting held-out outcomes, replays the held-out
-arrival timestamps, and supplies only attributes known when each arrival
-occurred.
+model, or rerun reporting artifacts. The producer fixes the model and
+chronological split without using held-out outcomes, and supplies only attributes
+known when each arrival occurred. `validate` then replays those arrivals.
 
 ```bash
 uv run merge-carlo validate --input out/replay-evidence.json --out out/validation
 uv run merge-carlo validate --input out/replay-evidence.json --out out/validation --strict
 ```
 
+## Prepare evidence from a collected dataset
+
+`merge-carlo prepare-validation` splits one dataset from `collect` at an explicit
+cutoff, calibrates on the earlier part, and writes the replay evidence. It is
+offline and needs no `GITHUB_TOKEN`, but it does need the private workspace key
+used for the collection.
+
+```bash
+uv run merge-carlo prepare-validation \
+  --dataset data/cohort/dataset.sqlite --workspace /private/path/merge-carlo-key \
+  --cutoff 2026-07-01T00:00:00Z --timezone Europe/Berlin \
+  --human-reviewers inputs/human-reviewers.json \
+  --assumptions inputs/assumptions.json --scenarios configs/scenarios.yaml \
+  --out out/prepared
+uv run merge-carlo validate --input out/prepared/replay-evidence.json \
+  --out out/validation --strict
+```
+
+The reviewer file is a JSON array of dataset pseudonyms that you declare human.
+The assumptions file holds the [active review effort](calibration.md) for every
+work origin; the command never derives it from elapsed review delay. As in
+`simulate`, only the `human` effort drives the replay, sampled once per pull
+request and replication from the whole declared distribution. Reviewer duty, seed
+and replications come from the `execution` section of the
+[scenario file](configuration.md), which must declare calendars and reviewers;
+its interventions are ignored.
+
+The replay tests the simulator under those declared inputs: arrivals, human
+effort and duty, with no change requests, verification or coordination time. No
+fitted quantity, such as an arrival template or requested-change prevalence,
+drives it. Declarations made today are made with hindsight, so fix them before
+looking at held-out results.
+
+The output directory contains:
+
+- `replay-evidence.json`, the input for `validate`, with content hashes of the
+  dataset, calibrated model, replay model with duty, and arrivals;
+- `model/`, the calibrated `model.json`, `calibration.json` and `model-card.md`;
+- `preparation.json`, the split, lineage, and per-interval counts of readiness
+  basis, work origin and excluded pull requests.
+
+`validate` rejects evidence whose replay model, duty or arrivals differ from the
+hashes it declares. Observed outcomes, benchmark records, thresholds and seed have
+no such binding. The hashes catch accidental drift, not deliberate edits.
+
+To combine the validation with an experiment, simulate `out/prepared/model/model.json`.
+`report` rejects results from any other model, including one calibrated separately
+from the same dataset.
+
+Treat the output like the dataset: it contains pull-request IDs, actor pseudonyms
+and the reviewer names from your scenario file.
+
+### Split semantics
+
+The fitting interval is `[analysis start, cutoff)` and the validation interval is
+`[cutoff, analysis end)`, both taken from the collection. An event exactly at the
+cutoff belongs to validation. Collect datasets made with version 0.1.1 or earlier
+again first: they lack conversions to draft, which the command cannot detect.
+
+A dataset is usually collected after both intervals. The command rebuilds what
+source event times prove was known at the cutoff: creation, submission, merge,
+closure and readiness times before it. It then drops what the dataset cannot date
+or does not retain:
+
+- Sizes, head commits and draft state never enter fitting. Draft state is dropped
+  even for a pull request that was never updated, because remaining untouched is
+  an outcome seen after the cutoff. Readiness is therefore an observed
+  `ready_for_review` event, the declared `created_at_proxy`, or unknown.
+- Coverage counts and evidence flags describe only the fitting interval.
+- A dismissed review keeps its submission time as a completed review. The dataset
+  does not retain its original decision, so it leaves requested-change prevalence.
+
+Two later changes can still reach the fit, because a collection keeps only their
+result. A review dismissed after the cutoff leaves the prevalence and its decision
+count, which can change an evidence flag. An account deleted after the cutoff can
+leave a pull request without an author, or a review without a reviewer, which
+removes it from fitting, benchmark and arrivals.
+
+Replay arrivals carry only ID, author, declared origin and readiness time.
+Reopened pull requests and repeated draft cycles stay in the arrivals and the
+delay benchmark, since excluding them would select arrivals by their future; the
+calibrated arrival templates still exclude them. A pull request converted to draft
+before its first ready event was opened ready, so its readiness falls back to the
+declared policy instead of that later event. Pull requests with unknown readiness,
+no author, or a completion before readiness are excluded and counted.
+
+No fitted pull request is replayed. Under `created_at_proxy`, a draft created in
+the fitting interval and first marked ready after the cutoff is already fitted
+at its creation time, since nothing earlier shows otherwise. It is dropped from
+the held-out arrivals and outcomes, and counted as `already_fitted` in
+`preparation.json`. Under `strict`, such a draft has unknown readiness at the
+cutoff, so it is not fitted and is a valid held-out arrival.
+
+Under `strict`, every pull request opened ready has unknown readiness, so the
+replay sees only part of the load. When more than a fifth of the validation
+interval has unknown readiness, no author, or was already fitted, `validate`
+reports `insufficient_evidence` with the flag `excessive_unplaced_arrivals`. The
+report states the number at any share. The evidence threshold
+`max_unplaced_fraction` sets that limit.
+
+Two groups are not counted anywhere: work that was ready, or created with unknown
+readiness, before the analysis start and completed before the cutoff; and work whose
+latest close precedes the analysis start, which the collector does not keep. For a
+pull request marked ready while closed, a later reopening decides whether it is
+collected and included, which can also change the fitting counts.
+
+Under `created_at_proxy`, a draft that was not marked ready before the analysis end
+is replayed as if it were ready at creation. That lowers the observed shares, and
+is part of what the proxy assumes.
+
+Observed outcomes use the replay's population, deadlines and half-open horizon.
+Reviews after merge or closure are not first reviews. Weekly merges count only
+arrivals from the validation interval, because the replay starts empty; earlier
+work still open and not in draft at the cutoff is the observed initial backlog.
+Open drafts at that moment are counted as `drafts_at_cutoff` in
+`preparation.json`. The simulated backlog is always zero, so more open work than
+the tolerance (five by default) fails that gate. Open pull requests whose
+readiness or author is unknown are reported beside it. If they could change the
+backlog gate, that gate is not evaluated and the flag
+`undetermined_initial_backlog` is set. The result is then
+`insufficient_evidence`, unless another gate fails.
+
+The command writes nothing and exits 3 if any pull-request, review or lifecycle
+collection is incomplete. It exits 2 if either interval has no arrival with
+seven days of follow-up, or if the pull-request list was read before the
+validation interval ended. Choose an analysis end that is over before collection
+starts: GitHub pages are read over time, not as one snapshot.
+
+Preparation always writes `in_sample_diagnostic: false`. The in-sample diagnostic
+remains an explicit choice in hand-prepared evidence and keeps its own label.
+
+## Evidence contract
+
 The input is JSON with `schema_version: 1`. It records dataset identity, fitting
 start and frozen training cutoff, half-open validation bounds, observed outcomes,
-the frozen FIFO parameters, exact held-out arrivals, reviewer duty, seed,
+the frozen FIFO parameters with either constant `service_seconds` or a
+`review_effort` distribution, exact held-out arrivals, reviewer duty, seed,
 replication count, thresholds, and joint historical review-delay and completion
 observations for the elapsed-delay benchmark. The command runs the arrivals
 through the existing FIFO engine; pre-aggregated simulated shares are not
@@ -48,8 +181,9 @@ The frozen model/capacity content and exact arrival list have separate canonical
 SHA-256 bindings in the result and report. The model binding is required for
 experiment reports; the all-zero default is an unbound sentinel and is rejected.
 It binds the frozen replay model and reviewer duty, not the calibrated source
-model artifact, so report lineage joins it to simulation results through the
-shared model version and dataset content hash.
+model artifact. Report lineage therefore joins it to simulation results through
+the shared model version and dataset content hash, and through the calibrated
+source model's own hash when the evidence declares one, as prepared evidence does.
 
 The same report also shows an elapsed-delay resampling benchmark beside the
 mechanistic FIFO description for all four historical comparisons. Each
@@ -87,8 +221,10 @@ approvals, reviewer routing, merge queues, and full branch protection—as
 structural-fit limitations to investigate. They are not measured causes, and
 the report does not silently treat them as favorable zero behavior.
 
-Too few mature pull requests, too few replay replications, or no simulated
-first-review completions produces `insufficient_evidence`, never pass or fail.
+Too few mature pull requests, too few replay replications, no simulated
+first-review completions, or too many unplaced arrivals produces
+`insufficient_evidence`, never pass or fail. An undetermined initial backlog rules
+out a pass, but not a failure of another gate.
 A failed exploratory run still writes its artifacts and exits zero with a
 warning. `--strict` changes only a `fail` exit to code 4; insufficient evidence
 remains an explicit non-verdict.

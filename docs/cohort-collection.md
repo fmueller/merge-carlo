@@ -89,7 +89,7 @@ Snapshot observation time affects semantic hashes; identical observations at the
 same observation time hash independently of page order. Resume at a later time
 can legitimately change the content hash even if the API fields do not change.
 
-All verification uses synthetic HTTP fixtures. Live GitHub collection has not
-been tested. Inspection is available through the CLI and calibration through a
+Automated verification uses synthetic HTTP fixtures only. One live collection, of
+the public repository `helm/helm`, completed after v0.1.1. Inspection is available through the CLI and calibration through a
 Python API. The persisted `simulate` and `report` commands consume the resulting
 model and scenario artifacts; a real-data `calibrate` CLI remains out of scope.

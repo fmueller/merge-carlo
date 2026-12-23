@@ -951,6 +951,9 @@ def test_validation_and_results_lineage_contracts_reject_incompatible_artifacts(
     }
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     _check_lineage(results, valid)
+    _check_lineage(results, valid.model_copy(update={"source_model_content_hash": "d" * 64}))
+    with pytest.raises(ValueError, match="validation and results lineage do not match"):
+        _check_lineage(results, valid.model_copy(update={"source_model_content_hash": "e" * 64}))
 
     manifest_path.write_text(json.dumps([]), encoding="utf-8")
     with pytest.raises(ValueError, match="invalid results manifest contract"):

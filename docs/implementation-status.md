@@ -20,8 +20,8 @@ Last updated: 2026-10-31 (T-067 first PyPI release, v0.1.1, published and verifi
 
 ## Implemented command surface
 
-`merge-carlo` exposes `schema`, `demo`, `collect`, `inspect`, `validate`,
-`simulate`, and `report`, plus
+`merge-carlo` exposes `schema`, `demo`, `collect`, `inspect`,
+`prepare-validation`, `validate`, `simulate`, and `report`, plus
 `--help`, `--version`, and global `--json` console output. Every implemented
 command has option help. Human errors are concise and machine mode emits one
 JSON object per operational result or error with `status`, `exit_code`, and
@@ -124,6 +124,10 @@ counts (T-037).
   collected for release evidence, so authorized collection, real-team
   calibration, and real-data validation remain unverified. Use the local
   [authorized-repository workflow](live-workflow.md) for the next run.
+  This describes the evidence for the published releases. After v0.1.1, T-048
+  collected the public repository `helm/helm` with a token and completed one
+  held-out validation. It failed four of five gates and does not validate the model
+  for Helm or any team.
 - The [performance benchmark](performance.md) is recorded for the synthetic demo
   workload on one machine (T-027). It supports no universal runtime, throughput,
   memory, or scalability claim, and summary memory grows with replication count.
@@ -181,7 +185,10 @@ Open work, tracked against the active v0.2.0 spec unless noted, includes:
 - T-036 Taskrail reopening support. Taskrail 0.4.0 can unblock blocked tasks
   but cannot reopen completed work; completed T-028/T-029 history is preserved,
   with preparation and publication tracked separately in T-063/T-064.
-- T-048 end-to-end held-out validation preparation under v0.2.0. A prepared
-  real-data replay evidence workflow is not part of this release evidence.
+- T-084 dismissed review decisions. The collector does not retain what a dismissed
+  review decided, so a later dismissal can change a descriptive prevalence.
+- T-085 calibration of datasets collected after the cutoff. Only
+  `prepare-validation` rebuilds dated history; plain feature construction finds no
+  usable pull requests in such a dataset.
 - T-051 professional-workflow compatibility profiles under v0.3.0. The current
   simulator remains limited to its documented workflow assumptions.
