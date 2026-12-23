@@ -32,4 +32,8 @@ Report paired sensitivity to additive demand, active effort and their combinatio
 
 `src/merge_carlo/simulation/metrics.py`, `artifacts.py`, `reporting.py`. Label any range borrowed from the cited paper as an external assumption with its source, population and proxy limits. Trends across consecutive windows are out of scope.
 
+## Settled readings
+
+- A combined scenario needs its matching comparator, not only the baseline. Save which run each comparison uses.
+
 ## Implementation Notes

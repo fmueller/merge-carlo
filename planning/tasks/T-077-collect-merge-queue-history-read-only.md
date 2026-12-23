@@ -31,4 +31,9 @@ Record queue entry and removal events where the source exposes them, plus group 
 
 `src/merge_carlo/github.py`, `cohort.py`, `store.py`, `inspection.py`. Ejection reasons use the T-075 vocabulary. Datasets written by earlier versions must still open. Comparing held-out replay with observed queue latency is optional in the spec and out of scope here.
 
+## Settled readings
+
+- Opening an older dataset must not change its content hash, or its existing coverage records stop matching.
+- Check first which queue events the source really provides; this was not verified during planning.
+
 ## Implementation Notes

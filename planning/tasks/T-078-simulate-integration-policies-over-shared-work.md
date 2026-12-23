@@ -33,4 +33,9 @@ Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_r
 
 A new module under `src/merge_carlo/simulation/`, reusing `randomness.py`, `calendars.py` and the review-capacity rules in `engine.py`.
 
+## Settled readings
+
+- Batch age counts from its first increment, and cadence from the run start. An increment ready exactly on a boundary joins the closing batch.
+- Conservation tests also assert exact integrated counts, because a model that censors everything conserves increments too.
+
 ## Implementation Notes
