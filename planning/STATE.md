@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-23T20:29:44Z"
+updated_at: "2026-12-23T20:33:24Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -9,8 +9,7 @@ status_summary: blocked
 blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
-    - 'T-085-calibrate-history-collected-after-the-cutoff: Needs a maintainer decision: calibrate from the dated history of a dataset collected after its cutoff, or reject such a dataset. The Calibration Command spec text must follow the choice.'
-next_action: 'Start task T-086-simulate-several-assumption-sets-from-saved: Simulate several assumption sets from saved configuration'
+next_action: 'Start task T-085-calibrate-history-collected-after-the-cutoff: Calibrate history from a dataset collected after its cutoff'
 last_verification_result: pass for T-048-prepare-end-to-end-held-out-validation at 2026-12-23T20:26:49Z
 relevant_artifacts: []
 continuation_notes:
@@ -35,7 +34,6 @@ continuation_notes:
 
 - T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.
 - T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.
-- T-085-calibrate-history-collected-after-the-cutoff: Needs a maintainer decision: calibrate from the dated history of a dataset collected after its cutoff, or reject such a dataset. The Calibration Command spec text must follow the choice.
 
 ## Last Verification
 
@@ -43,7 +41,7 @@ continuation_notes:
 
 ## Next Action
 
-- Start task T-086-simulate-several-assumption-sets-from-saved: Simulate several assumption sets from saved configuration
+- Start task T-085-calibrate-history-collected-after-the-cutoff: Calibrate history from a dataset collected after its cutoff
 
 ## Relevant Artifacts
 
@@ -55,8 +53,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 26
+- todo: 27
 - in_progress: 0
 - completed: 65
-- blocked: 3
+- blocked: 2
 - cancelled: 0
