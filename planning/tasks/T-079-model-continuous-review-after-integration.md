@@ -22,9 +22,12 @@ Add `continuous_post_integration_review`, where a verified batch integrates firs
 - Created, completed and unresolved items balance.
 - A finding is counted, creates no follow-up work and cannot change a terminal integration state.
 - Review bypass stays a separate policy.
+- Integration-to-review-start, integration-to-completion, debt count and age, queue length, utilization and findings are saved with denominators, censoring and undefined reasons.
+- Reports state that remediation after a post-integration finding is not modeled, and the order of simultaneous events is documented.
 
 ## Verification Notes
 
+- A batch integrates at 600, the reviewer is on duty from 1,000 and a review takes 300 seconds: review runs from 1,000 to 1,300. With a horizon of 1,200 there is one debt item and the integration still stands at 600.
 - Fixtures cover no available reviewer, capacity that drains debt and a finding after integration.
 
 ## Main code

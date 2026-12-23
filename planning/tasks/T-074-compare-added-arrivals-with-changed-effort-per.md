@@ -19,6 +19,8 @@ Report paired sensitivity to additive demand, active effort and their combinatio
 ## Acceptance
 
 - Unchanged and increased arrivals cross with unchanged and reduced effort. Replacement stays a separate fixed-volume control.
+- Neutral, effort-only, extra-rounds-only and combined assumptions are compared at fixed demand.
+- Queue wait, duty seconds, utilization and active seconds spent on repeat visits appear beside the work balance.
 - End open work reconciles with start plus arrivals less merges and closures.
 - Demanded service counts the full sampled requirement of visits entering the queue in the window, separately from consumed service.
 - The merge difference per added arrival shows both counts, may be negative or above one, and is undefined with a reason for no added arrivals or unmatched runs.
@@ -27,6 +29,7 @@ Report paired sensitivity to additive demand, active effort and their combinatio
 ## Verification Notes
 
 - Two extra merges for four extra arrivals give 0.5. Cover negative, above-one and undefined cases.
+- One reviewer, window 50 to 140 seconds: A enters at 0 needing 100 seconds and B at 60 needing 120. Demanded service is 120 and consumed service is 90.
 
 ## Main code
 
@@ -34,6 +37,6 @@ Report paired sensitivity to additive demand, active effort and their combinatio
 
 ## Settled readings
 
-- A combined scenario needs its matching comparator, not only the baseline. Save which run each comparison uses.
+- Use the saved comparator contract; do not define a second one here.
 
 ## Implementation Notes

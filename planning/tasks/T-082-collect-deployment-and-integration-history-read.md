@@ -19,7 +19,7 @@ Collect deployment and integration history read-only, with collection completene
 
 ## Acceptance
 
-- Deployments and statuses are read through the existing REST adapter with no write method. The operator declares which environments are production.
+- Deployments and statuses are read through the existing REST adapter with no write method. An explicit `collect` option requests them, and the operator declares which environments are production. Exit codes follow the rule T-020 sets for optional data.
 - Missing deployment history is `unavailable`, never "no pipeline" or instant deployment.
 - Trunk checks stay separate from pull-request head and merge-group checks.
 - Direct-mainline commits, conflict work and review-tool metadata are `unavailable` or `partial` when the source cannot establish them, and are never rebuilt from commit messages.
@@ -37,6 +37,6 @@ Collect deployment and integration history read-only, with collection completene
 ## Settled readings
 
 - Opening an older dataset must not change its content hash.
-- Trunk checks have no parent pull request, which the current store requires for every CI row.
+- Trunk checks use the T-020 record, which allows a check without a parent pull request.
 
 ## Implementation Notes

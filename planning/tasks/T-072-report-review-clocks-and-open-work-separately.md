@@ -17,7 +17,8 @@ Add the first-decision clock, the ready-to-merge split and open work in progress
 ## Acceptance
 
 - The v0.1.0 first-start metric is unchanged. Readiness to first completed human decision is reported beside it.
-- Ready-to-merge time is split at first review start on the same merged pull requests, and the two intervals add up per pull request.
+- Ready-to-merge time is split at first review start on the same merged pull requests, and the two intervals add up per pull request. Bypassed merges have no review start, so they are excluded and counted.
+- The all-work and new-ready populations and half-open windows are kept.
 - Initial verification, queue wait, active service, visits, repeat waits and author response are reported separately.
 - Open work reports its time average and the distribution seen by arrivals. Simultaneous arrivals sample the same pre-event value.
 - Distributions carry median, p95, sample size and undefined reasons, with bypassed, closed and unfinished counts alongside.
@@ -28,6 +29,6 @@ Add the first-decision clock, the ready-to-merge split and open work in progress
 
 ## Main code
 
-`src/merge_carlo/simulation/metrics.py`, `simulation/engine.py`, `artifacts.py`, `reporting.py`. Saved artifacts written before this change must still render, or be rejected with a clear version message.
+`src/merge_carlo/simulation/metrics.py`, `simulation/engine.py`, `artifacts.py`, `reporting.py`. Follow the artifact compatibility rule set by the assumption-set task.
 
 ## Implementation Notes
