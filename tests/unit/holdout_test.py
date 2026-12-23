@@ -2,14 +2,16 @@
 
 import json
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from merge_carlo.calibration import load_assumptions
+from merge_carlo.calibration import CalibrationCoverage, calibrate_model, load_assumptions, write_calibration
 from merge_carlo.configuration import ScenarioConfig
+from merge_carlo.experiment import load_model
+from merge_carlo.features import build_features
 from merge_carlo.holdout import (
     IncompleteCollectionError,
     PreparationRecord,
@@ -131,6 +133,46 @@ class Dataset:
         )
 
 
+def calibrate(value: Dataset, out: Path) -> None:
+    """Calibrate the whole dataset through the Python API, with coverage of its final state."""
+    rows = value.data["derived_features"]
+    policy = rows[0]["readiness_policy"]
+    features = build_features(
+        value.data,
+        dataset_content_hash="a" * 64,
+        readiness_policy=policy,
+        cutoff=datetime.fromisoformat(CUTOFF),
+        timezone="UTC",
+        outcome_horizon=timedelta(days=7),
+        declared_human_reviewers=frozenset({"human-1"}),
+    )
+    coverage = CalibrationCoverage(
+        dataset_content_hash="a" * 64,
+        repository="example/repo",
+        analysis_start=datetime.fromisoformat("2026-01-05T00:00:00Z"),
+        analysis_end=datetime.fromisoformat(END),
+        retrieved_at=datetime.fromisoformat(OBSERVED),
+        collection_status={
+            **dict.fromkeys(("pull_requests", "reviews", "lifecycle_events"), "complete"),
+            "ci_observations": "not_requested",
+        },
+        readiness_policy=policy,
+        readiness_basis_counts={
+            name: sum(row["readiness_basis"] == name for row in rows)
+            for name in ("observed_event", "supported_reconstruction", "created_at_proxy", "unknown")
+        },
+        origin_counts={
+            name: sum(row["origin"] == name for row in rows) for name in ("human", "ai", "non_ai_automation", "unknown")
+        },
+        lifecycle_exclusion_counts={"reopened": len(rows)},
+    )
+    effort = {"kind": "constant", "seconds": 600}
+    assumptions = load_assumptions(
+        {"review_effort": dict.fromkeys(("human", "ai", "non_ai_automation", "unknown"), effort)}
+    )
+    write_calibration(calibrate_model(features, assumptions, coverage), out)
+
+
 def scenario(*, absences: tuple[Row, ...] = ()) -> Row:
     windows = [{"name": "mon", "weekday": 0, "start": "09:00", "end": "17:00"}]
     return {
@@ -169,6 +211,7 @@ def evidence(out: Path) -> dict[str, Any]:
 def test_history_after_the_cutoff_cannot_change_the_fitted_model(tmp_path: Path, policy: str, usable: int) -> None:
     before = dataset(policy)
     before.prepare(tmp_path / "before")
+    calibrate(before, tmp_path / "before/plain")
 
     after = deepcopy(before)
     pulls = {row["id"]: row for row in after.data["pull_requests"]}
@@ -182,12 +225,21 @@ def test_history_after_the_cutoff_cannot_change_the_fitted_model(tmp_path: Path,
     after.event(3, "reopened", "2026-02-10T00:00:00Z")
     after.pull(11, CUTOFF, origin="ai", merged_at="2026-02-03T00:00:00Z")
     after.pull(12, "2026-02-09T00:00:00Z", user=None)
+    # Closed before the interval, so only its later reopening made the collector keep it.
+    after.pull(13, "2025-12-01T00:00:00Z")
+    after.review(13, "2025-12-03T00:00:00Z")
+    for name, at in (("ready_for_review", "2025-12-02"), ("closed", "2025-12-04"), ("reopened", "2026-02-10")):
+        after.event(13, name, f"{at}T00:00:00Z")
     # The store exports rows ordered by their final content, such as close time.
     after.data["pull_requests"].reverse()
     after.prepare(tmp_path / "after")
+    calibrate(after, tmp_path / "after/plain")
 
-    for name in ("model.json", "calibration.json", "model-card.md"):
-        assert (tmp_path / "before/model" / name).read_bytes() == (tmp_path / "after/model" / name).read_bytes()
+    for bundle in ("model", "plain"):
+        for name in ("model.json", "calibration.json", "model-card.md"):
+            assert (tmp_path / "before" / bundle / name).read_bytes() == (
+                tmp_path / "after" / bundle / name
+            ).read_bytes()
     assert (
         evidence(tmp_path / "before")["benchmark_observations"]
         == evidence(tmp_path / "after")["benchmark_observations"]
@@ -198,6 +250,22 @@ def test_history_after_the_cutoff_cannot_change_the_fitted_model(tmp_path: Path,
     assert sum(calibration["coverage"]["origin_counts"].values()) == 3
     assert calibration["coverage"]["readiness_basis_counts"]["supported_reconstruction"] == 0
     assert calibration["coverage"]["analysis_end"] == CUTOFF
+
+    plain = json.loads((tmp_path / "before/plain/calibration.json").read_text())
+    assert plain["usable_pull_requests"] == usable
+    assert plain["substantive_decisions"] == (1 if policy == "created_at_proxy" else 0)
+    assert plain["history_rebuilt_at_cutoff"] is True
+    assert "rebuilt" in (tmp_path / "before/plain/model-card.md").read_text()
+    unknown = 0 if policy == "created_at_proxy" else 2
+    assert plain["coverage"]["readiness_basis_counts"] == {
+        "observed_event": 1,
+        "supported_reconstruction": 0,
+        "created_at_proxy": 2 - unknown,
+        "unknown": unknown,
+    }
+    assert plain["coverage"]["lifecycle_exclusion_counts"]["reopened"] == 0
+    references = load_model(tmp_path / "before/plain/model.json").model.parameters[0].evidence_references
+    assert "docs/feature-builder.md#datasets-collected-after-the-cutoff" in references
 
 
 def test_replay_arrivals_hold_only_what_was_known_on_arrival(tmp_path: Path) -> None:

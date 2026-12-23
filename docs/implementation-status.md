@@ -187,8 +187,5 @@ Open work, tracked against the active v0.2.0 spec unless noted, includes:
   with preparation and publication tracked separately in T-063/T-064.
 - T-084 dismissed review decisions. The collector does not retain what a dismissed
   review decided, so a later dismissal can change a descriptive prevalence.
-- T-085 calibration of datasets collected after the cutoff. Only
-  `prepare-validation` rebuilds dated history; plain feature construction finds no
-  usable pull requests in such a dataset.
 - T-051 professional-workflow compatibility profiles under v0.3.0. The current
   simulator remains limited to its documented workflow assumptions.

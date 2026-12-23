@@ -1,7 +1,6 @@
 """Frozen-cutoff empirical feature extraction from projected observations."""
 
 from collections.abc import Callable
-from copy import deepcopy
 from datetime import datetime, timedelta
 
 import pytest
@@ -217,33 +216,58 @@ def test_hand_computed_features_and_labels() -> None:
     assert result.ci_observations[0].runtime == timedelta(minutes=10)
 
 
-def test_post_cutoff_source_and_snapshot_attributes_cannot_leak() -> None:
-    baseline = build()
-    data = deepcopy(fixture())
-    pulls = data["pull_requests"]
-    assert isinstance(pulls, list)
-    pulls[0]["merged_at"] = "2026-01-16T00:00:00Z"
-    pulls[0]["additions"] = 999_999
-    pulls[0]["observed_at"] = "2026-01-16T01:00:00Z"
-    reviews = data["reviews"]
-    assert isinstance(reviews, list)
-    reviews.append(
-        {
-            "id": 99,
-            "pr_id": 2,
-            "state": "CHANGES_REQUESTED",
-            "submitted_at": "2026-01-15T01:00:00Z",
-            "observed_at": "2026-01-15T02:00:00Z",
-            "user": {"id": "human-1", "type": "User"},
-        }
-    )
+def test_late_snapshots_are_rebuilt_from_dated_history_only() -> None:
+    data = fixture()
+    pulls, reviews, events = data["pull_requests"], data["reviews"], data["lifecycle_events"]
+    assert isinstance(pulls, list) and isinstance(reviews, list) and isinstance(events, list)
+    pulls[0].update(merged_at="2026-01-15T00:00:00Z", additions=999_999, observed_at="2026-01-16T01:00:00Z")
+    for event_id, name in ((41, "reopened"), (42, "ready_for_review")):
+        events.append({"id": event_id, "pr_id": 1, "event": name, "created_at": "2026-01-15T00:00:00Z"})
+    # Last observed before its two-day horizon ended, although its review was observed after it.
+    pulls[1]["observed_at"] = "2026-01-13T00:00:00Z"
+    events.append({"id": 43, "pr_id": 2, "event": "ready_for_review", "created_at": "2026-01-12T09:00:00Z"})
 
-    changed = build(data)
+    result = build(data)
 
-    assert [row.pr_id for row in changed.pull_requests] == [2]
-    assert changed.pull_requests[0] == baseline.pull_requests[1]
-    assert changed.week_templates[0].arrivals == ()
-    assert (changed.requested_change_prevalence.numerator, changed.requested_change_prevalence.denominator) == (0, 0)
+    first, second = result.pull_requests
+    assert first.first_substantive_review_elapsed == timedelta(hours=4)
+    assert first.ready_to_merge_elapsed_completion_conditioned is None
+    assert (first.fixed_horizon_eligible, first.merged_within_horizon) == (True, False)
+    assert (second.fixed_horizon_eligible, second.reviewed_within_horizon) == (False, None)
+    # PR 2 was observed in time, but one view cannot mix dated and undated fields.
+    assert first.size_snapshot is None and second.size_snapshot is None
+    assert result.ci_observations == ()
+    assert [arrival.author_id for arrival in result.week_templates[0].arrivals] == ["author-1"]
+    assert (result.requested_change_prevalence.numerator, result.requested_change_prevalence.denominator) == (1, 1)
+
+    # Draft state is undated, so an untouched pull request has no strict readiness.
+    events.pop()
+    assert [row.pr_id for row in build(data).pull_requests] == [1]
+
+
+def test_a_pull_request_created_at_the_cutoff_needs_no_rebuild() -> None:
+    data = fixture()
+    pulls, features = data["pull_requests"], data["derived_features"]
+    events, statuses = data["lifecycle_events"], data["collection_status"]
+    assert isinstance(pulls, list) and isinstance(features, list)
+    assert isinstance(events, list) and isinstance(statuses, list)
+    at = "2026-01-15T00:00:00Z"
+    pulls.append({**pulls[1], "id": 3, "created_at": at, "updated_at": at, "observed_at": "2026-01-16T00:00:00Z"})
+    features.append({**features[1], "id": 3, "pr_id": 3, "ready_at": at})
+    events.append({"id": 44, "pr_id": 3, "event": "ready_for_review", "created_at": at})
+    statuses += [{"kind": kind, "pr_id": 3, "status": "complete"} for kind in ("reviews", "lifecycle_events")]
+
+    assert build(data) == build()
+
+
+def test_rebuilt_history_certifies_no_week_after_the_collected_interval() -> None:
+    data = fixture()
+    pulls, manifest = data["pull_requests"], data["manifest"]
+    assert isinstance(pulls, list) and isinstance(manifest, dict)
+    pulls[0]["observed_at"] = "2026-01-16T00:00:00Z"
+    manifest["analysis_end"] = "2026-01-11T00:00:00Z"
+
+    assert build(data).week_templates == ()
 
 
 def test_week_template_offsets_use_the_declared_timezone_not_the_host_timezone(

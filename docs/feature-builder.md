@@ -32,7 +32,39 @@ the horizon endpoint and are known by the cutoff. Empty review collections lack
 an observation timestamp in v0.1.0, so they cannot certify a negative outcome.
 Size fields retain their observation time and are descriptive metadata only;
 snapshots first observed later are omitted entirely, including their author and
-derived origin attribution.
+derived origin attribution, unless the dataset is rebuilt as described next.
+
+## Datasets collected after the cutoff
+
+When any pull request created before the cutoff was observed after it, its
+snapshot cannot say what was known at the cutoff. The builder then rebuilds the
+whole dataset from events dated strictly before the cutoff, with the same code as
+[`prepare-validation`](validation.md#split-semantics). An event exactly at the
+cutoff is left out of a rebuilt view; a dataset whose pull-request snapshots all
+predate the cutoff is not rebuilt and still includes it.
+
+Size, head commit and draft state have no dated history. They are unavailable
+for every pull request in a rebuilt view, including those observed in time, and
+so are CI observations, which need a head commit. Readiness comes from a dated
+`ready_for_review` event or the declared `created_at_proxy`; under `strict`, a
+pull request opened ready has unknown readiness. A pull request last observed
+before the cutoff proves outcomes only up to that observation, and weeks after
+the collected interval are never certified. A pull request closed before the
+analysis interval began and not reopened before the cutoff is left out: the
+collector kept it only because of a later reopening, which was not known at the
+cutoff. One reopened before the cutoff stays in the counts as a `reopened`
+exclusion.
+
+A dataset with no pull request created before the cutoff has nothing to rebuild.
+Calibrating it still gives an exploratory model without usable pull requests. Its
+coverage counts, and the readiness flag based on them, describe the later ones.
+
+`FeatureSet.rebuilt_history` holds the readiness, origin and exclusion counts of
+the rebuilt view, or `None` when no rebuild was needed. The two later changes
+listed under [split semantics](validation.md#split-semantics), a dismissed review
+and a deleted account, can still reach the result.
+
+## CI observations
 
 Optional CI observations are counted only when completed by the cutoff. A
 feature is emitted only when its SHA matches the PR head snapshot known by the

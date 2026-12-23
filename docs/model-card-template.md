@@ -27,6 +27,8 @@ pass, with the date and scope of that determination.
 - Origin attribution coverage and the fraction that stayed `unknown`.
 - Excluded lifecycle fractions and the reason for each exclusion.
 - Complete training weeks available.
+- Whether history was rebuilt at the training cutoff; the line appears only when
+  it was.
 
 ## Parameters
 

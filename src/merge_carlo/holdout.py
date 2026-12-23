@@ -17,7 +17,6 @@ from typing import Literal, cast
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, TypeAdapter
 
-from merge_carlo.attribution import AttributionConfig, resolve_attribution
 from merge_carlo.calibration import (
     CalibrationAssumptions,
     CalibrationCoverage,
@@ -30,7 +29,16 @@ from merge_carlo.calibration import (
 )
 from merge_carlo.configuration import ScenarioConfig
 from merge_carlo.experiment import build_experiment, load_model
-from merge_carlo.features import SUBSTANTIVE_REVIEW_STATES, build_features
+from merge_carlo.features import (
+    READINESS_BASES,
+    SUBSTANTIVE_REVIEW_STATES,
+    as_of,
+    build_features,
+    count_attributions,
+    is_before,
+    lifecycle_changes,
+    rows_by_pull,
+)
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.validation import (
@@ -49,8 +57,6 @@ _MAX_INPUT_BYTES = 1_000_000
 _REVIEW_HORIZON = timedelta(hours=48)
 _FOLLOW_UP = timedelta(days=7)
 _SOURCE_FAMILIES = ("pull_requests", "reviews", "lifecycle_events")
-_READINESS_BASES = ("observed_event", "supported_reconstruction", "created_at_proxy", "unknown")
-_EXCLUSIONS = ("reopened", "repeated_readiness_cycle", "incomplete_lifecycle", "unknown_readiness")
 
 type _Row = dict[str, object]
 
@@ -139,90 +145,9 @@ def _time(value: object) -> datetime:
     return datetime.fromisoformat(cast(str, value)).astimezone(UTC)
 
 
-def _before(value: object, instant: datetime) -> bool:
-    return value is not None and _time(value) < instant
-
-
 def _actor(row: _Row) -> str | None:
     user = row.get("user")
     return cast(str, user["id"]) if isinstance(user, dict) else None
-
-
-def _by_pull(rows: list[_Row]) -> dict[int, list[_Row]]:
-    grouped: dict[int, list[_Row]] = {}
-    for row in rows:
-        grouped.setdefault(cast(int, row["pr_id"]), []).append(row)
-    return grouped
-
-
-def _changes(events: list[_Row], *names: str) -> list[_Row]:
-    """Select the named lifecycle events in the order they happened."""
-    return sorted(
-        (row for row in events if row["event"] in names),
-        key=lambda row: (_time(row["created_at"]), cast(int, row["id"])),
-    )
-
-
-def _closed_at(pull: _Row, events: list[_Row], instant: datetime) -> object:
-    changes = _changes(events, "closed", "reopened")
-    if changes:
-        return changes[-1]["created_at"] if changes[-1]["event"] == "closed" else None
-    return pull.get("closed_at") if _before(pull.get("closed_at"), instant) else None
-
-
-def _as_of(data: Mapping[str, object], instant: datetime, policy: ReadinessPolicy) -> dict[str, object]:
-    """Rebuild the projected dataset from source events strictly before an instant.
-
-    Size, head and draft state have no dated history, so they are dropped. Draft
-    state is dropped even when a pull request was never updated: staying untouched
-    is itself an outcome observed after the instant.
-    """
-    pulls = {cast(int, row["id"]): row for row in _rows(data, "pull_requests") if _before(row["created_at"], instant)}
-    events = [
-        row for row in _rows(data, "lifecycle_events") if row["pr_id"] in pulls and _before(row["created_at"], instant)
-    ]
-    events_by_pull = _by_pull(events)
-    observed_at = instant.isoformat()
-    declared = {row["pr_id"]: row for row in _rows(data, "derived_features")}
-    config = AttributionConfig(readiness_policy=policy)
-    # Exported rows are ordered by final content, so their order carries outcomes.
-    known: list[_Row] = []
-    features: list[_Row] = []
-    for pr_id, row in sorted(pulls.items()):
-        pull_events = events_by_pull.get(pr_id, [])
-        pull: _Row = {
-            "id": pr_id,
-            "user": row.get("user"),
-            "created_at": row["created_at"],
-            "merged_at": row.get("merged_at") if _before(row.get("merged_at"), instant) else None,
-            "closed_at": _closed_at(row, pull_events, instant),
-            "observed_at": observed_at,
-        }
-        known.append(pull)
-        attribution = resolve_attribution(pull, pull_events, config)
-        draft_changes = _changes(pull_events, "ready_for_review", "converted_to_draft")
-        if draft_changes and draft_changes[0]["event"] == "converted_to_draft":
-            # Its later ready event ends a draft cycle, so it is not the first readiness.
-            opened = resolve_attribution(pull, [], config)
-            attribution["ready_at"], attribution["readiness_basis"] = opened["ready_at"], opened["readiness_basis"]
-        origin = {name: declared[pr_id][name] for name in ("origin", "origin_basis")}
-        features.append({**attribution, **origin, "pr_id": pr_id})
-    return {
-        "schema_version": data["schema_version"],
-        "manifest": {**cast(dict[str, object], data["manifest"]), "analysis_end": observed_at},
-        "pull_requests": known,
-        "reviews": [
-            {**row, "observed_at": observed_at}
-            for row in _rows(data, "reviews")
-            if row["pr_id"] in pulls and _before(row.get("submitted_at"), instant)
-        ],
-        "lifecycle_events": events,
-        "ci_observations": [],
-        "derived_features": features,
-        "collection_status": [
-            row for row in _rows(data, "collection_status") if row["pr_id"] is None or row["pr_id"] in pulls
-        ],
-    }
 
 
 def _completed_at(pull: _Row) -> datetime | None:
@@ -258,7 +183,7 @@ def _population(
     no first review.
     """
     features = {row["pr_id"]: row for row in _rows(view, "derived_features")}
-    reviews = _by_pull(_rows(view, "reviews"))
+    reviews = rows_by_pull(_rows(view, "reviews"))
     work: list[_Work] = []
     excluded: Counter[str] = Counter()
     for pull in _rows(view, "pull_requests"):
@@ -305,7 +230,7 @@ def _population(
         missing_author=excluded["missing_author"],
         completed_before_readiness=excluded["completed_before_readiness"],
         already_fitted=excluded["already_fitted"],
-        readiness_basis_counts={basis: bases[basis] for basis in _READINESS_BASES},
+        readiness_basis_counts={basis: bases[basis] for basis in READINESS_BASES},
         origin_counts={origin.value: origins[origin.value] for origin in WorkOrigin},
     )
 
@@ -316,12 +241,12 @@ def _open_drafts(data: Mapping[str, object], view: dict[str, object], instant: d
     Without an earlier change, the first later one reveals the state before it,
     and without any change the final state always applied.
     """
-    events = _by_pull(_rows(data, "lifecycle_events"))
+    events = rows_by_pull(_rows(data, "lifecycle_events"))
     final = {row["id"]: row.get("draft") is True for row in _rows(data, "pull_requests")}
 
     def is_draft(pr_id: object) -> bool:
-        changes = _changes(events.get(cast(int, pr_id), []), "ready_for_review", "converted_to_draft")
-        earlier = [row for row in changes if _before(row["created_at"], instant)]
+        changes = lifecycle_changes(events.get(cast(int, pr_id), []), "ready_for_review", "converted_to_draft")
+        earlier = [row for row in changes if is_before(row["created_at"], instant)]
         if earlier:
             return earlier[-1]["event"] == "converted_to_draft"
         return changes[0]["event"] == "ready_for_review" if changes else final[pr_id]
@@ -410,20 +335,19 @@ def _require_complete(data: Mapping[str, object], end: datetime) -> None:
     if {row["id"] for row in pulls} != {row["pr_id"] for row in _rows(data, "derived_features")}:
         raise ValueError("dataset must hold one derived attribution per pull request")
     # Children are fetched after the pull-request list, so its time bounds theirs.
-    if any(row.get("observed_at") is None or _before(row["observed_at"], end) for row in pulls):
+    if any(row.get("observed_at") is None or is_before(row["observed_at"], end) for row in pulls):
         raise ValueError("dataset was collected before the validation interval ended")
 
 
 def _coverage(
     view: dict[str, object],
-    population: IntervalPopulation,
     dataset_content_hash: str,
     retrieved_at: datetime,
     policy: ReadinessPolicy,
 ) -> CalibrationCoverage:
     """Describe only the fitting interval, so holdout rows cannot move evidence flags."""
     manifest = cast(dict[str, object], view["manifest"])
-    exclusions = Counter(row["fit_exclusion_reason"] for row in _rows(view, "derived_features"))
+    counts = count_attributions(view)
     status: dict[str, CollectionStatus] = dict.fromkeys(_SOURCE_FAMILIES, "complete")
     return CalibrationCoverage(
         dataset_content_hash=dataset_content_hash,
@@ -433,9 +357,9 @@ def _coverage(
         retrieved_at=retrieved_at,
         collection_status={**status, "ci_observations": "not_requested"},
         readiness_policy=policy,
-        readiness_basis_counts=population.readiness_basis_counts,
-        origin_counts=population.origin_counts,
-        lifecycle_exclusion_counts={reason: exclusions[reason] for reason in _EXCLUSIONS},
+        readiness_basis_counts=counts.readiness_basis,
+        origin_counts=counts.origin,
+        lifecycle_exclusion_counts=counts.lifecycle_exclusion,
     )
 
 
@@ -477,7 +401,7 @@ def prepare_holdout(
         raise ValueError("dataset must declare one readiness policy")
     policy = policies.pop()
 
-    known_at_cutoff = _as_of(data, cutoff, policy)
+    known_at_cutoff = as_of(data, cutoff, policy)
     fitting_view = _within(known_at_cutoff, start, cutoff)
     fitting_work, fitting = _population(fitting_view, human_reviewers)
     benchmark = _benchmark(fitting_work, cutoff)
@@ -490,10 +414,10 @@ def prepare_holdout(
         outcome_horizon=_FOLLOW_UP,
         declared_human_reviewers=human_reviewers,
     )
-    coverage = _coverage(fitting_view, fitting, dataset_content_hash, retrieved_at, policy)
+    coverage = _coverage(fitting_view, dataset_content_hash, retrieved_at, policy)
     calibration = calibrate_model(features, assumptions, coverage)
 
-    known_at_end = _as_of(data, end, policy)
+    known_at_end = as_of(data, end, policy)
     # Under the proxy, a draft fitted at creation can turn ready after the cutoff.
     fitted = frozenset(row["pr_id"] for row in _rows(fitting_view, "derived_features") if row["ready_at"] is not None)
     work, validation = _population(_within(known_at_end, cutoff, end), human_reviewers, fitted)

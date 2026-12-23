@@ -24,6 +24,9 @@ type CollectionStatus = Literal["complete", "partial", "unavailable", "not_reque
 type ReadinessPolicy = Literal["strict", "created_at_proxy"]
 
 
+_REBUILT_REFERENCE = "docs/feature-builder.md#datasets-collected-after-the-cutoff"
+
+
 class _InputModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -160,6 +163,7 @@ class CalibrationRecord:
     unknown_readiness_fraction: float | None
     thresholds: CalibrationThresholds
     evidence_flags: tuple[str, ...]
+    history_rebuilt_at_cutoff: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +224,7 @@ def _parameter(
 
 
 def _parameters(features: FeatureSet, assumptions: CalibrationAssumptions) -> tuple[Parameter, ...]:
+    rebuilt = () if features.rebuilt_history is None else (_REBUILT_REFERENCE,)
     first_review = tuple(
         row.first_substantive_review_elapsed.total_seconds()
         for row in features.pull_requests
@@ -237,7 +242,7 @@ def _parameters(features: FeatureSet, assumptions: CalibrationAssumptions) -> tu
             missingness="only complete local calendar weeks retained",
             grouping=f"whole weeks in {features.timezone}",
             fallback="none; no complete weeks is rejected",
-            references=("feature_set.week_templates", "specs/v0.1.0.md#empirical-model-and-validation"),
+            references=("feature_set.week_templates", "specs/v0.1.0.md#empirical-model-and-validation", *rebuilt),
         ),
         _parameter(
             "first_substantive_review_elapsed",
@@ -248,7 +253,7 @@ def _parameters(features: FeatureSet, assumptions: CalibrationAssumptions) -> tu
             missingness="missing when no complete qualifying non-author declared-human decision exists",
             grouping="pooled descriptive latency; never active service effort",
             fallback="none",
-            references=("feature_set.pull_requests", "docs/feature-builder.md"),
+            references=("feature_set.pull_requests", "docs/feature-builder.md", *rebuilt),
         ),
         _parameter(
             "requested_change_prevalence",
@@ -265,7 +270,7 @@ def _parameters(features: FeatureSet, assumptions: CalibrationAssumptions) -> tu
             missingness="only mature PRs whose first substantive decision is known and inside the declared horizon",
             grouping="first observed decision; not a defect rate",
             fallback="null when denominator is zero",
-            references=("feature_set.requested_change_prevalence", "docs/feature-builder.md"),
+            references=("feature_set.requested_change_prevalence", "docs/feature-builder.md", *rebuilt),
         ),
         _parameter(
             "ready_to_merge_elapsed",
@@ -276,7 +281,7 @@ def _parameters(features: FeatureSet, assumptions: CalibrationAssumptions) -> tu
             missingness="completion_conditioned",
             grouping="observed merges only; not an uncensored population distribution",
             fallback="none",
-            references=("feature_set.ready_to_merge", "docs/feature-builder.md"),
+            references=("feature_set.ready_to_merge", "docs/feature-builder.md", *rebuilt),
         ),
     ]
     effort = assumptions.review_effort
@@ -306,8 +311,29 @@ def calibrate_model(
     *,
     thresholds: CalibrationThresholds | None = None,
 ) -> CalibrationResult:
-    """Construct descriptive and assumed parameters at one frozen cutoff."""
+    """Construct descriptive and assumed parameters at one frozen cutoff.
+
+    When the features come from rebuilt history, their own counts replace the
+    supplied ones, which describe the final dataset and so carry later history.
+    """
     thresholds = thresholds or CalibrationThresholds()
+    rebuilt = features.rebuilt_history
+    if rebuilt is not None:
+        if not features.pull_requests:
+            excluded = ", ".join(f"{reason} {count}" for reason, count in rebuilt.lifecycle_exclusion.items() if count)
+            raise ValueError(
+                "the dataset was collected after the training cutoff, and its dated history from before the cutoff "
+                "holds no usable pull request with known readiness and author under the "
+                f"{features.readiness_policy} readiness policy ({sum(rebuilt.origin.values())} in the rebuilt history; "
+                f"lifecycle exclusions: {excluded or 'none'})"
+            )
+        coverage = coverage.model_copy(
+            update={
+                "readiness_basis_counts": rebuilt.readiness_basis,
+                "origin_counts": rebuilt.origin,
+                "lifecycle_exclusion_counts": rebuilt.lifecycle_exclusion,
+            }
+        )
     if not features.week_templates:
         raise ValueError("at least one complete training week is required")
     if (
@@ -374,6 +400,7 @@ def calibrate_model(
         unknown_readiness_fraction=unknown_fraction,
         thresholds=thresholds,
         evidence_flags=tuple(flags),
+        history_rebuilt_at_cutoff=rebuilt is not None,
     )
     unsupported = {
         name: _unavailable("unsupported_in_v0_1")
@@ -428,6 +455,15 @@ def render_model_card(result: CalibrationResult) -> str:
         f"- Collection status: `{json.dumps(coverage.collection_status, sort_keys=True)}`",
         f"- Lifecycle exclusions: `{json.dumps(coverage.lifecycle_exclusion_counts, sort_keys=True)}`",
         f"- Complete training weeks: `{result.calibration.complete_weeks}`",
+        *(
+            (
+                "- History: rebuilt from events dated before the training cutoff, because the dataset was collected "
+                "after it; the readiness, origin and exclusion counts above describe that view, and size, head "
+                "commit and draft state are unavailable",
+            )
+            if result.calibration.history_rebuilt_at_cutoff
+            else ()
+        ),
         "",
         "## Parameters",
         "",
@@ -493,6 +529,9 @@ def write_calibration(result: CalibrationResult, out: Path) -> None:
             "coverage": result.coverage.model_dump(mode="json"),
             "unsupported": TypeAdapter(dict[str, Unavailable]).dump_python(result.unsupported, mode="json"),
         }
+        if not result.calibration.history_rebuilt_at_cutoff:
+            # Stated only when it applies, so other bundles keep their published bytes.
+            del calibration["history_rebuilt_at_cutoff"]
         (stage / "model.json").write_text(_json(model), encoding="utf-8")
         (stage / "calibration.json").write_text(_json(calibration), encoding="utf-8")
         (stage / "model-card.md").write_text(render_model_card(result), encoding="utf-8")

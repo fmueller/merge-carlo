@@ -25,6 +25,17 @@ lognormal assumption with median 900 seconds and log-space sigma 0.4 for every
 declared work-origin cohort; it is an operator assumption, not an estimate from
 elapsed review delay. Pass `--assumptions path.json` to replace it.
 
+The collection usually happens after the cutoff. Calibration then uses
+[history rebuilt at the cutoff](feature-builder.md#datasets-collected-after-the-cutoff),
+as the Python API does. `inputs/calibration-coverage.json` describes the whole
+collection, while `model/calibration.json` counts only the rebuilt view. Under the
+default `strict` readiness policy, a pull request is usable only if a
+`ready_for_review` event is dated before the cutoff. If the rebuilt history holds
+no usable pull request, the repository stops at the calibration stage and gets no
+model; declare `created_at_proxy` with `--attribution-config` to use creation
+times instead. A repository with no pull request created before the cutoff is not
+rebuilt and still gets an exploratory model.
+
 Work origin and human-review status are not inferred from GitHub account type.
 Pass a JSON array of pseudonymous reviewer IDs with `--human-reviewers`, or
 repeat `--human-reviewer`. If none are supplied, the run still produces a
