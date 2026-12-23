@@ -8,6 +8,9 @@ Notable user-facing changes are recorded here using
 
 ### Fixed
 
+- `collect` now records conversions to draft. GitHub's event name was not
+  recognized, so they were dropped silently. Collect again to add them to an
+  existing dataset.
 - Simulation traces now agree with the reported merge count when fractional
   delays put a review completion at the cutoff. The review consumes service
   but remains unresolved.

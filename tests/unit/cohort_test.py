@@ -326,3 +326,11 @@ def test_invalid_path_never_reaches_transport(tmp_path: Path, repository: str) -
         pytest.raises(StoreError, match="invalid repository"),
     ):
         collect_cohort(transport, store, repository, START, END)
+
+
+def test_github_draft_conversion_event_reaches_the_projected_lifecycle() -> None:
+    """REST names it convert_to_draft; converted_to_draft is the webhook action."""
+    raw: dict[str, object] = {"id": 1, "event": "convert_to_draft", "created_at": "2026-01-06T00:00:00Z"}
+    result = _batch("lifecycle_events", [Collection("2022-11-28", "complete", None, [raw])], NOW, 1)
+    assert result.status == "complete"
+    assert [row["event"] for row in result.records] == ["converted_to_draft"]
