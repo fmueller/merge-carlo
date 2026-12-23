@@ -1,11 +1,11 @@
 ---
 id: T-085-calibrate-history-collected-after-the-cutoff
 title: Calibrate history from a dataset collected after its cutoff
-status: todo
+status: blocked
 priority: high
 spec_ref: specs/v0.2.0.md#calibration-command
 dependencies: []
-updated_at: "2026-12-23T20:20:42Z"
+updated_at: "2026-12-23T20:29:44Z"
 ---
 
 # T-085-calibrate-history-collected-after-the-cutoff Calibrate history from a dataset collected after its cutoff
@@ -37,3 +37,5 @@ spec text of Calibration Command may need a change first.
 - Reproduce with a dataset whose `observed_at` values all follow the cutoff.
 
 ## Implementation Notes
+
+- 2026-12-23T20:29:44Z: Needs a maintainer decision: calibrate from the dated history of a dataset collected after its cutoff, or reject such a dataset. The Calibration Command spec text must follow the choice.

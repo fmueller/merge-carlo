@@ -5,7 +5,7 @@ status: todo
 priority: medium
 spec_ref: specs/v0.2.0.md#integration-policies
 dependencies:
-    - T-075-simulate-a-merge-queue-between-approval-and-merge
+    - T-094-package-shared-work-increments-into-batches
 updated_at: "2026-12-23T19:07:53Z"
 ---
 

@@ -5,7 +5,8 @@ status: todo
 priority: medium
 spec_ref: specs/v0.2.0.md#merge-queue
 dependencies:
-    - T-075-simulate-a-merge-queue-between-approval-and-merge
+    - T-093-handle-bisect-flaky-builds-and-abandonment-in-the
+    - T-088-save-which-run-each-scenario-is-compared-with
 updated_at: "2026-12-23T19:07:53Z"
 ---
 

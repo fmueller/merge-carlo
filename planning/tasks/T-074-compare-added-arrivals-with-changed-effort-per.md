@@ -7,6 +7,7 @@ spec_ref: specs/v0.2.0.md#capacity-and-throughput-comparisons
 dependencies:
     - T-072-report-review-clocks-and-open-work-separately
     - T-073-override-review-effort-and-rework-by-declared
+    - T-088-save-which-run-each-scenario-is-compared-with
 updated_at: "2026-12-23T19:07:53Z"
 ---
 

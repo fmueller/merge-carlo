@@ -5,7 +5,7 @@ status: todo
 priority: medium
 spec_ref: specs/v0.2.0.md#delivery-pipeline
 dependencies:
-    - T-078-simulate-integration-policies-over-shared-work
+    - T-089-run-integration-policies-from-saved-scenario-files
 updated_at: "2026-12-23T19:07:53Z"
 ---
 

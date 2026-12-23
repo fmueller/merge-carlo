@@ -4,7 +4,8 @@ title: Report review clocks and open work separately
 status: todo
 priority: medium
 spec_ref: specs/v0.2.0.md#review-clocks-and-open-work
-dependencies: []
+dependencies:
+    - T-086-simulate-several-assumption-sets-from-saved
 updated_at: "2026-12-23T19:07:53Z"
 ---
 

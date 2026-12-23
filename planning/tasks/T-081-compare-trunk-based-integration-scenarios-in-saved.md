@@ -5,9 +5,11 @@ status: todo
 priority: medium
 spec_ref: specs/v0.2.0.md#scenarios-and-verification
 dependencies:
+    - T-076-compare-merge-queue-scenarios-in-saved-reports
     - T-079-model-continuous-review-after-integration
     - T-080-model-the-pipeline-from-integration-to-production
-    - T-076-compare-merge-queue-scenarios-in-saved-reports
+    - T-090-model-verification-retries-and-conflict-delay-for
+    - T-091-integrate-batches-through-the-merge-queue-gate
 updated_at: "2026-12-23T19:07:53Z"
 ---
 
