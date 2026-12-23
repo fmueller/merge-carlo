@@ -28,6 +28,7 @@ Add the typed deployment pipeline with declared triggers, speed, reliability and
 
 - Both hand-calculated fixtures pass: deployments at 600 and 1,200, and both batches at 2,100 after a failure with a 900-second fix-forward delay.
 - A flaky run that succeeds on retry is covered.
+- When a flake and an increment failure hit the same 600-second run, it counts as an increment failure: with a 900-second fix-forward delay and later draws that pass, the work deploys at 2,100.
 
 ## Main code
 

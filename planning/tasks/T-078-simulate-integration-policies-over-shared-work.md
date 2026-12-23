@@ -23,7 +23,8 @@ Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_r
 - After a failure only the failed increments draw again; the batch keeps its increments.
 - Review effort is the sum over the batch's increments, and changes are requested when any increment draws them.
 - `direct_to_trunk` with `blocking_review`, and bypass with continuous review, are rejected. All other combinations are valid; one that needs a later task is rejected as not yet supported.
-- An abandoned increment leaves its batch, and the batch closes when none is left.
+- After requested changes the batch is verified and reviewed again. Only the increments that requested changes draw a new review result, with the repeat probability, and verification results are kept.
+- An abandoned increment leaves its batch, and the batch closes when none is left. Leaving during verification restarts it, leaving during review removes that increment's effort while time spent counts, and a running rework delay finishes.
 - This task owns rework after a failure; retries of flaky verification without rework come later.
 - The review-capacity rules are shared with the existing engine, and its output stays identical after they are extracted.
 - Unfinished batches at the horizon are censored, and integrated, closed and censored states are terminal.
@@ -31,6 +32,9 @@ Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_r
 ## Verification Notes
 
 - With increments X (fails first, passes second) and Y (passes first) in one batch, the second attempt passes whatever Y's second draw would be.
+- With verification 600, review 300 and rework 100, X requests changes on its first review only, and Y's second draw would request them: the batch integrates at 1,900.
+- With verification 600 and rework 900, X fails once. If Y leaves at 300, X passes verification at 2,400; if Y leaves at 1,000, at 2,100.
+- X needs 300 seconds of review and Y 600. Review starts at 0 and Y leaves at 400: review ends at 400.
 - Hand-calculated fixtures put the same increments, including one that fails, into different batches under two policies.
 - Property tests cover increment conservation and shared failure draws.
 
