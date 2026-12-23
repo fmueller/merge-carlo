@@ -1,11 +1,11 @@
 ---
 id: T-085-calibrate-history-collected-after-the-cutoff
 title: Calibrate history from a dataset collected after its cutoff
-status: blocked
+status: todo
 priority: high
 spec_ref: specs/v0.2.0.md#calibration-command
 dependencies: []
-updated_at: "2026-12-23T20:29:44Z"
+updated_at: "2026-12-23T20:33:24Z"
 ---
 
 # T-085-calibrate-history-collected-after-the-cutoff Calibrate history from a dataset collected after its cutoff
@@ -21,20 +21,30 @@ flags. The `calibrate` command of T-071 would inherit the problem, because the s
 makes it a thin layer over the same function.
 
 T-048 rebuilds the dataset as of the cutoff before calling `build_features`.
-Decide whether plain calibration reuses that view or rejects such a dataset. The
-spec text of Calibration Command may need a change first.
+The maintainer decided that plain calibration uses the same rebuild, and the
+Calibration Command section of the spec states the rule. T-071 adds the command
+afterwards, so this task covers the Python API and the live workflow script.
 
 ## Acceptance
 
-- Calibrating a dataset collected after the cutoff either uses its dated history or
-  fails with a message naming the cause. It never writes a model fitted on zero
-  pull requests without saying why.
-- The command, the Python API and the live workflow script behave the same way.
-- Datasets whose snapshots predate the cutoff keep their current results.
+- When any pull request created before the cutoff was observed after it, calibration
+  uses the dated history from before the cutoff, through one implementation shared
+  with `prepare-validation`. The outputs state that the rebuild was used.
+- Changing only history after the cutoff leaves the model files byte-identical, apart
+  from the recorded dataset hash and the exceptions documented by T-048.
+- Size, head commit and draft state are unavailable in the rebuilt view and never
+  come from later snapshots.
+- When the rebuilt view holds no usable pull request, calibration fails with a
+  message naming the cause and writes no bundle.
+- The Python API and the live workflow script behave the same way.
+- Datasets whose snapshots all predate the cutoff keep their current results, and
+  `prepare-validation` output stays byte-identical.
 
 ## Verification Notes
 
 - Reproduce with a dataset whose `observed_at` values all follow the cutoff.
+- Also cover a dataset observed partly before and partly after the cutoff, and an
+  event dated exactly at the cutoff.
 
 ## Implementation Notes
 
