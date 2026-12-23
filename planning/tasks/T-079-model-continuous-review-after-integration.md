@@ -21,6 +21,7 @@ Add `continuous_post_integration_review`, where a verified batch integrates firs
 - An unfinished item at the horizon is review debt, neither a completed review nor a failed integration.
 - Created, completed and unresolved items balance.
 - A finding is counted, creates no follow-up work and cannot change a terminal integration state.
+- `direct_to_trunk` runs with this review policy through the public commands.
 - Review bypass stays a separate policy and is rejected in combination with this one.
 - Effort for a review item is the sum over the batch's increments, and its author never reviews it.
 - Integration-to-review-start, integration-to-completion, debt count and age, queue length, utilization and findings are saved with denominators, censoring and undefined reasons.
@@ -29,6 +30,7 @@ Add `continuous_post_integration_review`, where a verified batch integrates firs
 ## Verification Notes
 
 - A batch is ready at 0 and integrates at 600, the reviewer is on duty from 1,000 and a review takes 300 seconds: review runs from 1,000 to 1,300, and integration-to-review-start is 400 seconds. With a horizon of 1,200 there is one debt item and the integration still stands at 600.
+- Compare direct-to-trunk with short-lived pull requests through the public commands and inspect the report.
 - Fixtures cover no available reviewer, capacity that drains debt and a finding after integration.
 
 ## Main code
