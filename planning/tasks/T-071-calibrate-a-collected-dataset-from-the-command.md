@@ -22,6 +22,7 @@ Expose the existing calibration path as an offline `merge-carlo calibrate` comma
 - For the same inputs, `model.json`, `calibration.json` and `model-card.md` are byte-identical to the Python API, and `simulate` accepts the model unchanged.
 - Dataset, workspace key, coverage, assumptions, reviewers, cutoff, timezone and outcome horizon are explicit. Several extractions require a selection.
 - A mismatched coverage hash, unknown or ambiguous extraction, missing cohort assumption, naive cutoff, unknown timezone or non-positive horizon exits 2 with a specific message and writes no partial bundle. An unreadable dataset or key exits 3.
+- A dataset whose pull requests were all created at or after the cutoff fails with exit 2 and a message naming the cause, instead of writing a model with no usable pull requests. The Python API and the live workflow script behave the same way.
 - An existing bundle is replaced only with `--overwrite`.
 - Exploratory and synthetic results exit 0 and report their flags, as structured messages under `--json`.
 - No token or network access is needed, and no key, token, body, patch or email address appears in output or errors.
