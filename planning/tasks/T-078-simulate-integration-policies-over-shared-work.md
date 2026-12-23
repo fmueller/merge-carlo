@@ -13,7 +13,7 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_request` and `long_lived_pull_request`, with blocking review and the `direct_verification` gate, on top of the packaging task. This is the first runnable slice through the Python simulation API; later tasks add saved scenarios, friction and the queue gate.
+Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_request` and `long_lived_pull_request`, with blocking review for the two pull-request policies and the `direct_verification` gate, on top of the packaging task. `direct_to_trunk` becomes runnable with continuous review in T-079. This is the first runnable slice through the Python simulation API; later tasks add saved scenarios, friction and the queue gate.
 
 ## Acceptance
 
@@ -22,7 +22,7 @@ Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_r
 - Verification failure draws are keyed by increment and attempt, so packaging does not change which work fails. A batch fails when any of its increments fails, returns for rework after a declared delay, and reaching the declared attempt limit marks the run truncated, as in v0.1.0.
 - After a failure only the failed increments draw again; the batch keeps its increments.
 - Review effort is the sum over the batch's increments, and changes are requested when any increment draws them.
-- `direct_to_trunk` with `blocking_review`, and bypass with continuous review, are rejected. All other combinations are accepted.
+- `direct_to_trunk` with `blocking_review`, and bypass with continuous review, are rejected. All other combinations are valid; one that needs a later task is rejected as not yet supported.
 - An abandoned increment leaves its batch, and the batch closes when none is left.
 - This task owns rework after a failure; retries of flaky verification without rework come later.
 - The review-capacity rules are shared with the existing engine, and its output stays identical after they are extracted.
