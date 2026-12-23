@@ -58,8 +58,9 @@ For a locked development environment, see the
 
 **Pre-alpha.** The offline demo, read-only collection, dataset inspection,
 Python API calibration, held-out descriptive validation, and persisted
-simulation/reporting are implemented. Calibration is a Python API; unreleased
-versions also run it inside `prepare-validation` for a held-out split. See [implementation status](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/implementation-status.md)
+simulation/reporting are implemented. In 0.1.1, calibration is a Python API;
+unreleased versions add the `merge-carlo calibrate` command, and
+`prepare-validation` calibrates the fitting interval of a held-out split. See [implementation status](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/implementation-status.md)
 for evidence and remaining gaps.
 
 **Authorized live GitHub integration has not been completed.** No authorized
@@ -80,7 +81,7 @@ before interpreting a scenario comparison.
 
 ## Work with repository data
 
-The supported path is `collect` → `inspect` → Python API calibration →
+The supported path is `collect` → `inspect` → calibration →
 `simulate` → `report`. For held-out evidence, `prepare-validation` splits a
 collected dataset at a cutoff and `validate` checks the result.
 Collection needs authorized GitHub access; subsequent analysis uses local
@@ -122,7 +123,10 @@ to prepare coverage, reviewer, and effort-assumption inputs and write
 Active review effort is an explicit assumption, **never inferred from elapsed
 review delay**.
 
-Unreleased versions after 0.1.1 can prepare held-out evidence from a collected
+Unreleased versions after 0.1.1 can write these files from the same prepared
+inputs with `merge-carlo calibrate`; see the
+[command guide](https://github.com/fmueller/merge-carlo/blob/main/docs/calibration.md#calibrate-from-the-command-line).
+They can also prepare held-out evidence from a collected
 dataset with `merge-carlo prepare-validation`; see the
 [workflow and split semantics](https://github.com/fmueller/merge-carlo/blob/main/docs/validation.md#prepare-evidence-from-a-collected-dataset).
 With a versioned held-out replay evidence file, run descriptive

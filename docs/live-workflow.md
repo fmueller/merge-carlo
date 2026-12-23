@@ -33,8 +33,8 @@ default `strict` readiness policy, a pull request is usable only if a
 `ready_for_review` event is dated before the cutoff. If the rebuilt history holds
 no usable pull request, the repository stops at the calibration stage and gets no
 model; declare `created_at_proxy` with `--attribution-config` to use creation
-times instead. A repository with no pull request created before the cutoff is not
-rebuilt and still gets an exploratory model.
+times instead. A repository whose pull requests were all created at or after the
+cutoff stops at the same stage.
 
 Work origin and human-review status are not inferred from GitHub account type.
 Pass a JSON array of pseudonymous reviewer IDs with `--human-reviewers`, or

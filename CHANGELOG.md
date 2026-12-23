@@ -8,6 +8,11 @@ Notable user-facing changes are recorded here using
 
 ### Added
 
+- Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
+  same model bundle as the Python API, prints the evidence status and flags, and
+  replaces an existing bundle only with `--overwrite`. Coverage, active review
+  effort and human reviewers stay explicit inputs. See
+  [calibration](docs/calibration.md#calibrate-from-the-command-line).
 - Prepare held-out validation from a collected dataset with
   `merge-carlo prepare-validation`. It splits at an explicit cutoff, calibrates
   only on history dated before it, and writes evidence for `validate`. Pull
@@ -23,10 +28,15 @@ Notable user-facing changes are recorded here using
 ### Fixed
 
 - Calibrating a dataset collected after the training cutoff now uses its dated
-  history from before the cutoff instead of finding no pull requests. The Python
-  API and the live workflow script state the rebuild in their outputs, and fail
-  without writing a model when that history holds no usable pull request. See
+  history from before the cutoff instead of finding no pull requests, and states
+  this in its outputs. It fails without writing a model when any pull request was
+  observed after the cutoff and none is usable, including when all were created at
+  or after the cutoff. This holds for the command, the Python API and the live
+  workflow script. See
   [datasets collected after the cutoff](docs/feature-builder.md#datasets-collected-after-the-cutoff).
+- A calibration coverage record may no longer carry an email address or a line break
+  as its repository, or an unknown lifecycle exclusion, because the model card
+  repeats them.
 - Calibration now counts a dismissed review at its submission time instead of
   skipping to a later review. Its original decision is unknown, so it leaves
   requested-change prevalence.

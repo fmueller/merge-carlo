@@ -2,9 +2,10 @@
 
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
+from uuid import UUID
 
 import typer
 from typer._click.exceptions import ClickException
@@ -12,20 +13,17 @@ from typer._click.exceptions import ClickException
 from merge_carlo import __version__
 from merge_carlo.artifacts import Evidence, write_experiment
 from merge_carlo.attribution import AttributionConfig
+from merge_carlo.calibration import calibrate_model, write_calibration
 from merge_carlo.cohort import SourceError, collect_cohort
 from merge_carlo.configuration import export_schemas, load_scenario_config
 from merge_carlo.demo import demo_experiment
 from merge_carlo.experiment import report as render_saved_report
 from merge_carlo.experiment import simulate as run_simulation
+from merge_carlo.features import IncompleteCollectionError, build_features
 from merge_carlo.github import GitHubTransport, TransportLimits
-from merge_carlo.holdout import (
-    IncompleteCollectionError,
-    prepare_holdout,
-    read_assumptions,
-    read_human_reviewers,
-)
-from merge_carlo.inspection import InspectionError, read_dataset, write_inspection
-from merge_carlo.store import ProjectedStore, WorkspaceKey, dataset_content_hash
+from merge_carlo.holdout import prepare_holdout, read_assumptions, read_coverage, read_human_reviewers
+from merge_carlo.inspection import ExtractionError, InspectionError, read_dataset, write_inspection
+from merge_carlo.store import ProjectedStore, StoreError, WorkspaceKey, dataset_content_hash
 from merge_carlo.validation import load_validation_evidence, run_validation, write_validation
 
 
@@ -255,6 +253,60 @@ def inspect(
         _emit(ctx, "Cannot inspect: invalid or inaccessible dataset/output.", 2)
         raise typer.Exit(code=2) from None
     _emit(ctx, f"Dataset inspection: {out / 'report.md'}")
+
+
+@app.command()
+def calibrate(
+    ctx: typer.Context,
+    # Typer would report a missing permission as invalid input, not as an unreadable source.
+    dataset: Annotated[Path, typer.Option(readable=False, help="Projected SQLite dataset from collect.")],
+    workspace: Annotated[Path, typer.Option(readable=False, help="Private key directory used for that collection.")],
+    coverage: Annotated[Path, typer.Option(help="JSON coverage record of the exported extraction.")],
+    calibration_assumptions: Annotated[
+        Path, typer.Option(help="JSON active review effort for every work origin; not a scenario assumptions file.")
+    ],
+    human_reviewers: Annotated[Path, typer.Option(help="JSON array of declared-human reviewer pseudonyms.")],
+    cutoff: Annotated[str, typer.Option(help="Timezone-aware training cutoff (ISO 8601).")],
+    timezone: Annotated[str, typer.Option(help="Model timezone for training weeks.")],
+    outcome_horizon_days: Annotated[int, typer.Option(min=1, help="Fixed review and merge outcome horizon.")],
+    out: Annotated[Path, typer.Option(help="Directory for the model bundle; empty or absent without --overwrite.")],
+    extraction: Annotated[
+        UUID | None, typer.Option(help="Extraction ID; required when the dataset holds several.")
+    ] = None,
+    overwrite: Annotated[bool, typer.Option(help="Replace an existing model bundle explicitly.")] = False,
+) -> None:
+    """Calibrate a model offline from a collected dataset; this does not validate it."""
+    try:
+        record = read_coverage(coverage)
+        assumptions = read_assumptions(calibration_assumptions)
+        reviewers = read_human_reviewers(human_reviewers)
+        # Bounds the dataset and revalidates its stored rows.
+        manifest = cast(dict[str, str], read_dataset(dataset, extraction)["manifest"])
+        with ProjectedStore(dataset, WorkspaceKey(workspace), existing_only=True) as store:
+            data = store.export(UUID(manifest["id"]))
+        content_hash = dataset_content_hash(data)
+        if record.dataset_content_hash != content_hash:
+            raise ValueError(f"coverage does not match the exported dataset, whose content hash is {content_hash}")
+        features = build_features(
+            data,
+            dataset_content_hash=content_hash,
+            readiness_policy=record.readiness_policy,
+            cutoff=datetime.fromisoformat(cutoff),
+            timezone=timezone,
+            outcome_horizon=timedelta(days=outcome_horizon_days),
+            declared_human_reviewers=reviewers,
+        )
+        result = calibrate_model(features, assumptions, record)
+        write_calibration(result, out, overwrite=overwrite)
+    except (OSError, ValueError, OverflowError) as exc:
+        source_failure = isinstance(exc, InspectionError | StoreError | IncompleteCollectionError)
+        exit_code = 3 if source_failure and not isinstance(exc, ExtractionError) else 2
+        _emit(ctx, f"Cannot calibrate: {exc}.", exit_code)
+        raise typer.Exit(code=exit_code) from None
+    _emit(ctx, f"Model: {out / 'model.json'}")
+    _emit(ctx, f"Evidence status: {result.model.evidence_status}")
+    for flag in result.model.evidence_flags:
+        _emit(ctx, f"Evidence flag: {flag}")
 
 
 @app.command("prepare-validation")

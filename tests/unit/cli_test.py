@@ -1,6 +1,9 @@
 import json
+import os
 import re
+import sqlite3
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -9,6 +12,7 @@ from typer.testing import CliRunner
 from merge_carlo import __version__
 from merge_carlo.cli import app
 from merge_carlo.store import ProjectedStore, WorkspaceKey
+from tests.unit.documentation_test import synthetic_calibration_inputs
 
 
 @pytest.mark.unit
@@ -334,3 +338,159 @@ def test_collect_can_retry_after_pre_manifest_failure(
     failed = False
     args[2] = "example/repo"
     assert runner.invoke(app, args).exit_code == 0
+
+
+def _calibrate_args(paths: dict[str, Path], out: Path) -> list[str]:
+    options = {
+        "--dataset": paths["data/cohort/dataset.sqlite"],
+        "--workspace": paths["/private/path/merge-carlo-key"],
+        "--coverage": paths["data/cohort/calibration-coverage.json"],
+        "--calibration-assumptions": paths["configs/calibration-assumptions.json"],
+        "--human-reviewers": paths["configs/human-reviewers.json"],
+        "--cutoff": "2026-09-01T00:00:00Z",
+        "--timezone": "Europe/Berlin",
+        "--outcome-horizon-days": 7,
+        "--out": out,
+    }
+    return ["--json", "calibrate", *(str(part) for option in options.items() for part in option)]
+
+
+def _add_extraction(paths: dict[str, Path]) -> str:
+    """Store an empty second extraction ahead of the original one and return the original ID."""
+    with sqlite3.connect(paths["data/cohort/dataset.sqlite"]) as database:
+        ((original, manifest),) = database.execute("SELECT id, manifest FROM extractions").fetchall()
+        other = str(uuid4())
+        changed = json.dumps({**json.loads(manifest), "id": other})
+        database.execute("INSERT INTO extractions (rowid, id, manifest) VALUES (0, ?, ?)", (other, changed))
+    return str(original)
+
+
+@pytest.mark.unit
+def test_calibrate_selects_an_extraction_and_replaces_a_bundle_only_on_request(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_network(**kwargs: object) -> httpx.HTTPTransport:
+        raise AssertionError("calibrate must stay offline")
+
+    monkeypatch.setattr(httpx, "HTTPTransport", no_network)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    paths, dataset_hash = synthetic_calibration_inputs(tmp_path / "inputs")
+    original = _add_extraction(paths)
+    out = tmp_path / "model"
+    args = [*_calibrate_args(paths, out), "--extraction", original]
+
+    synthetic = runner.invoke(app, args)
+
+    assert synthetic.exit_code == 0, synthetic.output
+    records = [json.loads(line) for line in synthetic.stdout.splitlines()]
+    assert {(record["exit_code"], record["status"]) for record in records} == {(0, "ok")}
+    model = json.loads((out / "model.json").read_text(encoding="utf-8"))
+    assert model["dataset_content_hash"] == dataset_hash
+    assert "too_few_usable_pull_requests" in model["evidence_flags"]
+    assert [record["message"] for record in records] == [
+        f"Model: {out / 'model.json'}",
+        "Evidence status: synthetic_demonstration",
+        *(f"Evidence flag: {flag}" for flag in model["evidence_flags"]),
+    ]
+
+    coverage = paths["data/cohort/calibration-coverage.json"]
+    coverage.write_text(coverage.read_text(encoding="utf-8").replace('"synthetic_data":true', '"synthetic_data":false'))
+    refused = runner.invoke(app, args)
+    assert refused.exit_code == 2
+    assert "synthetic_demonstration" in (out / "model.json").read_text(encoding="utf-8")
+    replaced = runner.invoke(app, [*args, "--overwrite"])
+    assert replaced.exit_code == 0, replaced.output
+    assert "Evidence status: exploratory_only" in replaced.stdout
+    assert "exploratory_only" in (out / "model.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("case", "exit_code", "message"),
+    [
+        ("coverage hash", 2, "coverage does not match the exported dataset"),
+        ("coverage content", 2, "invalid calibration coverage"),
+        ("coverage policy", 2, "do not match the declared readiness policy"),
+        ("unknown extraction", 2, "no extraction 00000000-0000-0000-0000-000000000000"),
+        ("ambiguous extraction", 2, "holds 2 extractions"),
+        ("missing cohort", 2, "assumptions missing: review_effort.ai"),
+        ("naive cutoff", 2, "cutoff must be timezone aware"),
+        ("unknown timezone", 2, "invalid timezone"),
+        ("zero horizon", 2, "--outcome-horizon-days"),
+        ("only later pull requests", 2, "known readiness and author from before the training cutoff"),
+        ("partial collection", 3, "complete pull-request collection required"),
+        ("unreadable dataset", 3, "cannot read projected dataset"),
+        ("crafted dataset", 3, "invalid dataset"),
+        ("dataset without permission", 3, "cannot read projected dataset"),
+        ("unreadable key", 3, "invalid private workspace"),
+        ("key directory without permission", 3, "invalid private workspace"),
+    ],
+)
+def test_calibrate_failures_name_the_cause_and_write_nothing(
+    runner: CliRunner, tmp_path: Path, case: str, exit_code: int, message: str
+) -> None:
+    if case.endswith("without permission") and os.geteuid() == 0:
+        pytest.skip("root ignores file permissions")
+    paths, dataset_hash = synthetic_calibration_inputs(tmp_path / "inputs")
+    dataset, workspace = paths["data/cohort/dataset.sqlite"], paths["/private/path/merge-carlo-key"]
+    coverage, effort = paths["data/cohort/calibration-coverage.json"], paths["configs/calibration-assumptions.json"]
+    extra: list[str] = []
+    match case:
+        case "coverage hash":
+            coverage.write_text(coverage.read_text(encoding="utf-8").replace(dataset_hash, "b" * 64))
+        case "coverage content":
+            private = "private@example.com"
+            invalid = {private: 1, "analysis_start": private}
+            coverage.write_text(json.dumps({**json.loads(coverage.read_bytes()), **invalid}))
+        case "coverage policy":
+            coverage.write_text(
+                json.dumps({**json.loads(coverage.read_bytes()), "readiness_policy": "created_at_proxy"})
+            )
+        case "unknown extraction":
+            extra = ["--extraction", "00000000-0000-0000-0000-000000000000"]
+        case "ambiguous extraction":
+            _add_extraction(paths)
+        case "missing cohort":
+            assumptions = json.loads(effort.read_bytes())
+            del assumptions["review_effort"]["ai"]
+            effort.write_text(json.dumps(assumptions))
+        case "naive cutoff":
+            extra = ["--cutoff", "2026-09-01T00:00:00"]
+        case "unknown timezone":
+            extra = ["--timezone", "Nowhere/Land"]
+        case "zero horizon":
+            extra = ["--outcome-horizon-days", "0"]
+        case "only later pull requests":
+            # The only pull request was created exactly then.
+            extra = ["--cutoff", "2026-08-04T09:00:00Z"]
+        case "partial collection":
+            with sqlite3.connect(dataset) as database:
+                database.execute("UPDATE collection_status SET status = 'partial' WHERE kind = 'pull_requests'")
+            with ProjectedStore(dataset, WorkspaceKey(workspace), existing_only=True) as store:
+                changed_hash = store.content_hash(store.manifests()[0].id)
+            coverage.write_text(coverage.read_text(encoding="utf-8").replace(dataset_hash, changed_hash))
+        case "unreadable dataset":
+            dataset.write_bytes(b"private@example.com")
+        case "crafted dataset":
+            with sqlite3.connect(dataset) as database:
+                # Without its foreign key, the parent column may hold anything.
+                database.executescript(
+                    "CREATE TABLE copy AS SELECT extraction_id, CAST(pr_id AS BLOB) AS pr_id, id, payload FROM reviews;"
+                    "DROP TABLE reviews; ALTER TABLE copy RENAME TO reviews;"
+                )
+        case "dataset without permission":
+            dataset.chmod(0)
+        case "unreadable key":
+            (workspace / "actor.key").unlink()
+        case "key directory without permission":
+            workspace.chmod(0)
+
+    result = runner.invoke(app, [*_calibrate_args(paths, tmp_path / "model"), *extra])
+
+    workspace.chmod(0o700)
+    assert result.exit_code == exit_code, result.output
+    record = json.loads(result.stdout)
+    assert (record["exit_code"], record["status"]) == (exit_code, "error")
+    assert message in record["message"]
+    assert "private@example.com" not in result.output
+    assert [path.name for path in tmp_path.iterdir()] == ["inputs"]

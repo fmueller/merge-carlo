@@ -89,11 +89,10 @@ def test_performance_benchmark_is_recorded_without_a_runtime_promise() -> None:
 
 
 @pytest.mark.unit
-def test_calibration_docs_use_the_python_api_and_supported_cli_pipeline() -> None:
+def test_calibration_docs_cover_the_python_api_and_cli_pipeline() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     calibration = (ROOT / "docs" / "calibration.md").read_text(encoding="utf-8")
 
-    assert "merge-carlo calibrate" not in readme
     for symbol in ("calibrate_model", "load_assumptions", "write_calibration"):
         assert symbol in calibration
     for artifact in ("model.json", "calibration.json", "model-card.md"):
@@ -101,6 +100,7 @@ def test_calibration_docs_use_the_python_api_and_supported_cli_pipeline() -> Non
     for command in (
         "merge-carlo collect",
         "merge-carlo inspect",
+        "merge-carlo calibrate",
         "merge-carlo validate",
         "merge-carlo simulate",
         "merge-carlo report",
@@ -112,16 +112,6 @@ def test_calibration_docs_use_the_python_api_and_supported_cli_pipeline() -> Non
     assert "--dataset data/repository.sqlite" not in readme
     assert "https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/calibration.md" in readme
     assert "```python" not in readme
-
-    documentation = [ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))]
-    invocation = re.compile(r"^\s*(?:uv run )?merge-carlo calibrate\b")
-    for path in documentation:
-        in_fence = False
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.startswith("```"):
-                in_fence = not in_fence
-            elif in_fence:
-                assert not invocation.search(line), path
 
 
 @pytest.mark.unit
@@ -219,7 +209,8 @@ def _synthetic_projected_dataset(tmp_path: Path) -> tuple[Path, Path, str, str]:
     return dataset_path, workspace_path, dataset_hash, key.actor(202)
 
 
-def _write_synthetic_calibration(tmp_path: Path, documentation_path: Path) -> tuple[Path, str]:
+def synthetic_calibration_inputs(tmp_path: Path) -> tuple[dict[str, Path], str]:
+    """Write one projected dataset and its calibration inputs, keyed by documented path."""
     dataset_path, workspace_path, dataset_hash, human_reviewer = _synthetic_projected_dataset(tmp_path)
     coverage = CalibrationCoverage(
         dataset_content_hash=dataset_hash,
@@ -259,21 +250,27 @@ def _write_synthetic_calibration(tmp_path: Path, documentation_path: Path) -> tu
     reviewers_path = tmp_path / "reviewers.json"
     reviewers_path.write_text(json.dumps([human_reviewer]), encoding="utf-8")
 
-    calibration_source = _documented_python_source(documentation_path)
-    replacements = {
-        '"data/cohort/dataset.sqlite"': json.dumps(str(dataset_path)),
-        '"/private/path/merge-carlo-key"': json.dumps(str(workspace_path)),
-        '"data/cohort/calibration-coverage.json"': json.dumps(str(coverage_path)),
-        '"configs/calibration-assumptions.json"': json.dumps(str(assumptions_path)),
-        '"configs/human-reviewers.json"': json.dumps(str(reviewers_path)),
-        '"models/repository"': json.dumps(str(tmp_path / "models" / "repository")),
-        "datetime(2026, 7, 1, tzinfo=UTC)": "datetime(2026, 9, 1, tzinfo=UTC)",
+    paths = {
+        "data/cohort/dataset.sqlite": dataset_path,
+        "/private/path/merge-carlo-key": workspace_path,
+        "data/cohort/calibration-coverage.json": coverage_path,
+        "configs/calibration-assumptions.json": assumptions_path,
+        "configs/human-reviewers.json": reviewers_path,
+        "models/repository": tmp_path / "models" / "repository",
     }
+    return paths, dataset_hash
+
+
+def _run_documented_calibration(paths: dict[str, Path]) -> Path:
+    documentation_path = ROOT / "docs" / "calibration.md"
+    calibration_source = _documented_python_source(documentation_path)
+    replacements = {json.dumps(source): json.dumps(str(path)) for source, path in paths.items()}
+    replacements["datetime(2026, 7, 1, tzinfo=UTC)"] = "datetime(2026, 9, 1, tzinfo=UTC)"
     for source, replacement in replacements.items():
+        assert source in calibration_source
         calibration_source = calibration_source.replace(source, replacement)
     exec(compile(calibration_source, str(documentation_path), "exec"), {"__name__": "__main__"})
-    model_dir = tmp_path / "models" / "repository"
-    return model_dir, dataset_hash
+    return paths["models/repository"]
 
 
 def _write_synthetic_validation_input(path: Path, dataset_hash: str) -> None:
@@ -347,12 +344,10 @@ def _replace_cli_paths(args: list[str], replacements: dict[str, str]) -> list[st
 def test_documented_persisted_pipeline_smoke_uses_synthetic_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    readme_model_dir, dataset_hash = _write_synthetic_calibration(
-        tmp_path / "readme-calibration", ROOT / "docs" / "calibration.md"
-    )
-    docs_model_dir, docs_dataset_hash = _write_synthetic_calibration(
-        tmp_path / "docs-calibration", ROOT / "docs" / "calibration.md"
-    )
+    readme_paths, dataset_hash = synthetic_calibration_inputs(tmp_path / "readme-calibration")
+    readme_model_dir = _run_documented_calibration(readme_paths)
+    docs_paths, docs_dataset_hash = synthetic_calibration_inputs(tmp_path / "docs-calibration")
+    docs_model_dir = _run_documented_calibration(docs_paths)
     assert docs_dataset_hash != dataset_hash
     scenarios = tmp_path / "scenarios.yaml"
     scenario_text = (ROOT / "examples" / "scenarios.yaml").read_text(encoding="utf-8")
@@ -365,6 +360,24 @@ def test_documented_persisted_pipeline_smoke_uses_synthetic_artifacts(
     docs_validation_input = tmp_path / "docs-replay-evidence.json"
     _write_synthetic_validation_input(docs_validation_input, docs_dataset_hash)
     runner = CliRunner()
+
+    command_model_dir = tmp_path / "command-model"
+    calibrated = runner.invoke(
+        app,
+        _replace_cli_paths(
+            _documented_cli_args("calibrate", ROOT / "docs" / "calibration.md"),
+            {
+                **{source: str(path) for source, path in docs_paths.items()},
+                "models/repository": str(command_model_dir),
+                "2026-07-01T00:00:00Z": "2026-09-01T00:00:00Z",
+            },
+        ),
+    )
+    assert calibrated.exit_code == 0, calibrated.output
+    names = ["calibration.json", "model-card.md", "model.json"]
+    assert sorted(path.name for path in command_model_dir.iterdir()) == names
+    for name in names:
+        assert (command_model_dir / name).read_bytes() == (docs_model_dir / name).read_bytes()
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path.count("/") == 3:
@@ -462,7 +475,7 @@ def test_documented_persisted_pipeline_smoke_uses_synthetic_artifacts(
         _replace_cli_paths(
             _documented_cli_args("simulate", ROOT / "docs" / "calibration.md"),
             {
-                "models/repository/model.json": str(docs_model_dir / "model.json"),
+                "models/repository/model.json": str(command_model_dir / "model.json"),
                 "configs/scenarios.yaml": str(scenarios),
                 "out/experiment": str(docs_experiment),
             },

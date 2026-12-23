@@ -15,12 +15,12 @@ Last updated: 2026-10-31 (T-067 first PyPI release, v0.1.1, published and verifi
 | M2 | Keyed randomness, revisions, abandonment, demand/capacity scenarios and bypass | Complete |
 | M3 | Replication runner, metrics, artifacts, report and synthetic demo | Complete; persisted simulate/report CLI added |
 | M4 | Read-only transport/store, cohort collection, attribution and inspection | Implemented; optional CI enrichment deferred to v0.2.0 |
-| M5 | Frozen features, provenance-tagged calibration and descriptive validation/benchmark | Complete through Python APIs and offline validation CLI |
+| M5 | Frozen features, provenance-tagged calibration and descriptive validation/benchmark | Complete through Python APIs and offline calibration and validation CLIs |
 | M6 | Schemas, release evidence, performance benchmark, weekly mutation checks and publishing | Complete; v0.1.1 published and verified on PyPI |
 
 ## Implemented command surface
 
-`merge-carlo` exposes `schema`, `demo`, `collect`, `inspect`,
+`merge-carlo` exposes `schema`, `demo`, `collect`, `inspect`, `calibrate`,
 `prepare-validation`, `validate`, `simulate`, and `report`, plus
 `--help`, `--version`, and global `--json` console output. Every implemented
 command has option help. Human errors are concise and machine mode emits one
@@ -31,7 +31,8 @@ Stable process exit codes are:
 
 - `0`: success, including an exploratory validation report with warnings;
 - `2`: invalid or inaccessible input/output;
-- `3`: source/access failure or explicitly incomplete collection; and
+- `3`: source/access failure, explicitly incomplete collection, or a dataset or
+  workspace key that `calibrate` cannot read; and
 - `4`: a failed validation gate when `validate --strict` was requested.
 
 ## Verification evidence

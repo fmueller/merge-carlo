@@ -170,14 +170,31 @@ def test_complete_collection_reaches_simulation_and_writes_safe_artifacts(
     assert all(token.encode() not in path.read_bytes() for path in options.output.rglob("*") if path.is_file())
 
 
-@pytest.mark.parametrize("usable", [True, False])
+@pytest.mark.parametrize(
+    ("history", "message"),
+    [
+        ("usable", None),
+        (
+            "unknown readiness",
+            "collected after the training cutoff.*no usable pull request.*3 in the rebuilt history.*"
+            "unknown_readiness 3",
+        ),
+        (
+            "all after the cutoff",
+            r"no usable pull request.*from before the training cutoff \(created at or after it: 1\)",
+        ),
+    ],
+)
 def test_runner_calibrates_a_late_collection_like_the_python_api(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usable: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, history: str, message: str | None
 ) -> None:
     value = dataset("strict")
-    if not usable:
+    if history == "unknown readiness":
         # Without a dated readiness event, strict readiness is unknown for all of them.
         value.data["lifecycle_events"].clear()
+    elif history == "all after the cutoff":
+        for name, field in (("pull_requests", "id"), ("derived_features", "pr_id")):
+            value.data[name] = [row for row in value.data[name] if row[field] == 10]
     effort = {"kind": "constant", "seconds": 600}
     options = replace(
         _options(tmp_path),
@@ -206,16 +223,13 @@ def test_runner_calibrates_a_late_collection_like_the_python_api(
 
     result = workflow._run_repository("example/repo", options, WorkspaceKey.create(tmp_path / "private"))
 
-    if usable:
+    if message is None:
         calibrate(value, tmp_path / "api")
         assert result.status == "simulated"
         assert result.model is not None
         for path in (tmp_path / "api").iterdir():
             assert (result.model.parent / path.name).read_bytes() == path.read_bytes()
     else:
-        message = (
-            "collected after the training cutoff.*no usable pull request.*3 in the rebuilt history.*unknown_readiness 3"
-        )
         with pytest.raises(ValueError, match=message):
             calibrate(value, tmp_path / "api")
         assert (result.status, result.stage) == ("blocked", "calibration")

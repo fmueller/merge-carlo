@@ -1,6 +1,7 @@
 """Frozen-cutoff empirical feature extraction from projected observations."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -257,7 +258,9 @@ def test_a_pull_request_created_at_the_cutoff_needs_no_rebuild() -> None:
     events.append({"id": 44, "pr_id": 3, "event": "ready_for_review", "created_at": at})
     statuses += [{"kind": kind, "pr_id": 3, "status": "complete"} for kind in ("reviews", "lifecycle_events")]
 
-    assert build(data) == build()
+    assert build(data) == replace(build(), observed_after_cutoff=1)
+    del pulls[-1]["observed_at"]
+    assert build(data) == replace(build(), observed_after_cutoff=1)
 
 
 def test_rebuilt_history_certifies_no_week_after_the_collected_interval() -> None:

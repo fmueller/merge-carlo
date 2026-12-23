@@ -7,6 +7,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Annotated, Literal, Self, cast
+from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -15,6 +16,10 @@ from merge_carlo.store import Count, Identifier, Kind, Manifest, Reason, Sha, St
 
 class InspectionError(ValueError):
     """Static dataset or output diagnostic that never includes stored content."""
+
+
+class ExtractionError(InspectionError):
+    """The dataset is readable, but the requested extraction is not a single one in it."""
 
 
 _FAMILIES = ("pull_requests", "reviews", "lifecycle_events", "ci_observations", "derived_features")
@@ -168,8 +173,11 @@ def _fraction(count: int, total: int) -> float | None:
     return count / total if total else None
 
 
-def read_dataset(path: Path) -> dict[str, object]:
-    """Read one extraction without requiring the private pseudonymization key."""
+def read_dataset(path: Path, extraction: UUID | None = None) -> dict[str, object]:
+    """Read one extraction without requiring the private pseudonymization key.
+
+    A dataset with several extractions needs an explicit one.
+    """
     try:
         total_bytes = sum(
             candidate.stat().st_size
@@ -190,12 +198,21 @@ def read_dataset(path: Path) -> dict[str, object]:
             if db.execute("PRAGMA foreign_key_check").fetchall():
                 raise InspectionError("invalid dataset")
             extractions = db.execute("SELECT id, manifest FROM extractions").fetchall()
-            if len(extractions) != 1:
-                raise InspectionError("dataset must contain one extraction")
-            extraction_id, manifest_json = extractions[0]
-            manifest = Manifest.model_validate_json(manifest_json).model_dump(mode="json")
-            if str(manifest["id"]) != extraction_id:
-                raise InspectionError("invalid dataset")
+            manifests = {}
+            for stored_id, manifest_json in extractions:
+                stored = Manifest.model_validate_json(manifest_json)
+                if str(stored.id) != stored_id:
+                    raise InspectionError("invalid dataset")
+                manifests[stored.id] = stored
+            held = f"it holds {len(manifests)} extractions: {', '.join(sorted(map(str, manifests))) or 'none'}"
+            if extraction is None:
+                if len(manifests) != 1:
+                    raise ExtractionError(f"dataset must contain one extraction, but {held}")
+                (extraction,) = manifests
+            elif extraction not in manifests:
+                raise ExtractionError(f"dataset has no extraction {extraction}; {held}")
+            extraction_id = str(extraction)
+            manifest = manifests[extraction].model_dump(mode="json")
             result: dict[str, object] = {"manifest": manifest}
             record_count = 0
             for family in _FAMILIES:
@@ -213,7 +230,7 @@ def read_dataset(path: Path) -> dict[str, object]:
                 validated = []
                 for row in records:
                     payload = _STORED_MODELS[family].model_validate_json(row[-1]).model_dump(mode="json")
-                    if payload["id"] != row[-2]:
+                    if payload["id"] != row[-2] or type(row[0]) is not int:
                         raise InspectionError("invalid dataset")
                     validated.append({**({} if family == "pull_requests" else {"pr_id": row[0]}), **payload})
                 result[family] = validated
@@ -242,7 +259,8 @@ def read_dataset(path: Path) -> dict[str, object]:
             db.close()
     except InspectionError:
         raise
-    except (json.JSONDecodeError, OSError, sqlite3.Error, TypeError, ValidationError):
+    # Python 3.12 reports a symlink loop as a RuntimeError.
+    except (json.JSONDecodeError, OSError, RuntimeError, sqlite3.Error, TypeError, ValidationError):
         raise InspectionError("cannot read projected dataset") from None
 
 

@@ -9,9 +9,10 @@ must be readable alongside it.
 The [cohort collector](cohort-collection.md) exposes `collect --resume` using the
 [read-only transport](github-transport.md) and
 [projected SQLite store](projected-store.md). Inspection is available through the
-CLI; frozen-cutoff features and calibration are available through Python APIs,
-and persisted `simulate`/`report` consume their saved artifacts. The only CLI
-that calibrates real data is `prepare-validation`, for a held-out split.
+CLI; frozen-cutoff features are available through a Python API, and calibration
+through a Python API and the offline `calibrate` command. Persisted
+`simulate`/`report` consume their saved artifacts. `calibrate` fits one model
+without validating it; `prepare-validation` calibrates for a held-out split.
 Enumeration is not a point-in-time GitHub transaction; later
 snapshots cannot establish earlier draft, size or review state. The conservative
 historical reader excludes such snapshots. Optional CI is not requested.
@@ -65,7 +66,7 @@ them.
 
 ## Calibration
 
-The Python calibration API constructs an empirically informed model from a
+Calibration, from Python or the command line, constructs an empirically informed model from a
 frozen feature set and explicitly supplied assumptions. It does not fit active
 review effort to historical latency. Constant, median-and-log-sigma lognormal,
 and empirical effort distributions remain operator assumptions, including when
@@ -304,9 +305,7 @@ IDs use the target Monday and source tuple position, independent of scenario
 ordering and horizon length. Readiness is elapsed seconds from the run start.
 Latent service draws remain the downstream caller's responsibility using these
 IDs and the keyed stream factory; no observed delay becomes effort.
-Calibration on its own remains a Python API; `prepare-validation` runs it for the
-fitting interval of a held-out split. Its
-persisted `model.json` output is the validated input to `simulate`.
+Calibration's persisted `model.json` output is the validated input to `simulate`.
 
 `generate_proposals(..., scenario=AdditiveAI(fraction))` adds assumed AI
 demand: for each full sampled week, the count is floor(fraction × baseline

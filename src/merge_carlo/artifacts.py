@@ -322,6 +322,26 @@ def _bundle(experiment: Experiment, evidence: Evidence, stage: Path, lineage: Ar
     _write(stage / "manifest.json", manifest)
 
 
+def publish_directory(stage: Path, out: Path) -> None:
+    """Give a complete stage its published name.
+
+    Replacing a directory leaves a brief gap in its name but never exposes partial
+    files. A failed replacement restores the previous directory.
+    """
+    # Backup must be outside the published directory.
+    backup = stage.with_name(stage.name + "-previous")
+    if out.exists():
+        out.rename(backup)
+    try:
+        stage.rename(out)
+    except OSError:
+        if backup.exists():
+            backup.rename(out)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup)
+
+
 def write_experiment(
     experiment: Experiment,
     evidence: Evidence,
@@ -332,8 +352,7 @@ def write_experiment(
 ) -> None:
     """Publish only a complete bundle; explicit overwrite stages before moving old data.
 
-    Single-writer local API. An overwrite has a brief directory-name gap, but
-    never exposes partial files. Failures during publication restore the old name.
+    Single-writer local API.
     """
     if out.is_symlink() or (out.exists() and not out.is_dir()):
         raise ValueError("output must be a directory, not a file or symlink")
@@ -341,23 +360,12 @@ def write_experiment(
         raise FileExistsError("nonempty output directory; explicitly request overwrite")
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
-    backup = stage.with_name(stage.name + "-previous")
     try:
         _bundle(experiment, evidence, stage, lineage)
-        # Backup must be outside the published directory.
-        if out.exists():
-            out.rename(backup)
-        try:
-            stage.rename(out)
-        except OSError:
-            if backup.exists():
-                backup.rename(out)
-            raise
+        publish_directory(stage, out)
     finally:
         if stage.exists():
             shutil.rmtree(stage)
-    if backup.exists():
-        shutil.rmtree(backup)
 
 
 def rewrite_report_in_bundle(

@@ -14,6 +14,7 @@ import pytest
 
 from merge_carlo.calibration import (
     CalibrationCoverage,
+    CalibrationResult,
     CalibrationThresholds,
     calibrate_model,
     load_assumptions,
@@ -145,6 +146,19 @@ def test_calibration_rejects_coverage_from_another_dataset() -> None:
 
     with pytest.raises(ValueError, match="coverage does not match frozen feature source"):
         calibrate_model(features(), load_assumptions(assumptions()), other)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"repository": "private@example.com"},
+        {"repository": "example/repo\n## Evidence status"},
+        {"lifecycle_exclusion_counts": {"private@example.com": 1}},
+    ],
+)
+def test_coverage_rejects_text_that_the_artifacts_must_not_repeat(change: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match=r"repository|unknown lifecycle exclusion"):
+        CalibrationCoverage.model_validate({**coverage().model_dump(), **change})
 
 
 def test_model_preserves_parameter_provenance_and_readiness_policy() -> None:
@@ -299,5 +313,51 @@ def test_calibration_emits_model_record_and_model_card(tmp_path: Path) -> None:
     assert model["parameters"][4]["confidence_interval"] == {"reason": "not_declared", "value": None}
     assert (tmp_path / "model" / "model-card.md").read_text() == render_model_card(result)
 
+    published = {path.name: path.read_bytes() for path in (tmp_path / "model").iterdir()}
+    (tmp_path / "model/model.json").write_text("old", encoding="utf-8")
     with pytest.raises(ValueError, match="output directory must be empty or absent"):
         write_calibration(result, tmp_path / "model")
+    write_calibration(result, tmp_path / "model", overwrite=True)
+    assert {path.name: path.read_bytes() for path in (tmp_path / "model").iterdir()} == published
+
+    # Neither a foreign file, a lone namesake, a directory nor a link with a bundle name may be deleted.
+    for name in ("extra", "nested", "linked"):
+        write_calibration(result, tmp_path / name)
+    (tmp_path / "extra/notes.txt").write_text("keep", encoding="utf-8")
+    (tmp_path / "nested/model.json").unlink()
+    (tmp_path / "nested/model.json").mkdir()
+    (tmp_path / "linked/model.json").unlink()
+    (tmp_path / "linked/model.json").symlink_to(tmp_path / "model/model.json")
+    (tmp_path / "partial").mkdir()
+    (tmp_path / "partial/model.json").write_text("keep", encoding="utf-8")
+    for name in ("extra", "nested", "linked", "partial"):
+        with pytest.raises(ValueError, match="other than a calibration bundle"):
+            write_calibration(result, tmp_path / name, overwrite=True)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["extra", "linked", "model", "nested", "partial"]
+
+
+def test_a_file_that_appears_during_calibration_is_not_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = calibrate_model(features(), load_assumptions(assumptions()), coverage())
+    out = tmp_path / "model"
+
+    def render(result: CalibrationResult) -> str:
+        out.mkdir()
+        (out / "other.txt").write_text("keep", encoding="utf-8")
+        return ""
+
+    monkeypatch.setattr("merge_carlo.calibration.render_model_card", render)
+
+    with pytest.raises(OSError):
+        write_calibration(result, out, overwrite=True)
+    assert [path.name for path in tmp_path.rglob("*")] == ["model", "other.txt"]
+
+
+def test_only_a_late_dataset_needs_a_usable_pull_request() -> None:
+    late = replace(features(), observed_after_cutoff=1)
+    assert calibrate_model(late, load_assumptions(assumptions()), coverage()).calibration.usable_pull_requests == 4
+
+    none_usable = features(pulls=0, decisions=0)
+    early = calibrate_model(none_usable, load_assumptions(assumptions()), coverage())
+    assert "too_few_usable_pull_requests" in early.model.evidence_flags
+    with pytest.raises(ValueError, match="no usable pull request"):
+        calibrate_model(replace(none_usable, observed_after_cutoff=1), load_assumptions(assumptions()), coverage())

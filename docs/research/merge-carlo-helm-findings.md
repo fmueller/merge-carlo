@@ -159,15 +159,14 @@ and verification fixtures.
 The generated validation report, rendered experiment report, model card, and
 holdout metadata are the evidence for this note. Re-run the supported commands
 from the repository documentation with an authorized collection and preserve
-the resulting hashes. In the current v0.1.0 interface, collection and
-inspection are CLI commands, but feature construction, calibration, and
-holdout-evidence preparation use Python APIs; there is no supported single
-`merge-carlo calibrate` command yet. The final `validate`, `simulate`, and
+the resulting hashes. In the v0.1.0 interface used for this run, collection and
+inspection were CLI commands, but feature construction, calibration, and
+holdout-evidence preparation used Python APIs. The final `validate`, `simulate`, and
 `report` steps consume the persisted artifacts. After v0.1.1, T-048 added
 [`prepare-validation`](../validation.md#prepare-evidence-from-a-collected-dataset)
-for the holdout step, and T-049 tracks the stale command example in
-the README. Do not copy that nonexistent command or commit credentials, raw
-payloads, or generated SQLite datasets.
+for the holdout step, and T-071 added
+[`calibrate`](../calibration.md#calibrate-from-the-command-line). Do not commit
+credentials, raw payloads, or generated SQLite datasets.
 
 When reading the results, use these labels precisely:
 

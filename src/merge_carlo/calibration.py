@@ -14,7 +14,8 @@ from typing import Annotated, Literal, Self
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from merge_carlo import __version__
-from merge_carlo.features import FeatureSet
+from merge_carlo.artifacts import publish_directory
+from merge_carlo.features import LIFECYCLE_EXCLUSIONS, FeatureSet
 from merge_carlo.simulation.arrivals import WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
 
@@ -24,6 +25,7 @@ type CollectionStatus = Literal["complete", "partial", "unavailable", "not_reque
 type ReadinessPolicy = Literal["strict", "created_at_proxy"]
 
 
+_BUNDLE = frozenset(("model.json", "calibration.json", "model-card.md"))
 _REBUILT_REFERENCE = "docs/feature-builder.md#datasets-collected-after-the-cutoff"
 
 
@@ -72,7 +74,8 @@ class CalibrationCoverage(_InputModel):
     """De-identified dataset coverage supplied by the ingestion/report boundary."""
 
     dataset_content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    repository: str = Field(min_length=1)
+    # Copied into the model card, so no email address or control character may pass.
+    repository: str = Field(min_length=1, pattern=r"^[^@\x00-\x1f\x7f-\x9f]+$")
     analysis_start: AwareDatetime
     analysis_end: AwareDatetime
     retrieved_at: AwareDatetime
@@ -97,6 +100,8 @@ class CalibrationCoverage(_InputModel):
             raise ValueError("coverage must include every readiness basis and work origin")
         if set(self.collection_status) != required_collections:
             raise ValueError("coverage must include every required collection status")
+        if not set(self.lifecycle_exclusion_counts) <= set(LIFECYCLE_EXCLUSIONS):
+            raise ValueError("coverage names an unknown lifecycle exclusion")
         if sum(self.readiness_basis_counts.values()) != sum(self.origin_counts.values()):
             raise ValueError("readiness and origin coverage totals must match")
         return self
@@ -334,6 +339,11 @@ def calibrate_model(
                 "lifecycle_exclusion_counts": rebuilt.lifecycle_exclusion,
             }
         )
+    elif features.observed_after_cutoff and not features.pull_requests:
+        raise ValueError(
+            "the dataset holds no usable pull request, meaning one with known readiness and author from before the "
+            f"training cutoff (created at or after it: {features.observed_after_cutoff})"
+        )
     if not features.week_templates:
         raise ValueError("at least one complete training week is required")
     if (
@@ -516,10 +526,19 @@ def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
 
 
-def write_calibration(result: CalibrationResult, out: Path) -> None:
-    """Atomically publish a model, its calibration record, and model card."""
-    if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
-        raise ValueError("output directory must be empty or absent")
+def write_calibration(result: CalibrationResult, out: Path, *, overwrite: bool = False) -> None:
+    """Publish a model, its calibration record, and model card together, never partially.
+
+    An overwrite replaces only an existing bundle: these three files and nothing else.
+    Single-writer local API.
+    """
+    entries = list(out.iterdir()) if out.is_dir() else []
+    if out.is_symlink() or (out.exists() and not out.is_dir()) or (entries and not overwrite):
+        raise ValueError("output directory must be empty or absent, or an existing bundle explicitly overwritten")
+    if entries and (
+        {path.name for path in entries} != _BUNDLE or any(path.is_symlink() or not path.is_file() for path in entries)
+    ):
+        raise ValueError("output directory holds something other than a calibration bundle")
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
     try:
@@ -535,9 +554,13 @@ def write_calibration(result: CalibrationResult, out: Path) -> None:
         (stage / "model.json").write_text(_json(model), encoding="utf-8")
         (stage / "calibration.json").write_text(_json(calibration), encoding="utf-8")
         (stage / "model-card.md").write_text(render_model_card(result), encoding="utf-8")
-        if out.exists():
-            out.rmdir()
-        stage.rename(out)
+        if entries:
+            publish_directory(stage, out)
+        else:
+            # Fails instead of deleting what another writer has put there meanwhile.
+            if out.exists():
+                out.rmdir()
+            stage.rename(out)
     finally:
         if stage.exists():
             shutil.rmtree(stage)

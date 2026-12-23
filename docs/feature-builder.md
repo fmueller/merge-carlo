@@ -56,8 +56,9 @@ cutoff. One reopened before the cutoff stays in the counts as a `reopened`
 exclusion.
 
 A dataset with no pull request created before the cutoff has nothing to rebuild.
-Calibrating it still gives an exploratory model without usable pull requests. Its
-coverage counts, and the readiness flag based on them, describe the later ones.
+`FeatureSet.observed_after_cutoff` counts the pull requests observed after the
+cutoff, including undated ones created at or after it. `calibrate_model` raises a
+`ValueError` when there are any and none is usable.
 
 `FeatureSet.rebuilt_history` holds the readiness, origin and exclusion counts of
 the rebuilt view, or `None` when no rebuild was needed. The two later changes

@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, cast
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, TypeAdapter
+from pydantic import AwareDatetime, BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from merge_carlo.calibration import (
     CalibrationAssumptions,
@@ -32,6 +32,7 @@ from merge_carlo.experiment import build_experiment, load_model
 from merge_carlo.features import (
     READINESS_BASES,
     SUBSTANTIVE_REVIEW_STATES,
+    IncompleteCollectionError,
     as_of,
     build_features,
     count_attributions,
@@ -59,10 +60,6 @@ _FOLLOW_UP = timedelta(days=7)
 _SOURCE_FAMILIES = ("pull_requests", "reviews", "lifecycle_events")
 
 type _Row = dict[str, object]
-
-
-class IncompleteCollectionError(ValueError):
-    """A required source collection is not complete, so no split is trustworthy."""
 
 
 class IntervalPopulation(BaseModel):
@@ -127,6 +124,22 @@ def _read_json(path: Path, label: str) -> object:
 def read_assumptions(path: Path) -> CalibrationAssumptions:
     """Load the bounded active-effort assumptions JSON."""
     return load_assumptions(_read_json(path, "calibration assumptions"))
+
+
+def read_coverage(path: Path) -> CalibrationCoverage:
+    """Load the bounded dataset coverage JSON; diagnostics never repeat its content."""
+    try:
+        return CalibrationCoverage.model_validate(_read_json(path, "calibration coverage"))
+    except ValidationError as error:
+        problems = []
+        for item in error.errors():
+            if item["type"] == "extra_forbidden":
+                problems.append("unknown field")
+            elif item["loc"]:
+                problems.append(f"{item['loc'][0]}: {item['msg']}")
+            else:
+                problems.append(item["msg"])
+        raise ValueError(f"invalid calibration coverage: {'; '.join(problems)}") from None
 
 
 def read_human_reviewers(path: Path) -> frozenset[str]:
