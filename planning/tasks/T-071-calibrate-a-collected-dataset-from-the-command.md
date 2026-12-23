@@ -13,14 +13,24 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-TODO: describe the work and link the spec section.
+Expose the existing calibration path as an offline `merge-carlo calibrate` command, as a thin layer over `build_features`, `calibrate_model` and `write_calibration`.
 
 ## Acceptance
 
-- TODO: define acceptance criteria.
+- For the same inputs, `model.json`, `calibration.json` and `model-card.md` are byte-identical to the Python API, and `simulate` accepts the model unchanged.
+- Dataset, workspace key, coverage, assumptions, reviewers, cutoff, timezone and outcome horizon are explicit. Several extractions require a selection.
+- A mismatched coverage hash, unknown or ambiguous extraction, missing cohort assumption, naive cutoff, unknown timezone or non-positive horizon exits 2 with a specific message and writes no partial bundle. An unreadable dataset or key exits 3.
+- An existing bundle is replaced only with `--overwrite`.
+- Exploratory and synthetic results exit 0 and report their flags, as structured messages under `--json`.
+- No token or network access is needed, and no key, token, body, patch or email address appears in output or errors.
 
 ## Verification Notes
 
-- TODO: record verification evidence paths.
+- CLI tests compare artifacts with the Python API and cover each failure and exit code.
+- Run `calibrate` followed by `simulate` on synthetic projected data.
+
+## Main code
+
+`src/merge_carlo/cli.py`, `calibration.py`, `features.py`, `store.py`; tests in `tests/unit/cli_test.py`. Reuse the dataset, key and reviewer loading T-048 adds, if any. Update `docs/calibration.md` and the statements that calibration has no CLI command.
 
 ## Implementation Notes

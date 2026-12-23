@@ -12,14 +12,22 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-TODO: describe the work and link the spec section.
+Let an assumption set override first and repeat requested-change probabilities and scale active effort per visit for a declared pull-request origin.
 
 ## Acceptance
 
-- TODO: define acceptance criteria.
+- Missing fields inherit the shared probabilities and a cohort factor of one. Shared and cohort factors multiply before one rounding step.
+- Invalid probabilities, nonpositive or nonfinite factors and ambiguous assignments are rejected.
+- Human, AI, non-AI automation and unknown stay distinct, and no origin is inferred.
+- A neutral override reproduces the original trajectory. Changing only the repeat probability preserves each first-visit draw.
+- Resolved overrides and provenance are recorded in versioned artifacts.
 
 ## Verification Notes
 
-- TODO: record verification evidence paths.
+- The spec's one-reviewer example moves B's first decision from 3.5 to 4 seconds.
+
+## Main code
+
+`src/merge_carlo/configuration.py`, `simulation/engine.py`, `simulation/runner.py`, `experiment.py`, `artifacts.py`. The first slice covers single pull requests only; a batch of mixed origin gets no override. Abandonment stays shared.
 
 ## Implementation Notes

@@ -12,14 +12,22 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-TODO: describe the work and link the spec section.
+Add the first-decision clock, the ready-to-merge split and open work in progress to the existing pull-request workflow metrics and reports.
 
 ## Acceptance
 
-- TODO: define acceptance criteria.
+- The v0.1.0 first-start metric is unchanged. Readiness to first completed human decision is reported beside it.
+- Ready-to-merge time is split at first review start on the same merged pull requests, and the two intervals add up per pull request.
+- Initial verification, queue wait, active service, visits, repeat waits and author response are reported separately.
+- Open work reports its time average and the distribution seen by arrivals. Simultaneous arrivals sample the same pre-event value.
+- Distributions carry median, p95, sample size and undefined reasons, with bypassed, closed and unfinished counts alongside.
 
 ## Verification Notes
 
-- TODO: record verification evidence paths.
+- Hand-calculated fixtures include two arrivals to three open pull requests, both seeing three when one merges at that timestamp.
+
+## Main code
+
+`src/merge_carlo/simulation/metrics.py`, `simulation/engine.py`, `artifacts.py`, `reporting.py`. Saved artifacts written before this change must still render, or be rejected with a clear version message.
 
 ## Implementation Notes

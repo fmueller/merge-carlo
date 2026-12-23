@@ -13,14 +13,22 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-TODO: describe the work and link the spec section.
+Record queue entry and removal events where the source exposes them, plus group verification durations from checks on merge-group commits.
 
 ## Acceptance
 
-- TODO: define acceptance criteria.
+- Any GraphQL request is a read-only query to the approved origin with redaction, bounded sizes and collection status. No mutation, enqueue or dequeue is possible.
+- A repository without collected history records `unavailable`, not "no queue".
+- A removal reason maps to an ejection reason only when the source states it, otherwise `unknown`.
+- Merge-group checks stay separate from pull-request head checks. Enqueue-to-merge delay is never used as verification time.
+- A queue configuration is stored as a snapshot with its retrieval time.
 
 ## Verification Notes
 
-- TODO: record verification evidence paths.
+- Use saved synthetic HTTP fixtures, including permission-denied and unknown-reason responses.
+
+## Main code
+
+`src/merge_carlo/github.py`, `cohort.py`, `store.py`, `inspection.py`. Ejection reasons use the T-075 vocabulary. Datasets written by earlier versions must still open. Comparing held-out replay with observed queue latency is optional in the spec and out of scope here.
 
 ## Implementation Notes
