@@ -10,8 +10,8 @@ The [cohort collector](cohort-collection.md) exposes `collect --resume` using th
 [read-only transport](github-transport.md) and
 [projected SQLite store](projected-store.md). Inspection is available through the
 CLI; frozen-cutoff features and calibration are available through Python APIs,
-and persisted `simulate`/`report` consume their saved artifacts. A real-data
-calibration CLI is not implemented.
+and persisted `simulate`/`report` consume their saved artifacts. The only CLI
+that calibrates real data is `prepare-validation`, for a held-out split.
 Enumeration is not a point-in-time GitHub transaction; later
 snapshots cannot establish earlier draft, size or review state. The conservative
 historical reader excludes such snapshots. Optional CI is not requested.
@@ -74,6 +74,12 @@ label qualify weak support; clearing those flags is not held-out validation or
 intervention validation. Held-out descriptive validation consumes a prepared
 offline replay-evidence contract; it does not fit or tune parameters, establish
 intervention validity, or turn a historical gate into an auto-approval claim.
+
+Preparing that evidence from a dataset collected afterwards reconstructs the past
+from dated events only. Deleted accounts, and history the projected dataset does
+not retain, such as a dismissed review's original decision, cannot be restored.
+The human-reviewer roster and work-origin declarations are operator statements
+made with hindsight. See [split semantics](validation.md#split-semantics).
 
 ## Workflow class
 
@@ -158,7 +164,8 @@ branch protection.
 
 Reopened pull requests and repeated draft/ready lifecycles are excluded from the
 mechanistic-fit cohort unless their lifecycle is unambiguous; they remain in
-dataset totals with the excluded fraction shown.
+dataset totals with the excluded fraction shown. Held-out replay arrivals and
+their delay benchmark keep them, because dropping them would select by outcome.
 
 ## Attribution
 
@@ -294,7 +301,8 @@ IDs use the target Monday and source tuple position, independent of scenario
 ordering and horizon length. Readiness is elapsed seconds from the run start.
 Latent service draws remain the downstream caller's responsibility using these
 IDs and the keyed stream factory; no observed delay becomes effort.
-Calibration remains a Python API and does not yet have a CLI command. Its
+Calibration on its own remains a Python API; `prepare-validation` runs it for the
+fitting interval of a held-out split. Its
 persisted `model.json` output is the validated input to `simulate`.
 
 `generate_proposals(..., scenario=AdditiveAI(fraction))` adds assumed AI

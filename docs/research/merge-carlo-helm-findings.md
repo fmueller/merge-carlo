@@ -163,8 +163,9 @@ the resulting hashes. In the current v0.1.0 interface, collection and
 inspection are CLI commands, but feature construction, calibration, and
 holdout-evidence preparation use Python APIs; there is no supported single
 `merge-carlo calibrate` command yet. The final `validate`, `simulate`, and
-`report` steps consume the persisted artifacts. T-048 tracks the end-to-end
-holdout preparation workflow, and T-049 tracks the stale command example in
+`report` steps consume the persisted artifacts. After v0.1.1, T-048 added
+[`prepare-validation`](../validation.md#prepare-evidence-from-a-collected-dataset)
+for the holdout step, and T-049 tracks the stale command example in
 the README. Do not copy that nonexistent command or commit credentials, raw
 payloads, or generated SQLite datasets.
 

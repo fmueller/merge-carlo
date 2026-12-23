@@ -5,10 +5,10 @@ import json
 from dataclasses import dataclass, fields
 from datetime import datetime, time, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Annotated, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 
 from merge_carlo.artifacts import ArtifactLineage, Evidence, rewrite_report_in_bundle, write_experiment
 from merge_carlo.calibration import Basis, CalibratedModel, DurationDistribution, Parameter
@@ -32,7 +32,8 @@ _MAX_MODEL_ARRIVALS = 1_000_000
 _MAX_MODEL_PARAMETERS = 1_000
 _MAX_PARAMETER_VALUES = 100_000
 _SUPPORTED_MODEL_VERSION = "fifo-v0.1"
-_EMPTY_DESCRIPTIVE_DURATION_PARAMETERS = frozenset(("first_substantive_review_elapsed", "ready_to_merge_elapsed"))
+_DESCRIPTIVE_DURATION_PARAMETERS = frozenset(("first_substantive_review_elapsed", "ready_to_merge_elapsed"))
+_OBSERVED_DELAYS_ADAPTER = TypeAdapter(list[Annotated[float, Field(ge=0, allow_inf_nan=False)]])
 _DURATION_ADAPTER: TypeAdapter[DurationDistribution] = TypeAdapter(DurationDistribution)
 _MODEL_FIELDS = frozenset(field.name for field in fields(CalibratedModel))
 _UNAVAILABLE_FIELDS = frozenset(("value", "reason"))
@@ -122,11 +123,12 @@ def _validate_model_shape(data: object) -> dict[str, object]:
         if isinstance(specification, dict) and "kind" in specification and not isinstance(specification["kind"], str):
             raise ValueError(f"invalid model.parameters[{index}].value_specification contract")
         if isinstance(specification, dict) and specification.get("kind") in {"constant", "lognormal", "empirical"}:
-            if (
-                item.get("name") in _EMPTY_DESCRIPTIVE_DURATION_PARAMETERS
-                and specification.get("kind") == "empirical"
-                and specification.get("seconds") == []
-            ):
+            if item.get("name") in _DESCRIPTIVE_DURATION_PARAMETERS and specification.get("kind") == "empirical":
+                # Observed delays may be absent or zero; active effort may be neither.
+                try:
+                    _OBSERVED_DELAYS_ADAPTER.validate_python(specification["seconds"], strict=True)
+                except (KeyError, ValidationError):
+                    raise ValueError(f"invalid model.parameters[{index}].value_specification contract") from None
                 if set(specification) != {"kind", "seconds"}:
                     raise ValueError(f"invalid model.parameters[{index}].value_specification contract")
                 continue
@@ -348,7 +350,11 @@ def _check_lineage(results: Path, validation: ValidationResult) -> None:
         for value in (source_model_hash, dataset_hash)
     ):
         raise ValueError("results manifest is missing model lineage")
-    if validation.model_version != source_model_version or validation.dataset_content_hash != dataset_hash:
+    if (
+        validation.model_version != source_model_version
+        or validation.dataset_content_hash != dataset_hash
+        or validation.source_model_content_hash not in (None, source_model_hash)
+    ):
         raise ValueError("validation and results lineage do not match")
     if (
         len(validation.model_content_hash) != 64

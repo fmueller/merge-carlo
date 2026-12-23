@@ -36,7 +36,8 @@ The validation result's `model_content_hash` binds its frozen replay model and
 reviewer duty; it is distinct from the calibrated source-model hash in the
 experiment manifest. The report therefore requires a nonzero, well-formed
 validation binding and matches the shared model version and dataset hash rather
-than comparing hashes from those different contracts.
+than comparing hashes from those different contracts. When the validation also
+declares `source_model_content_hash`, that hash must equal the manifest's.
 For non-synthetic training templates, declare `template_basis` as `observed`,
 `derived`, `proxy` or `assumed` (the conservative default). Synthetic experiments
 always label their templates synthetic. Service, behavior, interventions and

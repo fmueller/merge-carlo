@@ -10,6 +10,10 @@ from merge_carlo.simulation.domain import WorkOrigin
 
 Decision = Literal["approved", "changes_requested"]
 
+# A dismissed review was submitted as a decision. The projected dataset keeps its
+# submission time, but not whether it approved or requested changes.
+SUBSTANTIVE_REVIEW_STATES = frozenset(("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))
+
 
 @dataclass(frozen=True, slots=True)
 class SizeSnapshot:
@@ -39,7 +43,7 @@ class PullRequestFeatures:
 
 @dataclass(frozen=True, slots=True)
 class RequestedChangePrevalence:
-    """First-decision prevalence among mature PRs decided within the horizon."""
+    """First-decision prevalence among mature PRs with a known decision within the horizon."""
 
     numerator: int
     denominator: int
@@ -268,11 +272,11 @@ def build_features(
             and _timestamp(row["submitted_at"]) >= ready_at
         ]
         comments = sum(row.get("state") == "COMMENTED" for row in human_reviews)
-        substantive = [row for row in human_reviews if row.get("state") in ("APPROVED", "CHANGES_REQUESTED")]
+        substantive = [row for row in human_reviews if row.get("state") in SUBSTANTIVE_REVIEW_STATES]
         first_review = substantive[0] if substantive else None
         first_at = _timestamp(first_review["submitted_at"]) if first_review else None
         decision: Decision | None = None
-        if first_review is not None:
+        if first_review is not None and first_review["state"] != "DISMISSED":
             decision = "approved" if first_review["state"] == "APPROVED" else "changes_requested"
         merged_at = _optional_timestamp(pull.get("merged_at"))
         if merged_at is not None and not ready_at <= merged_at <= cutoff:
@@ -325,6 +329,7 @@ def build_features(
         if row.fixed_horizon_eligible
         and row.first_substantive_review_elapsed is not None
         and row.first_substantive_review_elapsed <= outcome_horizon
+        and row.first_observed_decision is not None
     ]
     prevalence = RequestedChangePrevalence(
         sum(row.first_observed_decision == "changes_requested" for row in prevalence_rows),

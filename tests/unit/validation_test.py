@@ -10,9 +10,11 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter
 
+from merge_carlo.calibration import ConstantDuration, EmpiricalDuration, LognormalDuration
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, TerminalReason, WorkOrigin
 from merge_carlo.simulation.engine import FIFOResult, Reviewer
+from merge_carlo.simulation.runner import ServiceDistribution
 from merge_carlo.validation import (
     CompletionCategoryCounts,
     DelayBenchmark,
@@ -30,6 +32,7 @@ from merge_carlo.validation import (
     ValidationThresholds,
     load_validation_evidence,
     render_validation_report,
+    replay_content_hashes,
     replay_elapsed_delay_benchmark,
     replay_held_out,
     run_validation,
@@ -761,6 +764,9 @@ def test_loader_replays_exact_arrivals_and_binds_model_and_arrival_content(tmp_p
     assert result.model_content_hash != result.replay_arrivals_content_hash
     assert result.model_content_hash in render_validation_report(result)
 
+    # Evidence written before effort distributions existed must keep its identity.
+    assert replayed.model_content_hash == "9c528c9cbfa9a155efc7af5dcc7f881559c06c35874c183b25f8c8594aa93077"
+
     changed = replace(
         replay_input(),
         arrivals=(ReplayArrival("pr-1", "author", WorkOrigin.HUMAN, datetime(2026, 1, 3, tzinfo=UTC)),),
@@ -772,6 +778,109 @@ def test_loader_replays_exact_arrivals_and_binds_model_and_arrival_content(tmp_p
     changed_replay = load_validation_evidence(changed_source)
     assert changed_replay.model_content_hash == replayed.model_content_hash
     assert changed_replay.replay_arrivals_content_hash != replayed.replay_arrivals_content_hash
+
+
+def test_replay_rejects_content_that_differs_from_its_declared_hashes() -> None:
+    request = replay_input()
+    model_hash, arrivals_hash = replay_content_hashes(request.model, request.reviewer_duty, request.arrivals)
+    bound = replace(
+        request,
+        model_content_hash=model_hash,
+        replay_arrivals_content_hash=arrivals_hash,
+        source_model_content_hash="d" * 64,
+    )
+    assert replay_held_out(bound).source_model_content_hash == "d" * 64
+    for tampered in (
+        replace(bound, model=replace(request.model, service_seconds=2.0)),
+        replace(bound, reviewer_duty=(replace(request.reviewer_duty[0], reviewer_id="other"),)),
+        replace(bound, arrivals=(replace(request.arrivals[0], origin=WorkOrigin.AI),)),
+    ):
+        with pytest.raises(ValueError, match="replay content does not match its declared hashes"):
+            replay_held_out(tampered)
+    with pytest.raises(ValueError, match="invalid source model content hash"):
+        replay_held_out(replace(bound, source_model_content_hash="short"))
+
+
+def test_declared_effort_is_sampled_per_arrival_and_replication() -> None:
+    base = replay_input()
+    arrivals = tuple(
+        ReplayArrival(f"pr-{index}", "author", WorkOrigin.HUMAN, datetime(2026, 1, 2 + index, tzinfo=UTC))
+        for index in range(3)
+    )
+    effort = EmpiricalDuration(kind="empirical", seconds=(60.0, 7200.0))
+    request = replace(
+        base, arrivals=arrivals, model=replace(base.model, service_seconds=None, review_effort=effort), replications=20
+    )
+    medians = [row.first_review_median_seconds for row in replay_held_out(request).replay_replications]
+    # Arrivals a day apart never queue, so every median is one of the two declared efforts.
+    assert set(medians) == {60.0, 7200.0}
+    expected = ServiceDistribution("empirical", (60.0, 7200.0))
+    assert medians == [
+        sorted(expected.sample(base.root_seed, replication, row.pr_id) for row in arrivals)[1]
+        for replication in range(20)
+    ]
+    for other, same in (
+        (ConstantDuration(kind="constant", seconds=61.0), ServiceDistribution("constant", (61.0,))),
+        (
+            LognormalDuration(kind="lognormal", median_seconds=900.0, sigma=0.4),
+            ServiceDistribution("lognormal", (900.0, 0.4)),
+        ),
+    ):
+        single = replace(request, arrivals=arrivals[:1], model=replace(request.model, review_effort=other))
+        median = replay_held_out(single).replay_replications[0].first_review_median_seconds
+        assert median == pytest.approx(same.sample(base.root_seed, 0, "pr-0"))
+    for service_seconds, review_effort in ((None, None), (1.0, effort)):
+        with pytest.raises(ValueError, match="exactly one of service seconds and review effort"):
+            replay_held_out(
+                replace(
+                    request,
+                    model=replace(request.model, service_seconds=service_seconds, review_effort=review_effort),
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    ("known", "unknown", "status", "supported", "flags"),
+    [
+        (4, 0, "pass", True, ()),
+        (4, 2, "pass", True, ()),
+        (4, 3, "insufficient_evidence", False, ("undetermined_initial_backlog",)),
+        (7, 3, "fail", False, ()),
+        (0, 8, "insufficient_evidence", False, ("undetermined_initial_backlog",)),
+    ],
+)
+def test_unknown_open_work_cannot_support_a_backlog_forecast(
+    known: int, unknown: int, status: str, supported: bool, flags: tuple[str, ...]
+) -> None:
+    """Simulated backlog is 4 with tolerance 2, so 6 is the last supported count."""
+    base = evidence()
+    observed = replace(base.observed, initial_backlog=known, initial_backlog_unknown=unknown)
+    result = run_validation(replace(base, observed=observed))
+    assert (result.status, result.absolute_backlog_forecast_supported, result.evidence_flags) == (
+        status,
+        supported,
+        flags,
+    )
+    assert [gate.passed for gate in result.gates[:4]] == [True] * 4
+    # A definite failure elsewhere is not hidden by the uncertain backlog.
+    failed = run_validation(
+        replace(
+            evidence(reviewed=0.1),
+            observed=replace(evidence(reviewed=0.1).observed, initial_backlog=known, initial_backlog_unknown=unknown),
+        )
+    )
+    assert (failed.status, failed.evidence_flags) == ("fail", flags)
+    assert (f"{unknown} more were open" in render_validation_report(result)) is (unknown > 0)
+
+
+@pytest.mark.parametrize(("unknown", "flags"), [(10, ()), (11, ("excessive_unplaced_arrivals",))])
+def test_a_mostly_unplaced_holdout_is_insufficient_evidence(unknown: int, flags: tuple[str, ...]) -> None:
+    """Ten of fifty is the last tolerated share at the default maximum of one fifth."""
+    base = replace(evidence(), replay_arrivals=40)
+    result = run_validation(replace(base, observed=replace(base.observed, arrivals_unplaced=unknown)))
+    assert result.evidence_flags == flags
+    assert result.status == ("insufficient_evidence" if flags else "pass")
+    assert f"{unknown} arrivals could not be replayed" in render_validation_report(result)
 
 
 def test_replay_passes_the_frozen_contract_and_derives_fixed_horizon_outcomes(

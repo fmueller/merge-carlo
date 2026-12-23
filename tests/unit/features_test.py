@@ -324,3 +324,15 @@ def test_invalid_feature_boundary_inputs(cutoff: datetime, horizon: timedelta, t
             outcome_horizon=horizon,
             declared_human_reviewers=frozenset(),
         )
+
+
+def test_dismissed_first_review_keeps_its_time_but_no_decision() -> None:
+    data = fixture()
+    reviews = data["reviews"]
+    assert isinstance(reviews, list)
+    next(row for row in reviews if row["id"] == 13)["state"] = "DISMISSED"
+    result = build(data)
+    assert result.pull_requests[0].first_substantive_review_elapsed == timedelta(hours=4)
+    assert result.pull_requests[0].first_observed_decision is None
+    assert result.pull_requests[0].reviewed_within_horizon is True
+    assert (result.requested_change_prevalence.numerator, result.requested_change_prevalence.denominator) == (0, 0)

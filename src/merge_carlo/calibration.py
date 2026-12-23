@@ -262,7 +262,7 @@ def _parameters(features: FeatureSet, assumptions: CalibrationAssumptions) -> tu
             unit="probability",
             basis="derived",
             sample_count=prevalence.denominator,
-            missingness="only mature PRs with a first substantive decision inside the declared horizon",
+            missingness="only mature PRs whose first substantive decision is known and inside the declared horizon",
             grouping="first observed decision; not a defect rate",
             fallback="null when denominator is zero",
             references=("feature_set.requested_change_prevalence", "docs/feature-builder.md"),
@@ -338,7 +338,7 @@ def calibrate_model(
     model = CalibratedModel(
         schema_version=1,
         model_version="fifo-v0.1",
-        feature_version="features-v1",
+        feature_version="features-v2",
         training_cutoff=features.training_cutoff,
         timezone=features.timezone,
         dataset_content_hash=coverage.dataset_content_hash,
