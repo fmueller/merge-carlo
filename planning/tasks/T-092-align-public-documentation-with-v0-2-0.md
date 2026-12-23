@@ -15,6 +15,9 @@ dependencies:
     - T-091-integrate-batches-through-the-merge-queue-gate
     - T-087-calibrate-pipeline-timing-from-collected
     - T-084-retain-dismissed-review-decisions
+    - T-095-build-features-in-linear-time
+    - T-096-keep-reviews-observed-after-the-cutoff
+    - T-097-make-the-documented-calibration-path-work
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
