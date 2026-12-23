@@ -27,7 +27,7 @@ Add `continuous_post_integration_review`, where a verified batch integrates firs
 
 ## Verification Notes
 
-- A batch integrates at 600, the reviewer is on duty from 1,000 and a review takes 300 seconds: review runs from 1,000 to 1,300. With a horizon of 1,200 there is one debt item and the integration still stands at 600.
+- A batch is ready at 0 and integrates at 600, the reviewer is on duty from 1,000 and a review takes 300 seconds: review runs from 1,000 to 1,300, and integration-to-review-start is 400 seconds. With a horizon of 1,200 there is one debt item and the integration still stands at 600.
 - Fixtures cover no available reviewer, capacity that drains debt and a finding after integration.
 
 ## Main code

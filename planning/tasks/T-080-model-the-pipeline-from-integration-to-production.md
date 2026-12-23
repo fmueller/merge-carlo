@@ -22,7 +22,7 @@ Add the typed deployment pipeline with declared triggers, speed, reliability and
 - Flake retries, increment failures and exhausted retries follow the spec. A failed run deploys nothing and blocks later runs until fix-forward ends.
 - No increment deploys before it integrates, and a deployment failure never changes an integration.
 - Integrated increments are conserved as deployed or censored, and the engine safety limit covers deployment attempts.
-- Ready-to-deployment and integration-to-deployment time, attempts, runs, failures by reason, failure rate, blocked time and undeployed work are saved with denominators, censoring and undefined reasons.
+- Ready-to-deployment and integration-to-deployment time, attempts, runs, increments deployed per run, failures by reason, failure rate, blocked time and undeployed work are saved with denominators, censoring and undefined reasons.
 
 ## Verification Notes
 

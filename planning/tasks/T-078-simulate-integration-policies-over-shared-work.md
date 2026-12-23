@@ -19,7 +19,9 @@ Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_r
 
 - Latent increments keep their identity and count across policies, and v0.1.0 semantics are unchanged.
 - Policy, gate and review policy are separate fields. Invalid combinations are rejected, never rewritten.
-- Verification failure draws are keyed by increment and attempt, so packaging does not change which work fails. A batch fails when any of its increments fails, returns for rework after a declared delay, and stops at a declared attempt limit.
+- Verification failure draws are keyed by increment and attempt, so packaging does not change which work fails. A batch fails when any of its increments fails, returns for rework after a declared delay, and reaching the declared attempt limit marks the run truncated, as in v0.1.0, unless the maintainer decides otherwise.
+- Four rules follow the maintainer's decisions: which increments redraw after a failure, how review effort and requested changes combine for a batch, which policy combinations are invalid, and what abandonment does to a batch.
+- This task owns rework after a failure; retries of flaky verification without rework come later.
 - The review-capacity rules are shared with the existing engine, and its output stays identical after they are extracted.
 - Unfinished batches at the horizon are censored, and integrated, closed and censored states are terminal.
 
