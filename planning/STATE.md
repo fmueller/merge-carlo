@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-17T00:46:55Z"
+updated_at: "2026-12-23T19:07:53Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -8,7 +8,7 @@ current_task_title: ""
 status_summary: blocked
 blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
-next_action: Select the next eligible task
+next_action: 'Start task T-048-prepare-end-to-end-held-out-validation: Prepare end-to-end held-out validation from collected datasets'
 last_verification_result: pass for T-070-review-workload-specs at 2026-12-17T00:46:55Z
 relevant_artifacts: []
 continuation_notes:
@@ -39,7 +39,7 @@ continuation_notes:
 
 ## Next Action
 
-- Select the next eligible task
+- Start task T-048-prepare-end-to-end-held-out-validation: Prepare end-to-end held-out validation from collected datasets
 
 ## Relevant Artifacts
 
@@ -51,7 +51,7 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 5
+- todo: 18
 - in_progress: 0
 - completed: 64
 - blocked: 1
