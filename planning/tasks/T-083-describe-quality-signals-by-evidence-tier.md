@@ -31,4 +31,8 @@ Deliver the first quality slice only: a versioned quality-outcome data contract 
 
 A new contract module, `src/merge_carlo/inspection.py` and `store.py`. Datasets written by earlier versions must still open.
 
+## Settled readings
+
+- Opening an older dataset must not change its content hash.
+
 ## Implementation Notes

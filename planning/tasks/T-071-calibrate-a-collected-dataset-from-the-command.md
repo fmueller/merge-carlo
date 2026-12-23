@@ -33,4 +33,9 @@ Expose the existing calibration path as an offline `merge-carlo calibrate` comma
 
 `src/merge_carlo/cli.py`, `calibration.py`, `features.py`, `store.py`; tests in `tests/unit/cli_test.py`. Reuse the dataset, key and reviewer loading T-048 adds, if any. Update `docs/calibration.md` and the statements that calibration has no CLI command.
 
+## Settled readings
+
+- Report an unknown extraction (exit 2) separately from an unreadable dataset or key (exit 3); today both raise `StoreError`.
+- `--overwrite` is new here, because `write_calibration` only accepts an empty or absent directory.
+
 ## Implementation Notes

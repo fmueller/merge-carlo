@@ -34,4 +34,9 @@ Collect deployment and integration history read-only, with collection completene
 
 `src/merge_carlo/github.py`, `cohort.py`, `store.py`, `inspection.py`.
 
+## Settled readings
+
+- Opening an older dataset must not change its content hash.
+- Trunk checks have no parent pull request, which the current store requires for every CI row.
+
 ## Implementation Notes

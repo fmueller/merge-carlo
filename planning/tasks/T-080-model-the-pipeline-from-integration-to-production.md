@@ -32,4 +32,12 @@ Add the typed deployment pipeline with declared triggers, speed, reliability and
 
 The integration model from T-078 plus a new pipeline module. Triggers, durations and failure assumptions are selectable in saved scenario files, and deployed, waiting and failed counts are visible in the saved report.
 
+## Settled readings
+
+- A `per_integration` run also starts when a run or fix-forward delay ends with work waiting. The spec's 1,200-second example requires this.
+- Settle all integrations at a timestamp before starting a run.
+- `scheduled` skips a tick that falls in a run or fix-forward delay, and never starts an empty run.
+- Flake draws have no increment, so give them their own documented key. Only increment failures are shared across packaging.
+- Also test simultaneous integrations, a run with passing and failing increments, and the `scheduled` trigger with exact deployed counts.
+
 ## Implementation Notes

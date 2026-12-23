@@ -31,4 +31,8 @@ Make queue policies configurable in scenario files and report the queue metrics 
 
 `src/merge_carlo/configuration.py`, `experiment.py`, `simulation/runner.py`, `artifacts.py`, `reporting.py`. Existing scenario files without a queue stay valid and give unchanged results.
 
+## Settled readings
+
+- Combined scenarios, such as a queue with added demand, need their matching comparator saved, not only the baseline.
+
 ## Implementation Notes
