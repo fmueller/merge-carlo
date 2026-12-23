@@ -17,7 +17,11 @@ Decision = Literal["approved", "changes_requested"]
 # submission time, but not whether it approved or requested changes.
 SUBSTANTIVE_REVIEW_STATES = frozenset(("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))
 READINESS_BASES = ("observed_event", "supported_reconstruction", "created_at_proxy", "unknown")
-_LIFECYCLE_EXCLUSIONS = ("reopened", "repeated_readiness_cycle", "incomplete_lifecycle", "unknown_readiness")
+LIFECYCLE_EXCLUSIONS = ("reopened", "repeated_readiness_cycle", "incomplete_lifecycle", "unknown_readiness")
+
+
+class IncompleteCollectionError(ValueError):
+    """A required source collection is not complete, so nothing built on it is trustworthy."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +101,8 @@ class FeatureSet:
     ci_coverage: tuple[int, int]
     # Set only when late snapshots forced a rebuild of what was known at the cutoff.
     rebuilt_history: AttributionCounts | None = None
+    # Includes undated snapshots of work created at or after the cutoff. Without a rebuild, all are such work.
+    observed_after_cutoff: int = 0
 
 
 def _rows(data: Mapping[str, object], name: str) -> list[dict[str, object]]:
@@ -239,7 +245,7 @@ def count_attributions(data: Mapping[str, object]) -> AttributionCounts:
     return AttributionCounts(
         {basis: bases[basis] for basis in READINESS_BASES},
         {origin.value: origins[origin.value] for origin in WorkOrigin},
-        {reason: exclusions[reason] for reason in _LIFECYCLE_EXCLUSIONS},
+        {reason: exclusions[reason] for reason in LIFECYCLE_EXCLUSIONS},
     )
 
 
@@ -344,17 +350,20 @@ def build_features(
     if analysis_start >= analysis_end:
         raise ValueError("invalid projected feature input")
     if _status(data, "pull_requests", None) != "complete":
-        raise ValueError("complete pull-request collection required")
+        raise IncompleteCollectionError("complete pull-request collection required")
 
     readiness_policies = {row.get("readiness_policy") for row in _rows(data, "derived_features")}
     if readiness_policies and readiness_policies != {readiness_policy}:
         raise ValueError("projected features do not match the declared readiness policy")
     # The interval above stays the collected one: a rebuild cannot certify weeks nobody collected.
     rebuilt_history = None
-    if any(
-        is_before(row["created_at"], cutoff) and row.get("observed_at") is not None and not _known_snapshot(row, cutoff)
+    late = [
+        row
         for row in _rows(data, "pull_requests")
-    ):
+        if not is_before(row["created_at"], cutoff)
+        or (row.get("observed_at") is not None and not _known_snapshot(row, cutoff))
+    ]
+    if any(is_before(row["created_at"], cutoff) for row in late):
         data = as_of(data, cutoff, readiness_policy)
         # Work closed before the interval was collected only because it was reopened after the cutoff.
         # Without its attribution row it is neither built nor counted below.
@@ -517,4 +526,5 @@ def build_features(
         ci_observations=tuple(sorted(ci, key=lambda row: (row.pr_id, row.completed_at, row.observation_id))),
         ci_coverage=(len(ci), len(ci_candidates)),
         rebuilt_history=rebuilt_history,
+        observed_after_cutoff=len(late),
     )

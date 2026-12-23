@@ -5,15 +5,51 @@ explicit active-review-effort assumptions and de-identified dataset coverage.
 It returns a versioned model, a calibration record, and the inputs needed to
 render a deterministic model card. `write_calibration` publishes `model.json`,
 `calibration.json`, and `model-card.md` together into an empty or absent
-directory. The persisted `simulate` command consumes the resulting `model.json`;
-model calibration itself remains a Python API, except that
-[`prepare-validation`](validation.md#prepare-evidence-from-a-collected-dataset)
-calibrates the fitting interval of a held-out split.
+directory, or replaces an existing bundle with `overwrite=True`. The persisted
+`simulate` command consumes the resulting `model.json`.
 
 After `collect` and `inspect`, the exported projected dataset, a data-only
 coverage record, explicit human-reviewer identifiers, and active-effort
-assumptions are the calibration inputs. This is a complete API boundary; the
-coverage and assumption files below are named inputs prepared by the caller:
+assumptions are the calibration inputs. You prepare the coverage and assumption
+files; calibration never derives them.
+
+## Calibrate from the command line
+
+`merge-carlo calibrate` runs these functions on one collected dataset. For the same
+inputs it writes the same bytes as the Python API. It is offline and needs no
+`GITHUB_TOKEN`, but it does need the private workspace key used for the collection.
+
+```bash
+uv run merge-carlo calibrate \
+  --dataset data/cohort/dataset.sqlite --workspace /private/path/merge-carlo-key \
+  --coverage data/cohort/calibration-coverage.json \
+  --calibration-assumptions configs/calibration-assumptions.json \
+  --human-reviewers configs/human-reviewers.json \
+  --cutoff 2026-07-01T00:00:00Z --timezone Europe/Berlin \
+  --outcome-horizon-days 7 --out models/repository
+```
+
+The coverage file is a `CalibrationCoverage` record. The
+[live workflow script](live-workflow.md) writes one for each repository. Its
+`dataset_content_hash` must match the exported extraction. The assumptions file is
+JSON with the active review effort of every work origin, the same file that
+`prepare-validation` takes. It is not the scenario assumptions YAML described in
+[configuration](configuration.md). The reviewer file is a JSON array of dataset
+pseudonyms that you declare human.
+
+If the dataset holds several extractions, name one with `--extraction`; the error
+lists their IDs. `--overwrite` replaces an existing bundle, but refuses a directory
+that holds anything other than its three files.
+
+The command prints the evidence status and one line per evidence flag. An
+`exploratory_only` or `synthetic_demonstration` model still exits `0`. Invalid input
+exits `2`; an unreadable dataset or key, or an incomplete pull-request collection,
+exits `3`. A failed calibration writes no bundle. If only deleting the replaced
+bundle fails, the command exits `2` with the new one in place. The command fits one
+model and does not validate it; for held-out evidence use
+[`prepare-validation`](validation.md#prepare-evidence-from-a-collected-dataset).
+
+## Calibrate from Python
 
 ```python
 import json
@@ -70,6 +106,8 @@ uv run merge-carlo report --results out/experiment \
   --out out/experiment/report.md --overwrite
 ```
 
+## Inputs and evidence
+
 Active review effort is required for every declared work-origin cohort. It is
 never inferred from first-review or ready-to-merge elapsed time. Supported
 assumption distributions are a positive constant, a lognormal parameterized by
@@ -95,9 +133,12 @@ pull request therefore still marks the model exploratory. `calibration.json`
 then holds `"history_rebuilt_at_cutoff": true`, the model card says so under
 data coverage, and the derived parameters in `model.json` reference the rebuild.
 The key is absent when plain calibration did not rebuild. It is also absent from
-the `model/` directory of `prepare-validation`, which always rebuilds. If the
-rebuilt history holds no usable pull request, `calibrate_model` raises a
-`ValueError` with the counts and nothing is written.
+the `model/` directory of `prepare-validation`, which always rebuilds.
+
+If any pull request was observed after the cutoff and none is usable,
+`calibrate_model` raises a `ValueError` that names the cause, and nothing is
+written. That includes a dataset whose pull requests were all created at or after
+the cutoff, which needs no rebuild.
 
 Every model parameter records its value specification, unit, provenance basis,
 sample count, missingness treatment, grouping and fallback rule, evidence
@@ -107,8 +148,9 @@ current artifact records `null` with reason `not_declared`.
 
 The default evidence safeguards are fewer than 30 usable pull requests, fewer
 than 20 substantive decisions, fewer than eight complete local weeks, and more
-than 20% unknown readiness. Thresholds are recorded in `calibration.json` and
-may be replaced by explicit calibration inputs. Crossing any threshold adds its
+than 20% unknown readiness. Thresholds are recorded in `calibration.json`. The
+Python API can replace them through `thresholds`; the command uses the defaults.
+Crossing any threshold adds its
 specific flag and labels the model `exploratory_only`; equality passes. Empty
 readiness coverage is excessive unknown evidence rather than a favorable zero.
 Partial or unavailable pull-request, review, or lifecycle collection also keeps

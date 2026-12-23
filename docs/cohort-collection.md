@@ -94,6 +94,7 @@ same observation time hash independently of page order. Resume at a later time
 can legitimately change the content hash even if the API fields do not change.
 
 Automated verification uses synthetic HTTP fixtures only. One live collection, of
-the public repository `helm/helm`, completed after v0.1.1. Inspection is available through the CLI and calibration through a
-Python API. The persisted `simulate` and `report` commands consume the resulting
-model and scenario artifacts; a real-data `calibrate` CLI remains out of scope.
+the public repository `helm/helm`, completed after v0.1.1. Inspection and
+[calibration](calibration.md#calibrate-from-the-command-line) are available through
+the CLI. The persisted `simulate` and `report` commands consume the resulting
+model and scenario artifacts.

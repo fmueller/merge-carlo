@@ -11,9 +11,8 @@ import pytest
 from merge_carlo.calibration import CalibrationCoverage, calibrate_model, load_assumptions, write_calibration
 from merge_carlo.configuration import ScenarioConfig
 from merge_carlo.experiment import load_model
-from merge_carlo.features import build_features
+from merge_carlo.features import IncompleteCollectionError, build_features
 from merge_carlo.holdout import (
-    IncompleteCollectionError,
     PreparationRecord,
     prepare_holdout,
     read_human_reviewers,
