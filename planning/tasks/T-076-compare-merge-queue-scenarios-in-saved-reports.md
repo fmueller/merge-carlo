@@ -13,14 +13,22 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-TODO: describe the work and link the spec section.
+Make queue policies configurable in scenario files and report the queue metrics from saved artifacts.
 
 ## Acceptance
 
-- TODO: define acceptance criteria.
+- Scenarios cover no queue, group size one, batching, build concurrency, both isolation rules and combinations with demand, calendar, absence and bypass overrides.
+- An override changes only queue policy, so latent work and failure draws stay shared.
+- Every listed queue metric has a denominator, eligibility, censoring and undefined reason.
+- Every queue versus no-queue comparison states that trunk breakage is not modeled, and never presents queue cost as a net loss.
+- `oracle_isolation` is labeled an optimistic bound, and build-concurrency utilization is not called runner utilization.
 
 ## Verification Notes
 
-- TODO: record verification evidence paths.
+- Run the persisted simulate and report commands on synthetic queue scenarios and inspect the rendered report.
+
+## Main code
+
+`src/merge_carlo/configuration.py`, `experiment.py`, `simulation/runner.py`, `artifacts.py`, `reporting.py`. Existing scenario files without a queue stay valid and give unchanged results.
 
 ## Implementation Notes

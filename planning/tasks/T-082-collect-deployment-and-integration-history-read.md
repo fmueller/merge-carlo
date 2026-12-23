@@ -15,14 +15,23 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-TODO: describe the work and link the spec section.
+Collect deployment and integration history read-only, with collection completeness for everything the source cannot establish.
 
 ## Acceptance
 
-- TODO: define acceptance criteria.
+- Deployments and statuses are read through the existing REST adapter with no write method. The operator declares which environments are production.
+- Missing deployment history is `unavailable`, never "no pipeline" or instant deployment.
+- Trunk checks stay separate from pull-request head and merge-group checks.
+- Direct-mainline commits, conflict work and review-tool metadata are `unavailable` or `partial` when the source cannot establish them, and are never rebuilt from commit messages.
+- Observed redeployments and rollbacks are kept but not modeled, and mark the repository `partial`.
+- Datasets written by earlier versions still open.
 
 ## Verification Notes
 
-- TODO: record verification evidence paths.
+- Use saved synthetic HTTP fixtures, including denied access, undeclared environments, failures and rollbacks.
+
+## Main code
+
+`src/merge_carlo/github.py`, `cohort.py`, `store.py`, `inspection.py`.
 
 ## Implementation Notes

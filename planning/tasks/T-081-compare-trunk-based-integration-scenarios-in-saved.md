@@ -15,14 +15,24 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-TODO: describe the work and link the spec section.
+Report the full trade-off across integration policies from saved artifacts and cover the spec's complete scenario suite.
 
 ## Acceptance
 
-- TODO: define acceptance criteria.
+- The suite covers all seven listed scenario groups over shared latent increments.
+- Every metric in the spec's Metrics section has a denominator, eligibility, censoring and undefined reason.
+- Reports show integration and deployment speed, failure and fix-forward cost, review debt, rework, queue cost and conflict cost together, with no default winner.
+- Every cross-gate comparison shows the trunk-breakage limitation. Integration is never called deployment or release, and deployment is never called user-visible.
+- Reversals across assumption sets carry a measurement recommendation, not a policy ranking.
+- Reports render without rerunning a simulation.
 
 ## Verification Notes
 
-- TODO: record verification evidence paths.
+- Run the public simulate and report commands on synthetic scenarios and inspect the rendered report.
+- Check each bullet in the spec's Scenarios and verification list against a named test.
+
+## Main code
+
+`src/merge_carlo/artifacts.py`, `reporting.py`, `experiment.py` and `examples/`.
 
 ## Implementation Notes

@@ -14,14 +14,22 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-TODO: describe the work and link the spec section.
+Report paired sensitivity to additive demand, active effort and their combination, with a work balance and service demanded versus consumed.
 
 ## Acceptance
 
-- TODO: define acceptance criteria.
+- Unchanged and increased arrivals cross with unchanged and reduced effort. Replacement stays a separate fixed-volume control.
+- End open work reconciles with start plus arrivals less merges and closures.
+- Demanded service counts the full sampled requirement of visits entering the queue in the window, separately from consumed service.
+- The merge difference per added arrival shows both counts, may be negative or above one, and is undefined with a reason for no added arrivals or unmatched runs.
+- Reports render from saved artifacts and make no unbounded-growth or causal claim.
 
 ## Verification Notes
 
-- TODO: record verification evidence paths.
+- Two extra merges for four extra arrivals give 0.5. Cover negative, above-one and undefined cases.
+
+## Main code
+
+`src/merge_carlo/simulation/metrics.py`, `artifacts.py`, `reporting.py`. Label any range borrowed from the cited paper as an external assumption with its source, population and proxy limits. Trends across consecutive windows are out of scope.
 
 ## Implementation Notes
