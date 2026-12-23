@@ -86,6 +86,19 @@ malformed active effort distributions. This compatibility rule fixes the alpha-b
 where calibration succeeded on a small repository but persisted `simulate`
 could not reload the resulting model.
 
+A dataset collected after the cutoff is calibrated on [history rebuilt at the
+cutoff](feature-builder.md#datasets-collected-after-the-cutoff). The readiness,
+origin and exclusion counts of the supplied coverage describe the final dataset,
+so `calibrate_model` replaces them with the counts of the rebuilt view; every
+other coverage field is kept as supplied. An incomplete collection of a later
+pull request therefore still marks the model exploratory. `calibration.json`
+then holds `"history_rebuilt_at_cutoff": true`, the model card says so under
+data coverage, and the derived parameters in `model.json` reference the rebuild.
+The key is absent when plain calibration did not rebuild. It is also absent from
+the `model/` directory of `prepare-validation`, which always rebuilds. If the
+rebuilt history holds no usable pull request, `calibrate_model` raises a
+`ValueError` with the counts and nothing is written.
+
 Every model parameter records its value specification, unit, provenance basis,
 sample count, missingness treatment, grouping and fallback rule, evidence
 references, and confidence-interval availability. Hand-entered assumptions have
@@ -102,7 +115,7 @@ Partial or unavailable pull-request, review, or lifecycle collection also keeps
 the model exploratory; synthetic input is labeled `synthetic_demonstration`.
 
 The readiness policy, basis counts, origin coverage, collection statuses, and
-lifecycle exclusions are copied into calibration outputs. Unsupported v0.1.0
+lifecycle exclusions are recorded in calibration outputs. Unsupported v0.1.0
 quantities — defect escape, security-risk change, and policy safety — remain
 `null` with reason `unsupported_in_v0_1`. Model construction does not perform
 held-out or intervention validation and makes no causal or productivity claim.

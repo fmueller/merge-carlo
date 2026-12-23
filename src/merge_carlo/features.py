@@ -1,10 +1,13 @@
 """Leakage-checked empirical features at one frozen training cutoff."""
 
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from merge_carlo.attribution import AttributionConfig, resolve_attribution
 from merge_carlo.simulation.arrivals import TemplateArrival, WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
 
@@ -13,6 +16,8 @@ Decision = Literal["approved", "changes_requested"]
 # A dismissed review was submitted as a decision. The projected dataset keeps its
 # submission time, but not whether it approved or requested changes.
 SUBSTANTIVE_REVIEW_STATES = frozenset(("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))
+READINESS_BASES = ("observed_event", "supported_reconstruction", "created_at_proxy", "unknown")
+_LIFECYCLE_EXCLUSIONS = ("reopened", "repeated_readiness_cycle", "incomplete_lifecycle", "unknown_readiness")
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +74,15 @@ class CIObservation:
 
 
 @dataclass(frozen=True, slots=True)
+class AttributionCounts:
+    """Readiness, origin and exclusion coverage of the pull requests in one view."""
+
+    readiness_basis: dict[str, int]
+    origin: dict[str, int]
+    lifecycle_exclusion: dict[str, int]
+
+
+@dataclass(frozen=True, slots=True)
 class FeatureSet:
     dataset_content_hash: str
     readiness_policy: Literal["strict", "created_at_proxy"]
@@ -81,9 +95,11 @@ class FeatureSet:
     ready_to_merge: ReadyToMerge
     ci_observations: tuple[CIObservation, ...]
     ci_coverage: tuple[int, int]
+    # Set only when late snapshots forced a rebuild of what was known at the cutoff.
+    rebuilt_history: AttributionCounts | None = None
 
 
-def _rows(data: dict[str, object], name: str) -> list[dict[str, object]]:
+def _rows(data: Mapping[str, object], name: str) -> list[dict[str, object]]:
     rows = data.get(name)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("invalid projected feature input")
@@ -120,6 +136,111 @@ def _status(data: dict[str, object], kind: str, pr_id: int | None) -> str | None
             value = row.get("status")
             return value if isinstance(value, str) else None
     return None
+
+
+def is_before(value: object, instant: datetime) -> bool:
+    return value is not None and _timestamp(value) < instant
+
+
+def rows_by_pull(rows: list[dict[str, object]]) -> dict[int, list[dict[str, object]]]:
+    grouped: dict[int, list[dict[str, object]]] = {}
+    for row in rows:
+        grouped.setdefault(cast(int, row["pr_id"]), []).append(row)
+    return grouped
+
+
+def lifecycle_changes(events: list[dict[str, object]], *names: str) -> list[dict[str, object]]:
+    """Select the named lifecycle events in the order they happened."""
+    return sorted(
+        (row for row in events if row["event"] in names),
+        key=lambda row: (_timestamp(row["created_at"]), cast(int, row["id"])),
+    )
+
+
+def _closed_at(pull: dict[str, object], events: list[dict[str, object]], instant: datetime) -> object:
+    changes = lifecycle_changes(events, "closed", "reopened")
+    if changes:
+        return changes[-1]["created_at"] if changes[-1]["event"] == "closed" else None
+    return pull.get("closed_at") if is_before(pull.get("closed_at"), instant) else None
+
+
+def as_of(
+    data: Mapping[str, object], instant: datetime, policy: Literal["strict", "created_at_proxy"]
+) -> dict[str, object]:
+    """Rebuild the projected dataset from source events strictly before an instant.
+
+    Size, head and draft state have no dated history, so they are dropped. Draft
+    state is dropped even when a pull request was never updated: staying untouched
+    is itself an outcome observed after the instant. A pull request last observed
+    before the instant keeps that time, because nothing shows what followed it. Its
+    reviews were fetched after it, so its observation time stands for theirs too.
+    """
+    pulls = {cast(int, row["id"]): row for row in _rows(data, "pull_requests") if is_before(row["created_at"], instant)}
+    events = [
+        row
+        for row in _rows(data, "lifecycle_events")
+        if row["pr_id"] in pulls and is_before(row["created_at"], instant)
+    ]
+    events_by_pull = rows_by_pull(events)
+    declared = {row["pr_id"]: row for row in _rows(data, "derived_features")}
+    statuses = [row for row in _rows(data, "collection_status") if row["pr_id"] is None or row["pr_id"] in pulls]
+    complete = {row["pr_id"] for row in statuses if row["kind"] == "lifecycle_events" and row["status"] == "complete"}
+    config = AttributionConfig(readiness_policy=policy)
+
+    observed_at = {
+        pr_id: value if (value := row.get("observed_at")) is None or is_before(value, instant) else instant.isoformat()
+        for pr_id, row in pulls.items()
+    }
+    # Exported rows are ordered by final content, so their order carries outcomes.
+    known: list[dict[str, object]] = []
+    features: list[dict[str, object]] = []
+    for pr_id, row in sorted(pulls.items()):
+        pull_events = events_by_pull.get(pr_id, [])
+        pull: dict[str, object] = {
+            "id": pr_id,
+            "user": row.get("user"),
+            "created_at": row["created_at"],
+            "merged_at": row.get("merged_at") if is_before(row.get("merged_at"), instant) else None,
+            "closed_at": _closed_at(row, pull_events, instant),
+            "observed_at": observed_at[pr_id],
+        }
+        known.append(pull)
+        if pr_id not in declared:
+            continue
+        attribution = resolve_attribution(pull, pull_events, config, lifecycle_complete=pr_id in complete)
+        draft_changes = lifecycle_changes(pull_events, "ready_for_review", "converted_to_draft")
+        if draft_changes and draft_changes[0]["event"] == "converted_to_draft":
+            # Its later ready event ends a draft cycle, so it is not the first readiness.
+            opened = resolve_attribution(pull, [], config)
+            attribution["ready_at"], attribution["readiness_basis"] = opened["ready_at"], opened["readiness_basis"]
+        origin = {name: declared[pr_id][name] for name in ("origin", "origin_basis")}
+        features.append({**attribution, **origin, "pr_id": pr_id})
+    return {
+        "schema_version": data["schema_version"],
+        "manifest": {**cast(dict[str, object], data["manifest"]), "analysis_end": instant.isoformat()},
+        "pull_requests": known,
+        "reviews": [
+            {**row, "observed_at": observed_at[row["pr_id"]]}
+            for row in _rows(data, "reviews")
+            if row["pr_id"] in pulls and is_before(row.get("submitted_at"), instant)
+        ],
+        "lifecycle_events": events,
+        "ci_observations": [],
+        "derived_features": features,
+        "collection_status": statuses,
+    }
+
+
+def count_attributions(data: Mapping[str, object]) -> AttributionCounts:
+    rows = _rows(data, "derived_features")
+    bases = Counter(row["readiness_basis"] for row in rows)
+    origins = Counter(row["origin"] for row in rows)
+    exclusions = Counter(row["fit_exclusion_reason"] for row in rows)
+    return AttributionCounts(
+        {basis: bases[basis] for basis in READINESS_BASES},
+        {origin.value: origins[origin.value] for origin in WorkOrigin},
+        {reason: exclusions[reason] for reason in _LIFECYCLE_EXCLUSIONS},
+    )
 
 
 def _known_snapshot(row: dict[str, object], cutoff: datetime) -> bool:
@@ -198,6 +319,8 @@ def build_features(
 
     Reviewers are substantive only when explicitly declared human and different
     from the PR author. Requested changes are prevalence, never a defect label.
+    When a pull request created before the cutoff was observed after it, the whole
+    dataset is first rebuilt with `as_of`, and `rebuilt_history` counts that view.
     CI coverage is `(validly_attributed, observed)` and runtimes require starts.
     """
     if cutoff.tzinfo is None or cutoff.utcoffset() is None:
@@ -223,11 +346,23 @@ def build_features(
     if _status(data, "pull_requests", None) != "complete":
         raise ValueError("complete pull-request collection required")
 
-    pulls = {cast(int, row["id"]): row for row in _rows(data, "pull_requests")}
-    features = {cast(int, row["pr_id"]): row for row in _rows(data, "derived_features")}
-    readiness_policies = {row.get("readiness_policy") for row in features.values()}
+    readiness_policies = {row.get("readiness_policy") for row in _rows(data, "derived_features")}
     if readiness_policies and readiness_policies != {readiness_policy}:
         raise ValueError("projected features do not match the declared readiness policy")
+    # The interval above stays the collected one: a rebuild cannot certify weeks nobody collected.
+    rebuilt_history = None
+    if any(
+        is_before(row["created_at"], cutoff) and row.get("observed_at") is not None and not _known_snapshot(row, cutoff)
+        for row in _rows(data, "pull_requests")
+    ):
+        data = as_of(data, cutoff, readiness_policy)
+        # Work closed before the interval was collected only because it was reopened after the cutoff.
+        # Without its attribution row it is neither built nor counted below.
+        revived = {row["id"] for row in _rows(data, "pull_requests") if is_before(row["closed_at"], analysis_start)}
+        data["derived_features"] = [row for row in _rows(data, "derived_features") if row["pr_id"] not in revived]
+        rebuilt_history = count_attributions(data)
+    pulls = {cast(int, row["id"]): row for row in _rows(data, "pull_requests")}
+    features = {cast(int, row["pr_id"]): row for row in _rows(data, "derived_features")}
     events_by_pr: dict[int, list[dict[str, object]]] = {}
     for row in _rows(data, "lifecycle_events"):
         created_at = _timestamp(row.get("created_at"))
@@ -306,7 +441,7 @@ def build_features(
                 fixed_horizon_eligible=mature,
                 reviewed_within_horizon=reviewed_within_horizon,
                 merged_within_horizon=merged_within_horizon,
-                size_snapshot=_size(pull, cutoff),
+                size_snapshot=_size(pull, cutoff) if rebuilt_history is None else None,
             )
         )
 
@@ -381,4 +516,5 @@ def build_features(
         ready_to_merge=ReadyToMerge(merge_durations),
         ci_observations=tuple(sorted(ci, key=lambda row: (row.pr_id, row.completed_at, row.observation_id))),
         ci_coverage=(len(ci), len(ci_candidates)),
+        rebuilt_history=rebuilt_history,
     )

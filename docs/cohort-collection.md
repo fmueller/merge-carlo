@@ -26,9 +26,13 @@ default: one observed `ready_for_review` event is used, while a current
 non-draft snapshot alone is not evidence that the PR was created ready. A
 non-draft snapshot whose source `updated_at` still equals `created_at` supports
 reconstruction at creation. Otherwise readiness is unknown and excluded from
-ready-based calibration rather than assigned zero draft time. Reopened PRs and
-repeated draft/ready lifecycles remain in totals but are explicitly ineligible
-for mechanistic fitting. Incomplete lifecycle history is also ineligible.
+ready-based calibration rather than assigned zero draft time. Calibrating a
+dataset collected after the training cutoff does not use that reconstruction,
+because draft state is undated; see [datasets collected after the
+cutoff](feature-builder.md#datasets-collected-after-the-cutoff). Reopened PRs
+and repeated draft/ready lifecycles remain in totals but are explicitly
+ineligible for mechanistic fitting. Incomplete lifecycle history is also
+ineligible.
 
 The optional `--attribution-config PATH` loads bounded, data-only YAML. It can
 select the explicit created-at proxy and declare work origin by immutable GitHub

@@ -295,6 +295,7 @@ def test_calibration_emits_model_record_and_model_card(tmp_path: Path) -> None:
     model = json.loads((tmp_path / "model" / "model.json").read_text())
     record = json.loads((tmp_path / "model" / "calibration.json").read_text())
     assert model["readiness_policy"] == record["readiness_policy"] == "strict"
+    assert "history_rebuilt_at_cutoff" not in record
     assert model["parameters"][4]["confidence_interval"] == {"reason": "not_declared", "value": None}
     assert (tmp_path / "model" / "model-card.md").read_text() == render_model_card(result)
 

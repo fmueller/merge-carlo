@@ -22,6 +22,11 @@ Notable user-facing changes are recorded here using
 
 ### Fixed
 
+- Calibrating a dataset collected after the training cutoff now uses its dated
+  history from before the cutoff instead of finding no pull requests. The Python
+  API and the live workflow script state the rebuild in their outputs, and fail
+  without writing a model when that history holds no usable pull request. See
+  [datasets collected after the cutoff](docs/feature-builder.md#datasets-collected-after-the-cutoff).
 - Calibration now counts a dismissed review at its submission time instead of
   skipping to a later review. Its original decision is unknown, so it leaves
   requested-change prevalence.

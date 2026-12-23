@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self, cast
@@ -10,9 +11,12 @@ from uuid import uuid4
 
 import pytest
 
+from merge_carlo.calibration import calibrate_model, load_assumptions, write_calibration
 from merge_carlo.configuration import load_scenario_config
+from merge_carlo.features import build_features
 from merge_carlo.store import Manifest, WorkspaceKey
 from scripts import run_live_workflow as workflow
+from tests.unit.holdout_test import CUTOFF, END, OBSERVED, calibrate, dataset
 
 pytestmark = pytest.mark.unit
 
@@ -164,6 +168,60 @@ def test_complete_collection_reaches_simulation_and_writes_safe_artifacts(
     assert artifacts["report"] == "example__repo/experiment/report.md"
     assert artifacts["human_reviewers"] == "example__repo/inputs/human-reviewers.json"
     assert all(token.encode() not in path.read_bytes() for path in options.output.rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize("usable", [True, False])
+def test_runner_calibrates_a_late_collection_like_the_python_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usable: bool
+) -> None:
+    value = dataset("strict")
+    if not usable:
+        # Without a dated readiness event, strict readiness is unknown for all of them.
+        value.data["lifecycle_events"].clear()
+    effort = {"kind": "constant", "seconds": 600}
+    options = replace(
+        _options(tmp_path),
+        cutoff=datetime.fromisoformat(CUTOFF),
+        timezone="UTC",
+        reviewers=frozenset({"human-1"}),
+        assumptions=load_assumptions(
+            {"review_effort": dict.fromkeys(("human", "ai", "non_ai_automation", "unknown"), effort)}
+        ),
+    )
+    _patch_common(monkeypatch, value.data, tmp_path)
+    for name, function in (
+        ("build_features", build_features),
+        ("calibrate_model", calibrate_model),
+        ("write_calibration", write_calibration),
+    ):
+        monkeypatch.setattr(workflow, name, function)
+    monkeypatch.setattr(_FakeStore, "content_hash", lambda *_: "a" * 64)
+    _FakeStore.manifest = _manifest().model_copy(
+        update={
+            "analysis_start": datetime.fromisoformat("2026-01-05T00:00:00Z"),
+            "analysis_end": datetime.fromisoformat(END),
+            "retrieved_at": datetime.fromisoformat(OBSERVED),
+        }
+    )
+
+    result = workflow._run_repository("example/repo", options, WorkspaceKey.create(tmp_path / "private"))
+
+    if usable:
+        calibrate(value, tmp_path / "api")
+        assert result.status == "simulated"
+        assert result.model is not None
+        for path in (tmp_path / "api").iterdir():
+            assert (result.model.parent / path.name).read_bytes() == path.read_bytes()
+    else:
+        message = (
+            "collected after the training cutoff.*no usable pull request.*3 in the rebuilt history.*unknown_readiness 3"
+        )
+        with pytest.raises(ValueError, match=message):
+            calibrate(value, tmp_path / "api")
+        assert (result.status, result.stage) == ("blocked", "calibration")
+        assert "no usable pull request" in (result.error or "")
+        assert not (tmp_path / "api").exists()
+        assert not (options.output / "example__repo/model").exists()
 
 
 def test_partial_collection_blocks_calibration_without_fabricating_a_model(
