@@ -13,6 +13,8 @@ from merge_carlo.attribution import AttributionConfig, resolve_attribution
 from merge_carlo.github import Collection, GitHubTransport
 from merge_carlo.store import Batch, Kind, Manifest, ProjectedStore, StoreError, project_observation
 
+# GitHub's REST name for the event the projected schema calls converted_to_draft.
+_EVENT_ALIASES = {"convert_to_draft": "converted_to_draft"}
 _EVENTS = {"ready_for_review", "converted_to_draft", "closed", "reopened", "merged", "review_dismissed"}
 
 
@@ -28,8 +30,11 @@ def _batch(kind: Kind, results: list[Collection], observed_at: datetime, pr_id: 
     for result in results:
         for raw in result.records:
             event = raw.get("event")
-            if kind == "lifecycle_events" and isinstance(event, str) and event not in _EVENTS:
-                continue
+            if kind == "lifecycle_events" and isinstance(event, str):
+                event = _EVENT_ALIASES.get(event, event)
+                if event not in _EVENTS:
+                    continue
+                raw = {**raw, "event": event}
             try:
                 row = project_observation(kind, {**raw, "observed_at": observed_at})
             except StoreError:

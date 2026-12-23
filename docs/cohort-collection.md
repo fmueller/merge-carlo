@@ -53,7 +53,9 @@ or `ai_generated_ratio` exists.
 
 Reviews and issue lifecycle events are paginated for every selected PR. This is
 the issue-events endpoint, not the non-archival repository activity Events API.
-Non-lifecycle events such as labels are discarded. CI is explicitly
+Non-lifecycle events such as labels are discarded. GitHub's `convert_to_draft`
+event is stored as `converted_to_draft`; datasets collected with version 0.1.1 or
+earlier lack it. CI is explicitly
 `not_requested`; derived attribution features are computed locally. Malformed
 projected records or ambiguous duplicate
 snapshots yield `partial`; newer PR `updated_at` values supersede older ones.
