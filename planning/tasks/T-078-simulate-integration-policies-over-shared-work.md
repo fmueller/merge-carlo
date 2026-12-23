@@ -19,14 +19,18 @@ Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_r
 
 - Latent increments keep their identity and count across policies, and v0.1.0 semantics are unchanged.
 - Policy, gate and review policy are separate fields. Invalid combinations are rejected, never rewritten.
-- Verification failure draws are keyed by increment and attempt, so packaging does not change which work fails. A batch fails when any of its increments fails, returns for rework after a declared delay, and reaching the declared attempt limit marks the run truncated, as in v0.1.0, unless the maintainer decides otherwise.
-- Four rules follow the maintainer's decisions: which increments redraw after a failure, how review effort and requested changes combine for a batch, which policy combinations are invalid, and what abandonment does to a batch.
+- Verification failure draws are keyed by increment and attempt, so packaging does not change which work fails. A batch fails when any of its increments fails, returns for rework after a declared delay, and reaching the declared attempt limit marks the run truncated, as in v0.1.0.
+- After a failure only the failed increments draw again; the batch keeps its increments.
+- Review effort is the sum over the batch's increments, and changes are requested when any increment draws them.
+- `direct_to_trunk` with `blocking_review`, and bypass with continuous review, are rejected. All other combinations are accepted.
+- An abandoned increment leaves its batch, and the batch closes when none is left.
 - This task owns rework after a failure; retries of flaky verification without rework come later.
 - The review-capacity rules are shared with the existing engine, and its output stays identical after they are extracted.
 - Unfinished batches at the horizon are censored, and integrated, closed and censored states are terminal.
 
 ## Verification Notes
 
+- With increments X (fails first, passes second) and Y (passes first) in one batch, the second attempt passes whatever Y's second draw would be.
 - Hand-calculated fixtures put the same increments, including one that fails, into different batches under two policies.
 - Property tests cover increment conservation and shared failure draws.
 

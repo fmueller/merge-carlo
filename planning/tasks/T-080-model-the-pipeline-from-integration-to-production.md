@@ -38,7 +38,7 @@ The integration model from T-078 plus a new pipeline module. Triggers, durations
 - A `per_integration` run also starts when a run or fix-forward delay ends with work waiting. The spec's 1,200-second example requires this.
 - Settle all integrations at a timestamp before starting a run.
 - `scheduled` skips a tick that falls in a run or fix-forward delay, and never starts an empty run.
-- Only increment failures are shared across packaging.
+- Only increment failures are shared across packaging. After a failed run only the failing increments draw again; the others keep their result.
 - Also test simultaneous integrations, a run with passing and failing increments, and the `scheduled` trigger with exact deployed counts.
 
 ## Implementation Notes

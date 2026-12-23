@@ -21,7 +21,8 @@ Add `continuous_post_integration_review`, where a verified batch integrates firs
 - An unfinished item at the horizon is review debt, neither a completed review nor a failed integration.
 - Created, completed and unresolved items balance.
 - A finding is counted, creates no follow-up work and cannot change a terminal integration state.
-- Review bypass stays a separate policy.
+- Review bypass stays a separate policy and is rejected in combination with this one.
+- Effort for a review item is the sum over the batch's increments, and its author never reviews it.
 - Integration-to-review-start, integration-to-completion, debt count and age, queue length, utilization and findings are saved with denominators, censoring and undefined reasons.
 - Reports state that remediation after a post-integration finding is not modeled, and the order of simultaneous events is documented.
 
