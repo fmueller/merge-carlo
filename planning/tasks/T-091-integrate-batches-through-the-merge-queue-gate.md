@@ -1,0 +1,43 @@
+---
+id: T-091-integrate-batches-through-the-merge-queue-gate
+title: Integrate batches through the merge queue gate
+status: todo
+priority: medium
+spec_ref: specs/v0.2.0.md#integration-gates
+dependencies:
+    - T-076-compare-merge-queue-scenarios-in-saved-reports
+    - T-079-model-continuous-review-after-integration
+    - T-080-model-the-pipeline-from-integration-to-production
+    - T-090-model-verification-retries-and-conflict-delay-for
+updated_at: "2026-12-23T20:29:44Z"
+---
+
+# T-091-integrate-batches-through-the-merge-queue-gate Integrate batches through the merge queue gate
+
+## Description
+
+Let integration batches use the merge queue from T-075 as their gate under all three integration policies.
+
+## Acceptance
+
+- A queue entry is an integration batch, including `direct_to_trunk` batches that have no pull request, ordered by `(enqueued_at, batch_id, attempt)`.
+- Blocking review comes before the queue, and continuous review after integration.
+- Queue group verification is the only automated gate. Friction assumptions feed its failure and flake draws instead of adding a second gate.
+- A batch ejected for a member failure or merge conflict returns to its policy for rework; one ejected as `retry_exhausted` re-enters the queue tail. No ejected batch integrates in that attempt or loses increments.
+- After rework, a batch under blocking review is reviewed again before it re-enters the queue. A `retry_exhausted` ejection needs no new review.
+- A merge conflict advances a separate conflict attempt for the conflicting increment only.
+- Failure draws for a shared increment are identical across packaging and gates.
+- The queue metrics are saved per integration policy.
+- Every comparison across gates states that trunk breakage is not modeled.
+
+## Verification Notes
+
+- With a 300-second review and 600-second queue build, a batch under blocking review integrates at 900, not 1,500.
+- With review 300, queue build 600 and rework 100, a batch that fails its first build and passes its second integrates at 1,900.
+- Fixtures cover an ejected batch that forces later groups to rebuild, under each policy, the queue combined with continuous review, and several batches from one group reaching the pipeline at once.
+
+## Main code
+
+The queue module from T-075, the integration model from T-078, `src/merge_carlo/reporting.py`.
+
+## Implementation Notes

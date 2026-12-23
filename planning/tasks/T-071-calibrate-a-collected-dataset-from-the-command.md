@@ -6,6 +6,8 @@ priority: high
 spec_ref: specs/v0.2.0.md#calibration-command
 dependencies:
     - T-024-held-out-validation
+    - T-048-prepare-end-to-end-held-out-validation
+    - T-085-calibrate-history-collected-after-the-cutoff
 updated_at: "2026-12-23T19:07:53Z"
 ---
 

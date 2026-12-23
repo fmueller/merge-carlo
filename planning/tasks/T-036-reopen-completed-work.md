@@ -1,11 +1,11 @@
 ---
 id: T-036-reopen-completed-work
 title: Support reopening completed tracked work
-status: todo
+status: blocked
 priority: low
 spec_ref: specs/v0.2.0.md#tracked-work-tooling
 dependencies: []
-updated_at: "2026-09-11T10:31:03Z"
+updated_at: "2026-12-23T20:29:44Z"
 ---
 
 # T-036-reopen-completed-work Support reopening completed tracked work
@@ -37,3 +37,4 @@ case without implementing Taskrail internals in merge-carlo.
 Filed only during T-035. Not implemented here. T-035's completed status from
 the superseded draft remains until fresh final verification is recorded; its
 task notes distinguish the changed acceptance decision from the earlier pass.
+- 2026-12-23T20:29:44Z: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.

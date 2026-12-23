@@ -7,7 +7,6 @@ spec_ref: specs/v0.2.0.md#data-and-calibration
 dependencies:
     - T-020-ci-enrichment
     - T-077-collect-merge-queue-history-read-only
-    - T-080-model-the-pipeline-from-integration-to-production
 updated_at: "2026-12-23T19:07:53Z"
 ---
 

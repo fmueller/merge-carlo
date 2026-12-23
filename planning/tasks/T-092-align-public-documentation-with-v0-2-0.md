@@ -1,0 +1,39 @@
+---
+id: T-092-align-public-documentation-with-v0-2-0
+title: Align public documentation with v0.2.0
+status: todo
+priority: low
+spec_ref: specs/v0.2.0.md#goals
+dependencies:
+    - T-033-dataclass-mutation-coverage
+    - T-048-prepare-end-to-end-held-out-validation
+    - T-071-calibrate-a-collected-dataset-from-the-command
+    - T-074-compare-added-arrivals-with-changed-effort-per
+    - T-077-collect-merge-queue-history-read-only
+    - T-081-compare-trunk-based-integration-scenarios-in-saved
+    - T-083-describe-quality-signals-by-evidence-tier
+    - T-091-integrate-batches-through-the-merge-queue-gate
+    - T-087-calibrate-pipeline-timing-from-collected
+    - T-084-retain-dismissed-review-decisions
+updated_at: "2026-12-23T20:29:44Z"
+---
+
+# T-092-align-public-documentation-with-v0-2-0 Align public documentation with v0.2.0
+
+## Description
+
+Compare the README, CHANGELOG.md, AGENTS.md, CONTRIBUTING.md, `docs/` and `examples/` with everything v0.2.0 adds, and correct what is outdated. Every other v0.2.0 task except T-036 comes first.
+
+## Acceptance
+
+- Every new command, option, scenario field and artifact is documented, and every documented command runs as written.
+- `docs/limitations.md` and `docs/implementation-status.md` match the implemented model, including trunk breakage, remediation and every excluded item.
+- Statements that are no longer true, such as calibration having no CLI command, are gone. Release history and published version claims stay as they are.
+- Each acceptance point in the spec maps to a task and its evidence. A missing one is filed as a task, not described as done.
+- No version bump, tag, upload or release.
+
+## Verification Notes
+
+- Run the documented offline commands from a clean environment and inspect the packaged README.
+
+## Implementation Notes

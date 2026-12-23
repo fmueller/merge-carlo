@@ -4,7 +4,8 @@ title: Override review effort and rework by declared origin
 status: todo
 priority: medium
 spec_ref: specs/v0.2.0.md#cohort-overrides
-dependencies: []
+dependencies:
+    - T-086-simulate-several-assumption-sets-from-saved
 updated_at: "2026-12-23T19:07:53Z"
 ---
 
