@@ -33,6 +33,6 @@ Make queue policies configurable in scenario files and report the queue metrics 
 
 ## Settled readings
 
-- Combined scenarios, such as a queue with added demand, need their matching comparator saved, not only the baseline.
+- Use the saved comparator contract; do not define a second one here. A queue with added demand compares with the same added demand without a queue.
 
 ## Implementation Notes

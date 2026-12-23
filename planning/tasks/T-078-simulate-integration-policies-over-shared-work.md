@@ -13,15 +13,14 @@ updated_at: "2026-12-23T19:07:53Z"
 
 ## Description
 
-Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_request` and `long_lived_pull_request`, with packaging, blocking review and the `direct_verification` gate. This is the first runnable slice through the Python simulation API; later tasks add saved scenarios, friction and the queue gate.
+Add the separate typed workflow model for `direct_to_trunk`, `short_lived_pull_request` and `long_lived_pull_request`, with blocking review and the `direct_verification` gate, on top of the packaging task. This is the first runnable slice through the Python simulation API; later tasks add saved scenarios, friction and the queue gate.
 
 ## Acceptance
 
 - Latent increments keep their identity and count across policies, and v0.1.0 semantics are unchanged.
-- Packaging supports one increment per batch and the bounded count, age or cadence rule, whichever applies first, in `(ready_at, increment_id)` order and without looking ahead.
-- Batch size, branch lifetime, maximums and cadence are explicit inputs with provenance. No universal duration is built in.
 - Policy, gate and review policy are separate fields. Invalid combinations are rejected, never rewritten.
-- Verification failure draws are keyed by increment and attempt, so packaging does not change which work fails. A batch fails when any of its increments fails.
+- Verification failure draws are keyed by increment and attempt, so packaging does not change which work fails. A batch fails when any of its increments fails, returns for rework after a declared delay, and stops at a declared attempt limit.
+- The review-capacity rules are shared with the existing engine, and its output stays identical after they are extracted.
 - Unfinished batches at the horizon are censored, and integrated, closed and censored states are terminal.
 
 ## Verification Notes
@@ -35,7 +34,6 @@ A new module under `src/merge_carlo/simulation/`, reusing `randomness.py`, `cale
 
 ## Settled readings
 
-- Batch age counts from its first increment, and cadence from the run start. An increment ready exactly on a boundary joins the closing batch.
 - Conservation tests also assert exact integrated counts, because a model that censors everything conserves increments too.
 
 ## Implementation Notes

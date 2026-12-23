@@ -32,7 +32,7 @@ Let an assumption set override first and repeat requested-change probabilities a
 
 ## Settled readings
 
-- Multiply the unrounded sample by both factors, then round up once: 2.4 seconds times 1.5 gives 4, not 5. `ServiceDistribution.sample` rounds too early today. Test this value, because a neutral factor cannot reveal double rounding.
+- Multiply the unrounded sample by the shared and cohort factors together, then round up once. Test factors that would expose a second rounding step; a neutral factor cannot.
 - Run the 3.5 to 4 second example with a horizon of a few seconds. With a long horizon, a repeat probability of one reaches the visit limit and the run is truncated.
 
 ## Implementation Notes

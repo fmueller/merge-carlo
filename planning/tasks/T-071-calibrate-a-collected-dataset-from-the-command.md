@@ -31,7 +31,7 @@ Expose the existing calibration path as an offline `merge-carlo calibrate` comma
 
 ## Main code
 
-`src/merge_carlo/cli.py`, `calibration.py`, `features.py`, `store.py`; tests in `tests/unit/cli_test.py`. Reuse the dataset, key and reviewer loading T-048 adds, if any. Update `docs/calibration.md` and the statements that calibration has no CLI command.
+`src/merge_carlo/cli.py`, `calibration.py`, `features.py`, `store.py`; tests in `tests/unit/cli_test.py`. Reuse the dataset, key and reviewer loading from T-048. Update `docs/calibration.md`, the statements that calibration has no CLI command, and the test in `tests/unit/documentation_test.py` that forbids documenting `merge-carlo calibrate`. Name the option so it cannot be confused with the assumptions file of `simulate`.
 
 ## Settled readings
 

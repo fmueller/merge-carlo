@@ -18,10 +18,11 @@ Add the typed deployment pipeline with declared triggers, speed, reliability and
 ## Acceptance
 
 - `per_integration` and `scheduled` triggers work, with at most one run at a time in integration order.
-- Deployment draws are keyed by replication, increment, attempt and purpose, never by run or scenario.
+- Increment failure draws are keyed by replication, increment, attempt and purpose, never by run or scenario. Flake draws have their own documented key.
 - Flake retries, increment failures and exhausted retries follow the spec. A failed run deploys nothing and blocks later runs until fix-forward ends.
 - No increment deploys before it integrates, and a deployment failure never changes an integration.
 - Integrated increments are conserved as deployed or censored, and the engine safety limit covers deployment attempts.
+- Ready-to-deployment and integration-to-deployment time, attempts, runs, failures by reason, failure rate, blocked time and undeployed work are saved with denominators, censoring and undefined reasons.
 
 ## Verification Notes
 
@@ -37,7 +38,7 @@ The integration model from T-078 plus a new pipeline module. Triggers, durations
 - A `per_integration` run also starts when a run or fix-forward delay ends with work waiting. The spec's 1,200-second example requires this.
 - Settle all integrations at a timestamp before starting a run.
 - `scheduled` skips a tick that falls in a run or fix-forward delay, and never starts an empty run.
-- Flake draws have no increment, so give them their own documented key. Only increment failures are shared across packaging.
+- Only increment failures are shared across packaging.
 - Also test simultaneous integrations, a run with passing and failing increments, and the `scheduled` trigger with exact deployed counts.
 
 ## Implementation Notes
