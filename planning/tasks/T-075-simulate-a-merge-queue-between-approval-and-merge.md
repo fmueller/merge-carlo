@@ -18,9 +18,9 @@ Add the optional typed queue policy to the simulator, with grouping, speculative
 
 - Without a queue policy, v0.1.0 results are unchanged.
 - Entry order, minimum-size wait, group size, concurrency and in-order merging follow the spec.
-- `oracle_isolation` works, and ejection invalidates every later group built on the ejected member. `bisect`, flake settings and abandonment combined with a queue are rejected with a clear message until they are supported.
+- `oracle_isolation` works, and ejection invalidates every later group built on the ejected member. `bisect`, flake settings, abandonment and replacing an entry that is already building are rejected with a clear message until they are supported.
 - Latent failure draws are keyed by replication, pull request, revision, queue attempt and purpose, never by group or scenario.
-- Ejection for `member_failure`, `merge_conflict` and `superseded`, the engine safety limit and horizon censoring behave as specified.
+- Ejection for `member_failure` and `merge_conflict`, and for `superseded` while an entry is waiting, the engine safety limit and horizon censoring behave as specified.
 
 ## Verification Notes
 
@@ -34,9 +34,10 @@ Add the optional typed queue policy to the simulator, with grouping, speculative
 
 ## Settled readings
 
-- A group builds on trunk plus every earlier unmerged group, including one that passed and is waiting. The spec says "still building", which would leave the two groups untested together.
+- A group builds on trunk plus every earlier unmerged group, including one that passed and is waiting.
 - The minimum-size wait starts when the oldest waiting entry was enqueued.
 - The existing coordination delay applies before enqueue.
+- All failing members of a group are ejected together. The survivors rebuild at once as one group, without a new minimum-size wait, and keep their queue attempt and draws. With A, B and C building from 0 and B failing, B is ejected at 600 and A and C merge at 1,200.
 - Conflict draws happen at group start and use the same key parts as member failure.
 - Work that completes exactly at the horizon is censored, as in v0.1.0.
 - The simulator creates revisions only from AUTHOR_RESPONSE, so test `superseded` at the queue level.

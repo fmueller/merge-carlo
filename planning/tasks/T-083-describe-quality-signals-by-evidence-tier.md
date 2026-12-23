@@ -20,7 +20,7 @@ Deliver the first quality slice only: a versioned quality-outcome data contract 
 - The contract defines introduced defect, detection, escape, severity, detection delay and remediation work.
 - The six evidence tiers stay separate. A static finding, revert, requested change, failed check or closed pull request is never promoted to a defect.
 - Each tier records its observation window, denominator, linkage basis and censoring or missingness.
-- `inspect` reads the optional signals file and renders the report. Without it, output is unchanged and every tier without evidence is shown as unavailable.
+- `inspect` takes an optional signals file. Without that option its output is unchanged. With it, the report shows all six tiers, including CI rows, and marks tiers without evidence unavailable.
 - Agent process details, such as tool version or autonomy level, are out of scope and listed as not recorded.
 - Origin cohorts stay distinct, unknown stays valid, and nothing ranks people or agents.
 - An invalid signals file exits 2 and writes nothing.
