@@ -45,3 +45,7 @@ Compare the README, CHANGELOG.md, AGENTS.md, CONTRIBUTING.md, `docs/` and `examp
 - Run the documented offline commands from a clean environment and inspect the packaged README.
 
 ## Implementation Notes
+
+- `model-card.json` marks an override field `default` when it takes the shared value, even if the user's file declares that
+  shared value under `loops`. The end-to-end check of T-073 read this as a built-in default. Explain it where the
+  documentation describes provenance.
