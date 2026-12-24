@@ -16,7 +16,7 @@ from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, WeekTempl
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, RunBounds, UTCInterval
 from merge_carlo.simulation.capacity import materialize_reviewers
 from merge_carlo.simulation.engine import Abandonment, FIFOResult, ReviewBypass, RevisionLoops, run_fifo
-from merge_carlo.simulation.metrics import MetricWindow, RunMetrics
+from merge_carlo.simulation.metrics import MetricWindow, RunMetrics, WorkUnit
 from merge_carlo.simulation.randomness import random_stream
 
 _MAX_REPLICATIONS = 10_000
@@ -27,6 +27,8 @@ _MAX_CALENDARS = 1_000
 _MAX_REVIEWERS = 10_000
 _MAX_SCENARIOS = 1_000
 _MAX_ASSUMPTIONS = 1_000
+_MAX_COMPARISONS = 1_000
+_MAX_COMPARED_REPLICATIONS = 1_000_000
 _MAX_RUN_SECONDS = 3_650 * 86_400
 _MAX_FIXED_HORIZON_SECONDS = 31_536_000
 _MAX_SIMULATION_WORK = 10_000_000
@@ -140,6 +142,22 @@ class Scenario:
     bypass: ReviewBypass | None = None
 
 
+@dataclass(frozen=True, slots=True, order=True)
+class RunName:
+    """One simulated run: a scenario, or `baseline`, under one assumption set."""
+
+    assumption: str
+    scenario: str
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class PairedRuns:
+    """A comparison: `run` minus `compared_with`, replication by replication."""
+
+    run: RunName
+    compared_with: RunName
+
+
 def _unique(names: tuple[str, ...]) -> None:
     if any(not name for name in names) or len(set(names)) != len(names):
         raise ValueError("names must be nonempty and unique")
@@ -159,6 +177,8 @@ class Experiment:
     trace_replications: tuple[int, ...] = ()
     fixed_horizon_seconds: float = 86400
     backlog_threshold: int = 0
+    # Empty compares each scenario with the baseline of its own assumption set.
+    comparisons: tuple[PairedRuns, ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -187,6 +207,7 @@ class Experiment:
             raise ValueError("warm-up must precede measurement")
         _unique(tuple(a.name for a in self.assumptions))
         _unique(("baseline", *(s.name for s in self.scenarios)))
+        self._check_comparisons()
         if (
             len(self.calendars) > _MAX_CALENDARS
             or len(self.reviewer_calendars) > _MAX_REVIEWERS
@@ -216,6 +237,29 @@ class Experiment:
         if estimated_work > _MAX_SIMULATION_WORK:
             raise ValueError("estimated simulation work exceeds the resource limit")
 
+    def _check_comparisons(self) -> None:
+        if len(self.comparisons) > _MAX_COMPARISONS:
+            raise ValueError("comparisons exceed the resource limit")
+        if len(self.comparisons) * self.replications > _MAX_COMPARED_REPLICATIONS:
+            raise ValueError(
+                f"comparisons times replications exceed the resource limit of {_MAX_COMPARED_REPLICATIONS}"
+            )
+        sets = {assumption.name for assumption in self.assumptions}
+        scenarios = {"baseline", *(scenario.name for scenario in self.scenarios)}
+        seen: set[PairedRuns] = set()
+        for pair in self.comparisons:
+            for side in (pair.run, pair.compared_with):
+                if side.assumption not in sets:
+                    raise ValueError(f"comparison names unknown assumption set {side.assumption!r}")
+                if side.scenario not in scenarios:
+                    raise ValueError(f"comparison names unknown scenario {side.scenario!r}")
+            run, other = ((side.assumption, side.scenario) for side in (pair.run, pair.compared_with))
+            if run == other:
+                raise ValueError(f"comparison compares {run} with itself")
+            if pair in seen:
+                raise ValueError(f"the comparison of {run} with {other} is declared more than once")
+            seen.add(pair)
+
 
 @dataclass(frozen=True, slots=True)
 class RunCounts:
@@ -233,6 +277,7 @@ class CountSummary:
     valid_replications: int = 0
     engine_truncated_count: int = 0
     merges: int | None = None
+    unit: WorkUnit = "pull_request"
 
 
 @dataclass(frozen=True, slots=True)

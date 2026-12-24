@@ -30,3 +30,5 @@ Make scenario and assumption files fail early when they would lose data or hang 
 ## Implementation Notes
 
 - Found in the T-086 review. Loader: `_load_config` in `src/merge_carlo/configuration.py`. The engine loop is `while now in pending` in `simulation/engine.py`.
+- T-088 set the rule for scenario and assumption file versions: `docs/configuration.md#when-a-file-version-changes`. Point 4
+  allows repeated keys and documented resource limits to be rejected in version 1.

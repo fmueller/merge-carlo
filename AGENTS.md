@@ -47,7 +47,9 @@ Guidance for coding agents working in the merge-carlo repository.
   AI-assisted work. `unknown` origin is a valid result, never guessed.
 - Serialize artifacts through versioned contracts. Do not pickle objects. Before
   you change a saved field or the simulated behavior, follow "Reading older
-  artifacts" and "When the model version changes" in `docs/artifacts.md`.
+  artifacts" and "When the model version changes" in `docs/artifacts.md`. Before
+  you change a scenario or assumption file key, follow "When a file version
+  changes" in `docs/configuration.md`.
 - Do not add a dependency until an implemented requirement needs it. No
   unbounded `latest` pins. Pandas, SciPy, an ORM, a charting stack, a database
   server, and a frontend are out of scope.

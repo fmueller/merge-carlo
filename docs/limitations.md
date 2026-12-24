@@ -277,7 +277,9 @@ sets, scenarios and population levels separate. An all-undefined selection gives
 consumer; the runner does not accumulate them or PR diagnostics. Persisted
 reports use these summaries and add 95% Wilson intervals for run-level backlog
 exceedance and paired runs with more merges. Zero observed events do not imply
-certainty. Paired artifact deltas currently cover all-work merges.
+certainty. Paired artifact deltas cover all-work merges, arrivals, open work, queue length,
+median first-review and ready-to-merge time, and utilization. A difference between
+two run medians is not the change for any one pull request.
 
 Three kinds of uncertainty stay separate: random workflow variation under fixed
 parameters, Monte Carlo estimation error from a finite replication count, and

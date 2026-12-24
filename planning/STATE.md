@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-24T00:41:37Z"
+updated_at: "2026-12-24T01:57:10Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -9,8 +9,8 @@ status_summary: blocked
 blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
-next_action: 'Start task T-088-save-which-run-each-scenario-is-compared-with: Save which run each scenario is compared with'
-last_verification_result: pass for T-086-simulate-several-assumption-sets-from-saved at 2026-12-24T00:25:47Z
+next_action: 'Start task T-096-keep-reviews-observed-after-the-cutoff: Keep reviews observed after the cutoff in calibration'
+last_verification_result: pass for T-088-save-which-run-each-scenario-is-compared-with at 2026-12-24T01:57:10Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -37,11 +37,11 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-086-simulate-several-assumption-sets-from-saved at 2026-12-24T00:25:47Z
+- pass for T-088-save-which-run-each-scenario-is-compared-with at 2026-12-24T01:57:10Z
 
 ## Next Action
 
-- Start task T-088-save-which-run-each-scenario-is-compared-with: Save which run each scenario is compared with
+- Start task T-096-keep-reviews-observed-after-the-cutoff: Keep reviews observed after the cutoff in calibration
 
 ## Relevant Artifacts
 
@@ -53,8 +53,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 29
+- todo: 28
 - in_progress: 0
-- completed: 68
+- completed: 69
 - blocked: 2
 - cancelled: 0

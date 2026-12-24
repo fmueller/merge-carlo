@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+import yaml
 from pydantic import TypeAdapter
 from typer.testing import CliRunner
 
@@ -14,6 +15,8 @@ from merge_carlo.calibration import (
     CalibrationCoverage,
 )
 from merge_carlo.cli import app
+from merge_carlo.configuration import ScenarioConfig, load_assumption_config
+from merge_carlo.experiment import ModelSource, build_experiment
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.store import Batch, Manifest, ProjectedStore, WorkspaceKey
 from merge_carlo.validation import (
@@ -25,6 +28,7 @@ from merge_carlo.validation import (
     ValidationInput,
     ValidationThresholds,
 )
+from tests.unit.experiment_test import model
 
 ROOT = Path(__file__).resolve().parents[2]
 if not (ROOT / "docs").is_dir():
@@ -57,6 +61,24 @@ def test_release_docs_cover_console_contract_and_report_limitations() -> None:
     assert "active review effort" in limitations
     assert "defect_escape_rate: null" in report
     assert "Historical fit is not causal validation" in report
+
+
+@pytest.mark.unit
+def test_documented_comparisons_run_with_the_shipped_examples() -> None:
+    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split("## Compare chosen runs")[1]
+    documented = yaml.safe_load(section.split("```yaml")[1].split("```")[0])
+    shipped = yaml.safe_load((ROOT / "examples" / "scenarios.yaml").read_text(encoding="utf-8"))
+    document = {
+        **shipped,
+        "scenarios": shipped["scenarios"] + documented["scenarios"],
+        "comparisons": documented["comparisons"],
+    }
+    experiment = build_experiment(
+        ModelSource(model(), "c" * 64, ()),
+        ScenarioConfig.model_validate(document),
+        load_assumption_config(ROOT / "examples" / "assumptions.yaml"),
+    )
+    assert len(experiment.comparisons) == len(documented["comparisons"]) == 2
 
 
 @pytest.mark.unit

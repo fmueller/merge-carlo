@@ -559,6 +559,15 @@ def test_zero_elapsed_delays_are_valid_history(tmp_path: Path) -> None:
     assert evidence(tmp_path / "out")["benchmark_observations"][-1]["completion_elapsed_seconds"] == 0
 
 
+def test_comparisons_in_the_scenario_file_are_ignored(tmp_path: Path) -> None:
+    side = {"assumption": "declared-for-simulate", "scenario": "baseline"}
+    comparisons = [{"run": side, "compared_with": {**side, "assumption": "base"}}]
+    value = dataset()
+    value.prepare(tmp_path / "plain")
+    value.prepare(tmp_path / "compared", scenarios={**scenario(), "comparisons": comparisons})
+    assert evidence(tmp_path / "compared") == evidence(tmp_path / "plain")
+
+
 def test_output_with_existing_content_is_preserved(tmp_path: Path) -> None:
     (tmp_path / "keep").write_text("keep")
     with pytest.raises(ValueError, match="empty or absent"):
