@@ -17,6 +17,8 @@ A user cannot follow the calibration documentation from a collected dataset to a
 
 - `docs/calibration.md` and the README simulate a separately calibrated model and then run `report --validation`. That exits 2 with `validation and results lineage do not match`, as `docs/validation.md` says it must.
 - Neither `collect` nor `inspect` shows the dataset content hash that the coverage file needs.
+- The end-to-end check of T-086 hit the same `report` failure with `simulate --assumptions`. It also found that `docs/artifacts.md` overstates the size of a bundle: 1,001 pairs of assumption set and scenario already fail when all names have 30 characters, while 952 such pairs pass.
+- `extended-duty` in `examples/scenarios.yaml` shortens duty from 09:00-17:00 to 09:00-12:00.
 - The fields of the coverage file, the structure of the assumptions file and the way to find reviewer pseudonyms are not documented.
 
 ## Acceptance
@@ -26,6 +28,8 @@ A user cannot follow the calibration documentation from a collected dataset to a
 - The docs give a complete, valid example of the coverage, assumptions and reviewer files, and say where each value comes from. Coverage stays an explicit input; no command derives it.
 - The docs explain how to find a reviewer's pseudonym without writing a login or email address into an artifact, or say plainly that this is not possible.
 - The docs state that `calibrate` also fits pull requests that became ready before the analysis start, while `prepare-validation` fits only its fitting interval, and that late collections under `strict` readiness need a dated ready event or `created_at_proxy`.
+- The documented bundle limit holds for the name lengths it mentions.
+- The name of each example scenario matches what it does.
 
 ## Verification Notes
 
