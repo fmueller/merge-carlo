@@ -1,4 +1,5 @@
 from dataclasses import replace
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -161,8 +162,31 @@ def test_revision_invalidates_current_approval_and_verification() -> None:
     assert revised.revision == approved.revision + 1
     assert not revised.approval_valid
     assert not revised.verification_valid
+    # Saved traces contain these fields, not the derived properties.
+    assert revised.approved_revision is None
+    assert revised.verified_revision is None
     assert not revised.review_bypassed
     assert revised.state is PullRequestState.VERIFYING
+
+
+@pytest.mark.unit
+def test_revision_after_a_bypass_must_be_reviewed_again() -> None:
+    queued = STATE_FIXTURES[PullRequestState.QUEUED_FOR_REVIEW]
+    bypassed = queued.transition(LifecycleEvent.REVIEW_BYPASSED, at=3.0)
+
+    revised = bypassed.transition(LifecycleEvent.REVISION_SUBMITTED, at=4.0)
+
+    assert revised.state is PullRequestState.VERIFYING
+    assert revised.review_bypassed is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("missing", [{"verified_revision": None}, {"queue_entered_at": None}])
+def test_review_starts_only_on_a_verified_queued_revision(missing: dict[str, Any]) -> None:
+    queued = replace(STATE_FIXTURES[PullRequestState.QUEUED_FOR_REVIEW], **missing)
+
+    with pytest.raises(TransitionError, match="verified revision in the review queue"):
+        queued.transition(LifecycleEvent.REVIEW_STARTED, at=3.0)
 
 
 @pytest.mark.unit
@@ -233,6 +257,8 @@ def test_counts_timestamps_and_service_accounting_span_revisions() -> None:
     assert current.first_review_completed_at == 50.0
     assert current.queue_wait_seconds == 7.0
     assert current.active_review_seconds == 45.0
+    changed_again = current.transition(LifecycleEvent.CHANGES_REQUESTED, at=70.0)
+    assert changed_again.first_review_completed_at == 50.0
     approved = current.transition(LifecycleEvent.REVIEW_APPROVED, at=75.0)
     assert approved.first_review_completed_at == 50.0
     assert approved.approved_revision == 2
@@ -309,6 +335,25 @@ def test_contract_rejects_approved_and_merged_states_without_current_gates() -> 
         replace(approved, approved_revision=None)
     with pytest.raises(ValueError, match="merged state requires"):
         replace(merged, verified_revision=None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("state", "change", "error"),
+    [
+        (PullRequestState.READY, {"pr_id": ""}, "identifiers must not be empty"),
+        (PullRequestState.READY, {"author_id": ""}, "identifiers must not be empty"),
+        (PullRequestState.READY, {"terminal_at": 1.0}, "nonterminal state cannot have"),
+        (PullRequestState.READY, {"terminal_reason": TerminalReason.HORIZON}, "nonterminal state cannot have"),
+        (PullRequestState.MERGED, {"terminal_at": None}, "terminal state requires a timestamp and reason"),
+        (PullRequestState.MERGED, {"terminal_reason": None}, "terminal state requires a timestamp and reason"),
+    ],
+)
+def test_contract_rejects_each_incomplete_or_contradictory_field(
+    state: PullRequestState, change: dict[str, Any], error: str
+) -> None:
+    with pytest.raises(ValueError, match=error):
+        replace(STATE_FIXTURES[state], **change)
 
 
 @pytest.mark.unit

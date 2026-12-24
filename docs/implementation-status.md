@@ -140,9 +140,9 @@ counts (T-037).
 - Pseudonymized repository metadata can remain identifiable and must only be
   collected and shared with authorization.
 - The recorded release mutation scores used mutmut 3.7.0. The current lock uses
-  mutmut 3.8.0, which discovers decorated class bodies; decorated Pydantic
+  mutmut 3.10.0, which also mutates dataclass methods (T-033); decorated Pydantic
   validators and CLI command bodies remain verified by behavioral tests, not
-  mutation testing (T-040, T-041). The current v0.1.0 floor is 70%; see the
+  mutation testing (T-040, T-041). The current floor is 70%; see the
   [mutation policy](mutation-policy.md). The historical full gate passed locally
   and in the GitHub workflow (run 34601538915, T-030). The historical host-dependent
   timezone and SQLite URI gaps were addressed by completed T-043; that old
@@ -174,13 +174,10 @@ real-team calibration/real-data validation is included.
 
 Open work, tracked against the active v0.2.0 spec unless noted, includes:
 
-- T-033 dataclass mutation coverage. The locked mutmut 3.8.0 discovers decorated
-  class bodies. A T-063 in-memory discovery probe found 293 calendar mutants
-  (135 in `DutyCalendar.materialize`) and 367 domain mutants (151 in
-  `PullRequest.transition`); `@property` methods remain omitted. Discovery is
-  not execution or efficacy evidence. Taskrail 0.4.0's supported `unblock`
-  command returned T-033 to todo with a reason; its obsolete 3.7.0
-  release-availability blocker is removed, not its remaining acceptance work.
+- T-102 mutation testing of decorated functions such as `@property` methods and
+  Pydantic validators, which waits for a mutmut release.
+- T-103 weekly mutation runtime. The v0.2.0 code may bring the hosted run close to
+  or past its 90-minute limit.
 - T-020 optional CI enrichment. v0.1.0 collection does not gather check-run or
   commit-status observations, so CI-derived estimates are unavailable.
 - T-036 Taskrail reopening support. Taskrail 0.4.0 can unblock blocked tasks

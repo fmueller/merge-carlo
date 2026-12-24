@@ -17,6 +17,7 @@ from merge_carlo.simulation.runner import (
     PairedRuns,
     RunName,
     Scenario,
+    ServiceDistribution,
     active_service_seconds,
     run_experiment,
 )
@@ -232,6 +233,7 @@ def test_stream_memory_is_bounded_by_pair_not_replication_count() -> None:
         ("replications", True),
         ("root_seed", -1),
         ("root_seed", True),
+        ("fixed_horizon_seconds", True),
         ("assumptions", ()),
         ("assumptions", (AssumptionSet("a", 1), AssumptionSet("a", 2))),
         ("scenarios", (Scenario("baseline"),)),
@@ -250,8 +252,17 @@ def test_invalid_experiment(field: str, value: object) -> None:
         replace(experiment(), **{field: value})  # type: ignore[arg-type]
 
 
+def test_experiment_accepts_a_zero_root_seed() -> None:
+    assert replace(experiment(), root_seed=0).root_seed == 0
+
+
 def test_experiment_bounds_direct_resource_inputs() -> None:
     base = experiment()
+    with pytest.raises(ValueError, match="resource limit"):
+        replace(base, templates=(WeekTemplate(date(2026, 9, 7), ()),) * 1_001)
+    calendars = tuple((str(index), DutyCalendar("UTC", ())) for index in range(1_001))
+    with pytest.raises(ValueError, match="scenario inputs exceed the resource limit"):
+        replace(base, scenarios=(Scenario("many", calendars=calendars),))
     with pytest.raises(ValueError, match="resource limit"):
         replace(base, calendars=tuple((str(index), DutyCalendar("UTC", ())) for index in range(1_001)))
     with pytest.raises(ValueError, match="resource limit"):
@@ -271,6 +282,15 @@ def test_experiment_bounds_direct_resource_inputs() -> None:
             base,
             replications=10_000,
             scenarios=(Scenario("huge", demand=AdditiveAI(1_000)),),
+        )
+    # (2 baseline + 2 + 2 x 123 scenario arrivals) x 2 weeks x 2 assumption sets x 10,000 is exactly the limit.
+    limit = replace(base, replications=10_000, scenarios=(Scenario("load", demand=AdditiveAI(123)),))
+    with pytest.raises(ValueError, match="estimated simulation work"):
+        replace(limit, scenarios=(Scenario("load", demand=AdditiveAI(124)),))
+    with pytest.raises(ValueError, match="experiment horizon"):
+        replace(
+            base,
+            bounds=materialize_run_bounds(datetime(2026, 9, 8), "UTC", horizon_days=2_000, warmup_days=2_000),
         )
 
 
@@ -314,3 +334,40 @@ def test_active_service_rejects_nonpositive_nonfinite_and_boolean_values(sample:
 def test_invalid_effort_multiplier(multiplier: float) -> None:
     with pytest.raises(ValueError, match="effort multiplier"):
         AssumptionSet("bad", 1, effort_multiplier=multiplier)
+
+
+@pytest.mark.parametrize(
+    ("kind", "parameters"),
+    [
+        ("constant", ()),
+        ("constant", (1.0, 2.0)),
+        ("constant", (0.0,)),
+        ("constant", (float("inf"),)),
+        ("lognormal", (1.0,)),
+        ("lognormal", (0.0, 1.0)),
+        ("lognormal", (float("inf"), 1.0)),
+        ("lognormal", (1.0, -1.0)),
+        ("lognormal", (1.0, float("inf"))),
+        ("empirical", ()),
+        ("empirical", (1.0, 0.0)),
+        ("empirical", (1.0, float("inf"))),
+        ("other", (1.0,)),
+    ],
+)
+def test_service_distribution_rejects_unusable_parameters(kind: str, parameters: tuple[float, ...]) -> None:
+    with pytest.raises(ValueError, match="invalid active-service distribution"):
+        ServiceDistribution(kind, parameters)  # type: ignore[arg-type]
+
+
+def test_service_distribution_samples_the_declared_kind() -> None:
+    def draws(distribution: ServiceDistribution) -> list[float]:
+        return [distribution.sample(42, 0, f"pr-{index}") for index in range(400)]
+
+    assert set(draws(ServiceDistribution("constant", (90.0,)))) == {90}
+    assert set(draws(ServiceDistribution("lognormal", (0.5, 0.0)))) == {1}
+    assert set(draws(ServiceDistribution("empirical", (60.0,)))) == {60}
+    assert set(draws(ServiceDistribution("empirical", (60.0, 7200.0)))) == {60, 7200}
+    spread = sorted(draws(ServiceDistribution("lognormal", (1000.0, 0.5))))
+    # The central 68% of a lognormal lies within a factor exp(0.5) = 1.65 of its median.
+    assert 900 < spread[200] < 1100
+    assert 1.4 < spread[336] / spread[200] < 1.9
