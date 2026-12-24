@@ -10,19 +10,22 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, TypeAdapter, ValidationError
 
-from merge_carlo.artifacts import ArtifactLineage, Evidence, rewrite_report_in_bundle, write_experiment
-from merge_carlo.calibration import Basis, CalibratedModel, DurationDistribution, Parameter
+from merge_carlo.artifacts import MODEL_VERSION, ArtifactLineage, Evidence, rewrite_report_in_bundle, write_experiment
+from merge_carlo.calibration import Basis, CalibratedModel, DurationDistribution, Parameter, service_distribution
 from merge_carlo.configuration import (
+    AssumptionConfig,
+    AssumptionSetConfig,
     CalendarConfig,
     ExecutionConfig,
     ScenarioConfig,
     ScenarioEntryConfig,
+    load_assumption_config,
     load_scenario_config,
 )
 from merge_carlo.reporting import render_report, write_report
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
-from merge_carlo.simulation.engine import ReviewBypass
+from merge_carlo.simulation.engine import Abandonment, ReviewBypass, RevisionLoops
 from merge_carlo.simulation.runner import AssumptionSet, Experiment, Scenario, ServiceDistribution
 from merge_carlo.validation import ValidationResult, render_fit_diagnostics
 
@@ -31,10 +34,10 @@ _MAX_MODEL_TEMPLATES = 1_000
 _MAX_MODEL_ARRIVALS = 1_000_000
 _MAX_MODEL_PARAMETERS = 1_000
 _MAX_PARAMETER_VALUES = 100_000
-_SUPPORTED_MODEL_VERSION = "fifo-v0.1"
 _DESCRIPTIVE_DURATION_PARAMETERS = frozenset(("first_substantive_review_elapsed", "ready_to_merge_elapsed"))
 _OBSERVED_DELAYS_ADAPTER = TypeAdapter(list[Annotated[float, Field(ge=0, allow_inf_nan=False)]])
 _DURATION_ADAPTER: TypeAdapter[DurationDistribution] = TypeAdapter(DurationDistribution)
+# Exact keys: a later optional field must also be accepted when an older model lacks it.
 _MODEL_FIELDS = frozenset(field.name for field in fields(CalibratedModel))
 _UNAVAILABLE_FIELDS = frozenset(("value", "reason"))
 _ARRIVAL_FIELDS = frozenset(("offset", "author_id", "origin"))
@@ -151,7 +154,7 @@ def load_model(path: Path) -> ModelSource:
         raise ValueError("unsupported model schema version")
     if model.training_cutoff.tzinfo is None or model.training_cutoff.utcoffset() != timedelta(0):
         raise ValueError("model training_cutoff must be an aware UTC datetime")
-    if model.model_version != _SUPPORTED_MODEL_VERSION:
+    if model.model_version != MODEL_VERSION:
         raise ValueError("unsupported model version")
     names = tuple(parameter.name for parameter in model.parameters)
     if len(set(names)) != len(names):
@@ -255,8 +258,45 @@ def _execution(model: CalibratedModel, config: ScenarioConfig) -> ExecutionConfi
     return ExecutionConfig(observation_start=datetime.combine(local_cutoff.date(), time()))
 
 
-def build_experiment(source: ModelSource, config: ScenarioConfig) -> Experiment:
-    """Resolve model arrivals and strict scenario/run inputs without file I/O."""
+def _assumption_set(entry: AssumptionSetConfig) -> AssumptionSet:
+    distribution = service_distribution(entry.active_service)
+    return AssumptionSet(
+        entry.name,
+        distribution.reference_seconds,
+        loops=RevisionLoops(**entry.loops.model_dump()),
+        abandonment=None if entry.abandonment is None else Abandonment(**entry.abandonment.model_dump()),
+        coordination_seconds=entry.coordination_seconds,
+        service_distribution=distribution,
+        effort_multiplier=entry.effort_multiplier,
+    )
+
+
+def _assumption_provenance(source: ModelSource, config: AssumptionConfig) -> dict[str, object]:
+    """Tell declared values from defaults, and name the model effort they replace."""
+
+    def basis(declared: bool) -> dict[str, str]:
+        return {"basis": "assumed", "source": "assumptions_file" if declared else "default"}
+
+    sets: dict[str, dict[str, dict[str, str]]] = {}
+    for entry in config.assumptions:
+        fields_set = entry.model_fields_set
+        resolved = {
+            name: basis(name in fields_set) for name in type(entry).model_fields if name not in ("name", "loops")
+        }
+        for name in type(entry.loops).model_fields:
+            resolved[f"loops.{name}"] = basis(name in entry.loops.model_fields_set)
+        sets[entry.name] = resolved
+    replaced = sorted(name for name, _ in source.parameter_provenance if name.startswith("review_effort."))
+    return {"replaced_model_parameters": replaced, "sets": sets}
+
+
+def build_experiment(
+    source: ModelSource, config: ScenarioConfig, assumptions: AssumptionConfig | None = None
+) -> Experiment:
+    """Resolve model arrivals and strict scenario/run inputs without file I/O.
+
+    Declared assumption sets replace the model's review effort for every origin.
+    """
     execution = _execution(source.model, config)
     if execution.observation_start is None:
         raise ValueError("execution observation_start is required")
@@ -276,15 +316,21 @@ def build_experiment(source: ModelSource, config: ScenarioConfig) -> Experiment:
             raise ValueError("scenario calendar override is not declared by execution")
         if set(name for name, _ in scenario.absences) - reviewer_names:
             raise ValueError("scenario absence reviewer is not declared by execution")
-    distribution = _service_distribution(source.model.parameters)
-    assumption = AssumptionSet("base", distribution.reference_seconds, service_distribution=distribution)
+    if assumptions is None:
+        distribution = _service_distribution(source.model.parameters)
+        sets: tuple[AssumptionSet, ...] = (
+            AssumptionSet("base", distribution.reference_seconds, service_distribution=distribution),
+        )
+    else:
+        # Sorted, so the order of sets in the file cannot reach an artifact.
+        sets = tuple(_assumption_set(entry) for entry in sorted(assumptions.assumptions, key=lambda item: item.name))
     return Experiment(
         templates=source.model.arrival_templates,
         timezone=source.model.timezone,
         bounds=bounds,
         calendars=tuple(sorted(calendars.items())),
         reviewer_calendars=tuple(sorted(reviewer_calendars)),
-        assumptions=(assumption,),
+        assumptions=sets,
         scenarios=scenarios,
         root_seed=execution.root_seed,
         replications=execution.replications,
@@ -305,18 +351,33 @@ def _lineage(source: ModelSource) -> ArtifactLineage:
     )
 
 
-def simulate(model_path: Path, scenarios_path: Path, out: Path, *, overwrite: bool = False) -> None:
+def simulate(
+    model_path: Path,
+    scenarios_path: Path,
+    out: Path,
+    *,
+    assumptions_path: Path | None = None,
+    overwrite: bool = False,
+) -> None:
     """Publish a reproducible experiment bundle from persisted inputs."""
     source = load_model(model_path)
     config = load_scenario_config(scenarios_path)
-    experiment = build_experiment(source, config)
+    assumptions = None if assumptions_path is None else load_assumption_config(assumptions_path)
+    experiment = build_experiment(source, config, assumptions)
     model = source.model
     evidence = Evidence(
         synthetic=model.evidence_status == "synthetic_demonstration",
         training_cutoff=model.training_cutoff.isoformat(),
         template_basis="derived" if model.evidence_status != "synthetic_demonstration" else "assumed",
     )
-    write_experiment(experiment, evidence, out, overwrite=overwrite, lineage=_lineage(source))
+    write_experiment(
+        experiment,
+        evidence,
+        out,
+        overwrite=overwrite,
+        lineage=_lineage(source),
+        assumption_provenance=None if assumptions is None else _assumption_provenance(source, assumptions),
+    )
 
 
 def _validation(path: Path) -> ValidationResult:

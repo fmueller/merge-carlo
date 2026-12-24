@@ -1,12 +1,12 @@
 ---
 id: T-086-simulate-several-assumption-sets-from-saved
 title: Simulate several assumption sets from saved configuration
-status: todo
+status: completed
 priority: high
 spec_ref: specs/v0.2.0.md#review-workload-sensitivity
 dependencies:
     - T-039-experiment-cli
-updated_at: "2026-12-23T20:29:44Z"
+updated_at: "2026-12-24T00:25:47Z"
 ---
 
 # T-086-simulate-several-assumption-sets-from-saved Simulate several assumption sets from saved configuration
@@ -38,3 +38,15 @@ Let `merge-carlo simulate` run the named assumption sets of a versioned assumpti
 - When an assumptions file is given, its `active_service` replaces the model's review effort for every origin. Origin factors from T-073 then multiply it, so an AI effect is never counted twice.
 
 ## Implementation Notes
+
+- 2026-12-24T00:25:47Z: verification pass
+- Default output: `simulate` and `demo` bundles are byte-identical to 5a79724. The same holds for every bundle of 29
+  default-run variants of effort, demand, absence and bypass.
+- Shared draws: `test_assumption_sets_share_draws_and_their_order_changes_nothing` compares whole bundles.
+- Effect and provenance: `test_simulate_applies_every_assumption_and_saves_its_provenance` checks hand-calculated times.
+- Compatibility rule: `docs/artifacts.md#reading-older-artifacts` and `docs/artifacts.md#when-the-model-version-changes`.
+  `tests/unit/fixtures/bundle-v0.1.1.json` was written by v0.1.1's own calibration, `simulate` and `validate`.
+- Invalid files: `test_invalid_assumptions_name_the_cause_and_write_nothing`. Some extreme values pass the check and fail
+  during the run with exit 2; an empty new parent directory of `--out` can remain then.
+- Scoped mutation run: 466 of 537 killed. Three gaps in the new tests were closed afterwards.
+- Follow-ups: T-098 (duplicate keys, loop limits, aliases) and T-099 (reversals for other measures).

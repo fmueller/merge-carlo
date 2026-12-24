@@ -27,10 +27,41 @@ effective active-service seconds =
     max(1, ceil(sampled active-service seconds × effort_multiplier))
 ```
 
+The product is rounded once. Constant and empirical effort use the decimal values
+as written: 2.4 seconds times 1.5 gives 4, and 900 seconds times 1.1 gives 990. A
+lognormal sample is computed, so rounding up can add a second even when `sigma` is
+zero.
+
 This multiplier is an assumed sensitivity parameter, not an observed
 productivity effect. Zero is not valid active review service. Zero delays are
 permitted only for coordination phases such as verification, author response,
 and post-approval merge coordination.
+
+## Simulate named assumption sets
+
+```bash
+merge-carlo simulate --model models/repository/model.json \
+  --scenarios configs/scenarios.yaml --assumptions examples/assumptions.yaml \
+  --out out/sensitivity
+```
+
+Each named set runs every scenario on the same pull requests and random draws, so
+differences between sets come from the assumptions. The order of sets in the file
+changes nothing. Without `--assumptions`, `simulate` runs one set named `base`
+with the model's `review_effort.human` distribution and no revisions, abandonment
+or coordination delay.
+
+With `--assumptions`, a set's `active_service` replaces the model's review effort
+for pull requests of every origin. Fields you leave out use their defaults, not
+values from the model. The validation status in a later report still describes the
+model with its own effort, not these sets; the report says so.
+
+This YAML file is not the JSON file of calibration assumptions that `calibrate`
+and `prepare-validation` take. An invalid file exits with code 2, names the first
+problem and writes nothing. Some extreme values, such as a very large `sigma`,
+pass this check and fail during the run instead. The command still exits with code
+2 and names the set. It leaves no bundle, but a newly created parent directory of
+`--out` can remain.
 
 ## Scenario semantics
 

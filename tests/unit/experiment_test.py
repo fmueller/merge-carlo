@@ -133,6 +133,19 @@ scenarios:
     )
 
 
+def simulate_args(tmp_path: Path, out: Path, assumptions: str | None = None) -> list[str]:
+    """Write the synthetic inputs and return simulate arguments for them."""
+    model_path, scenarios_path = tmp_path / "model.json", tmp_path / "scenarios.yaml"
+    write_model(model_path)
+    write_scenarios(scenarios_path)
+    args = ["simulate", "--model", str(model_path), "--scenarios", str(scenarios_path), "--out", str(out)]
+    if assumptions is not None:
+        path = tmp_path / "assumptions.yaml"
+        path.write_text(assumptions, encoding="utf-8")
+        args += ["--assumptions", str(path)]
+    return args
+
+
 def model_payload() -> dict[str, object]:
     payload = TypeAdapter(CalibratedModel).dump_python(model(), mode="json")
     assert isinstance(payload, dict)
@@ -1152,3 +1165,217 @@ def test_write_report_does_not_clobber_after_a_concurrent_create(
     with pytest.raises(FileExistsError):
         write_report("replace", out)
     assert out.read_text() == "keep"
+
+
+def test_simulate_applies_every_assumption_and_saves_its_provenance(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    args = simulate_args(
+        tmp_path,
+        out,
+        """schema_version: 1
+assumptions:
+  - name: reworked
+    active_service: {kind: constant, seconds: 2.4}
+    effort_multiplier: 1.5
+    loops: {verification_seconds: 30, author_response_seconds: 60, first_change_probability: 1}
+    coordination_seconds: 5
+  - name: abandoned
+    active_service: {kind: constant, seconds: 7}
+    loops:
+      verification_seconds: 30
+      author_response_seconds: 40
+      verification_failure_probability: 0.1
+      first_change_probability: 0.2
+      repeat_change_probability: 0.3
+      max_review_visits: 5
+      max_verification_attempts: 6
+    abandonment: {probability: 1, elapsed_seconds: [20]}
+""",
+    )
+    scenarios = tmp_path / "scenarios.yaml"
+    scenarios.write_text(
+        scenarios.read_text()
+        .replace("replications: 2", "replications: 1\n  trace_replications: [0]")
+        .replace("fraction: 0.5", "fraction: 1")
+    )
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+
+    traces = {
+        row["assumption"]: row["diagnostics"]
+        for row in map(json.loads, (out / "traces.jsonl").read_text().splitlines())
+    }
+    baseline, demand = traces["reworked"]
+    (work,) = baseline["pull_requests"]
+    # Verify 30, review 4, respond 60, verify 30, review 4, coordinate 5. Rounding twice would review for 5.
+    assert (work["state"], work["terminal_at"] - work["ready_at"]) == ("merged", 133)
+    assert (work["review_visit_count"], work["active_review_seconds"]) == (2, 8)
+    # The file's effort replaces the model's for every origin, not only human work.
+    assert {(p["origin"], p["active_review_seconds"]) for p in demand["pull_requests"]} == {("human", 8), ("ai", 8)}
+    for pull_request in (p for side in traces["abandoned"] for p in side["pull_requests"]):
+        assert pull_request["terminal_reason"] == "abandoned"
+        assert pull_request["terminal_at"] - pull_request["ready_at"] == 20
+
+    saved = json.loads((out / "resolved-scenarios.json").read_text())["experiment"]["assumptions"]
+    assert [item["name"] for item in saved] == ["abandoned", "reworked"]
+    assert saved[1]["service_distribution"] == {"kind": "constant", "parameters": [2.4]}
+    assert [item["effort_multiplier"] for item in saved] == [1, 1.5]
+    assert saved[1]["coordination_seconds"] == 5
+    assert saved[0]["loops"] == {
+        "verification_seconds": 30,
+        "author_response_seconds": 40,
+        "verification_failure_probability": 0.1,
+        "first_change_probability": 0.2,
+        "repeat_change_probability": 0.3,
+        "max_review_visits": 5,
+        "max_verification_attempts": 6,
+    }
+    provenance = json.loads((out / "model-card.json").read_text())["assumption_provenance"]
+    assert provenance["replaced_model_parameters"] == ["review_effort.human"]
+    declared, default = (
+        {"basis": "assumed", "source": "assumptions_file"},
+        {"basis": "assumed", "source": "default"},
+    )
+    assert provenance["sets"]["reworked"] == {
+        "active_service": declared,
+        "effort_multiplier": declared,
+        "coordination_seconds": declared,
+        "abandonment": default,
+        "loops.verification_seconds": declared,
+        "loops.author_response_seconds": declared,
+        "loops.verification_failure_probability": default,
+        "loops.first_change_probability": declared,
+        "loops.repeat_change_probability": default,
+        "loops.max_review_visits": default,
+        "loops.max_verification_attempts": default,
+    }
+    assert "assumption sets replace the review effort" in (out / "report.md").read_text()
+
+
+def test_assumption_sets_share_draws_and_their_order_changes_nothing(tmp_path: Path) -> None:
+    def entry(name: str) -> str:
+        return f"""  - name: {name}
+    active_service: {{kind: lognormal, median_seconds: 900, sigma: 0.8}}
+    loops: {{author_response_seconds: 60, first_change_probability: 0.5, verification_failure_probability: 0.3}}
+"""
+
+    header = "schema_version: 1\nassumptions:\n"
+    bundles = []
+    for index, names in enumerate((("twin-b", "other", "twin-a"), ("twin-a", "twin-b", "other"))):
+        out = tmp_path / f"out-{index}"
+        text = header + "".join(entry(name) for name in names)
+        text = text.replace("- name: other\n", "- name: other\n    effort_multiplier: 2\n")
+        args = simulate_args(tmp_path, out, text)
+        scenarios = tmp_path / "scenarios.yaml"
+        scenarios.write_text(scenarios.read_text().replace("replications: 2", "replications: 8"))
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 0, result.output
+        bundles.append({path.name: path.read_bytes() for path in out.iterdir()})
+    assert bundles[0] == bundles[1]
+
+    rows: dict[str, list[dict[str, object]]] = {}
+    for row in map(json.loads, bundles[0]["replications.jsonl"].splitlines()):
+        rows.setdefault(row.pop("assumption"), []).append(row)
+    assert rows["twin-a"] == rows["twin-b"]
+    assert rows["twin-a"] != rows["other"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("effort_multiplier: 2", "effort_multiplier: 0", "assumptions.0.effort_multiplier: Input should be greater"),
+        (
+            "effort_multiplier: 2",
+            "loops: {first_change_probability: yes}",
+            "assumptions.0.loops.first_change_probability: Input should be a valid number",
+        ),
+        ("effort_multiplier: 2", "effort_multiplier: 1.0e+308", "assumptions.0: Value error, active service"),
+        ("effort_multiplier: 2", '"\\e[2J": 2', "assumptions.0.\\x1b[2J: Extra inputs"),
+        ("effort_multiplier: 2", "effort_multiplier: !!bool maybe", "not valid YAML"),
+        ("effort_multiplier: 2", "effort: 2", "assumptions.0.effort: Extra inputs are not permitted"),
+        ("name: high", "name: low", "assumption names must be unique"),
+        ("schema_version: 1", "schema_version: 2", "schema_version must be 1"),
+        ("assumptions:", "assumptions: [", "not valid YAML"),
+        (None, None, "cannot read the file"),
+    ],
+)
+def test_invalid_assumptions_name_the_cause_and_write_nothing(
+    tmp_path: Path, old: str | None, new: str | None, message: str
+) -> None:
+    text = """schema_version: 1
+assumptions:
+  - name: high
+    active_service: {kind: constant, seconds: 10}
+    effort_multiplier: 2
+  - name: low
+    active_service: {kind: constant, seconds: 10}
+"""
+    args = simulate_args(tmp_path, tmp_path / "new" / "out", text.replace(old, new) if old and new else text)
+    if old is None:
+        (tmp_path / "assumptions.yaml").unlink()
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2, result.output
+    assert "Cannot simulate: invalid configuration assumptions.yaml: " in result.output
+    assert message in result.output
+    assert not (tmp_path / "new").exists()
+
+
+def test_artifacts_written_by_v0_1_1_still_load(tmp_path: Path) -> None:
+    """Guard the compatibility rule in docs/artifacts.md; never regenerate this fixture."""
+    frozen = json.loads((Path(__file__).parent / "fixtures" / "bundle-v0.1.1.json").read_text())
+    args = simulate_args(tmp_path, tmp_path / "out")
+    for name, content in frozen.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    simulated = CliRunner().invoke(app, args)
+    assert simulated.exit_code == 0, simulated.output
+    # The model version is unchanged, so every measurement v0.1.1 saved must come out the same.
+    before, after = (
+        {(row["scenario"], row["metric"]): row["summary"] for row in json.loads(text)["rows"]}
+        for text in (frozen["summary.json"], (tmp_path / "out" / "summary.json").read_text())
+    )
+    assert before["baseline", "all_work.merges"]["median"]["value"] > 0
+    assert {key: after[key] for key in before} == before
+    # Without new inputs, the resolved inputs and model card keep the bytes v0.1.1 wrote.
+    released, current = (
+        json.loads(text)["content_hashes"]
+        for text in (frozen["manifest.json"], (tmp_path / "out" / "manifest.json").read_text())
+    )
+    for name in ("resolved-scenarios.json", "model-card.json"):
+        assert current[name] == released[name]
+    reported = CliRunner().invoke(
+        app,
+        ["report", "--results", str(tmp_path), "--validation", str(tmp_path / "validation.json")]
+        + ["--out", str(tmp_path / "report.md")],
+    )
+    assert reported.exit_code == 0, reported.output
+    assert "| base | additive | 2 | 2 | 0 |" in (tmp_path / "report.md").read_text()
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ("active_service: {kind: lognormal, median_seconds: 900, sigma: 100000}", "active service"),
+        (
+            "active_service: {kind: constant, seconds: 9}\n"
+            "    abandonment: {probability: 1, elapsed_seconds: [5.0e-324]}",
+            "abandonment_deadline must be after readiness",
+        ),
+    ],
+)
+def test_values_that_fail_during_the_run_name_their_assumption_set(tmp_path: Path, fields: str, message: str) -> None:
+    text = f"schema_version: 1\nassumptions:\n  - name: wild\n    {fields}\n"
+    result = CliRunner().invoke(app, simulate_args(tmp_path, tmp_path / "out", text))
+    assert result.exit_code == 2, result.output
+    assert f"Cannot simulate: assumption set 'wild': {message}" in result.output
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_single_declared_set_is_not_presented_as_sensitivity(tmp_path: Path) -> None:
+    text = """schema_version: 1
+assumptions:
+  - name: solo
+    active_service: {kind: constant, seconds: 10}
+"""
+    result = CliRunner().invoke(app, simulate_args(tmp_path, tmp_path / "out", text))
+    assert result.exit_code == 0, result.output
+    assert "Only the solo assumption set was run." in (tmp_path / "out" / "report.md").read_text()

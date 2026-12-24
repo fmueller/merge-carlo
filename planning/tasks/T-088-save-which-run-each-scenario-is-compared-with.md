@@ -32,3 +32,6 @@ Let a scenario file declare which runs are compared. Today every scenario is com
 `src/merge_carlo/configuration.py`, `simulation/runner.py`, `experiment.py`, `artifacts.py`, `reporting.py`.
 
 ## Implementation Notes
+
+- T-086 set the artifact and model version rule: `docs/artifacts.md#reading-older-artifacts` and
+  `docs/artifacts.md#when-the-model-version-changes`.
