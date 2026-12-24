@@ -13,7 +13,7 @@ from fractions import Fraction
 
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import LifecycleEvent as Event
-from merge_carlo.simulation.domain import PullRequest, PullRequestState
+from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.metrics import Measurement, MetricWindow, RunMetrics
 from merge_carlo.simulation.randomness import random_stream
 
@@ -85,6 +85,26 @@ class RevisionLoops:
         for limit in (self.max_review_visits, self.max_verification_attempts):
             if type(limit) is not int or limit < 1:
                 raise ValueError("loop limits must be positive integers")
+
+
+@dataclass(frozen=True, slots=True)
+class OriginOverride:
+    """Resolved assumptions for single pull requests of one declared origin.
+
+    The probabilities replace those of RevisionLoops. The caller applies the
+    factor to the active effort of each visit before it reaches run_fifo.
+    """
+
+    origin: WorkOrigin
+    first_change_probability: float
+    repeat_change_probability: float
+    effort_factor: float = 1
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.first_change_probability <= 1 or not 0 <= self.repeat_change_probability <= 1:
+            raise ValueError("origin probabilities must be between zero and one")
+        if isinstance(self.effort_factor, bool) or not math.isfinite(self.effort_factor) or self.effort_factor <= 0:
+            raise ValueError("origin effort factor must be finite and positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +190,7 @@ def run_fifo(
     span: UTCInterval,
     service_seconds: float | Mapping[str, float],
     loops: RevisionLoops | None = None,
+    origin_overrides: Mapping[WorkOrigin, OriginOverride] | None = None,
     abandonment: Abandonment | None = None,
     bypass: ReviewBypass | None = None,
     coordination_seconds: float = 0,
@@ -184,10 +205,12 @@ def run_fifo(
     at/after the horizon are excluded; pre-run work and supplied deadlines are
     rejected. Abandonment samples an elapsed deadline once at entry, using
     proposal-keyed probability and duration streams independent of loop draws.
+    An origin without an override uses the probabilities of loops.
     Bypass is opt-in; eligibility and audit draws omit revision and scenario.
     Coordination is assumed elapsed delay after either approval or bypass.
     """
     loops = RevisionLoops() if loops is None else loops
+    origin_overrides = {} if origin_overrides is None else origin_overrides
     if measurement is not None and measurement.end != span.seconds:
         raise ValueError("measurement end must equal the simulation horizon")
     meter = Measurement(measurement) if measurement is not None else None
@@ -306,8 +329,11 @@ def run_fifo(
                     del assigned[reviewer_id]
                     continue
                 if service_used[pr_id] >= service_by_pr[pr_id]:
+                    changes = origin_overrides.get(p.origin, loops)
                     probability = (
-                        loops.first_change_probability if p.review_visit_count == 1 else loops.repeat_change_probability
+                        changes.first_change_probability
+                        if p.review_visit_count == 1
+                        else changes.repeat_change_probability
                     )
                     draw = random_stream(
                         root_seed, replication, pr_id, p.review_visit_count, "requested-change"

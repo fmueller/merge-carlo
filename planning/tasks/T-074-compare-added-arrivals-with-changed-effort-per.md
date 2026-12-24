@@ -45,3 +45,6 @@ Report paired sensitivity to additive demand, active effort and their combinatio
 - T-088 set the rule for scenario and assumption file versions: `docs/configuration.md#when-a-file-version-changes`.
 - Saved comparisons: `Comparison` in `reporting.py`. Add a compared measure to `COMPARED_MEASURES` there; mark counts
   as `count`, so that runs with different units are never subtracted.
+- T-073 added `origin_overrides`. `docs/configuration.md#override-assumptions-by-declared-origin` holds the neutral,
+  effort-only, extra-rounds-only and combined sets, pinned by `tests/unit/documentation_test.py`. They need declared
+  `comparisons` to be compared with each other, and an `ai` override has no effect without AI-origin work.

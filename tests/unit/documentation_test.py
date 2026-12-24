@@ -19,7 +19,12 @@ from merge_carlo.calibration import (
     CalibrationCoverage,
 )
 from merge_carlo.cli import app
-from merge_carlo.configuration import ScenarioConfig, load_assumption_config
+from merge_carlo.configuration import (
+    AssumptionConfig,
+    ScenarioConfig,
+    load_assumption_config,
+    load_scenario_config,
+)
 from merge_carlo.experiment import ModelSource, build_experiment
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.store import Batch, Manifest, ProjectedStore, WorkspaceKey
@@ -83,6 +88,28 @@ def test_documented_comparisons_run_with_the_shipped_examples() -> None:
         load_assumption_config(ROOT / "examples" / "assumptions.yaml"),
     )
     assert len(experiment.comparisons) == len(documented["comparisons"]) == 2
+
+
+@pytest.mark.unit
+def test_documented_origin_overrides_give_the_contrasts_they_name() -> None:
+    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split("## Override assumptions by")[1]
+    assumptions = AssumptionConfig.model_validate(yaml.safe_load(section.split("```yaml")[1].split("```")[0]))
+    experiment = build_experiment(
+        ModelSource(model(), "c" * 64, ()),
+        load_scenario_config(ROOT / "examples" / "scenarios.yaml"),
+        assumptions,
+    )
+    ai = {
+        item.name: next(o for o in item.origin_overrides or () if o.origin == "ai") for item in experiment.assumptions
+    }
+    assert {
+        name: (o.first_change_probability, o.repeat_change_probability, o.effort_factor) for name, o in ai.items()
+    } == {
+        "neutral": (0.3, 0.1, 1),
+        "effort-only": (0.3, 0.1, 1.5),
+        "extra-rounds-only": (0.3, 0.4, 1),
+        "combined": (0.3, 0.4, 1.5),
+    }
 
 
 @pytest.mark.unit

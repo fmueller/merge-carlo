@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -6,7 +7,14 @@ from hypothesis import strategies as st
 
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import PullRequest, WorkOrigin
-from merge_carlo.simulation.engine import Abandonment, Reviewer, RevisionLoops, run_fifo, summarize_replications
+from merge_carlo.simulation.engine import (
+    Abandonment,
+    OriginOverride,
+    Reviewer,
+    RevisionLoops,
+    run_fifo,
+    summarize_replications,
+)
 from merge_carlo.simulation.metrics import MetricWindow
 
 pytestmark = pytest.mark.unit
@@ -354,6 +362,63 @@ def test_separate_visit_probabilities_and_inclusive_limit(
     if truncated:
         assert p.terminal_reason is None
         assert p.active_review_seconds == 4
+
+
+@pytest.mark.parametrize(("repeat", "first_decision", "merged_at"), [(0, 3.5, 4.5), (1, 4, 6)])
+def test_extra_rounds_of_one_origin_delay_the_first_decision_of_another(
+    repeat: float, first_decision: float, merged_at: float
+) -> None:
+    """The one-reviewer example of the spec: only A's repeat probability changes."""
+    result = run_fifo(
+        (replace(pr("a"), origin=WorkOrigin.AI), replace(pr("b", ready=2.5), origin=WorkOrigin.HUMAN)),
+        (Reviewer("r", (span(0, 7),)),),
+        span=span(0, 7),
+        service_seconds=1,
+        loops=RevisionLoops(first_change_probability=1),
+        origin_overrides={WorkOrigin.AI: OriginOverride(WorkOrigin.AI, 1, repeat)},
+    )
+    a, b = result.pull_requests
+    # With extra rounds, A's third visit ends at 3 and A re-enters the queue behind B.
+    assert b.first_review_completed_at == first_decision
+    # B keeps the shared repeat probability of zero, so its second visit approves.
+    assert (b.review_visit_count, b.terminal_reason, b.terminal_at) == (2, "merged", merged_at)
+    assert (a.terminal_reason, a.requested_change_count) == (("horizon", 4) if repeat else ("merged", 1))
+
+
+def test_repeat_override_keeps_every_first_visit_outcome() -> None:
+    proposals = tuple(pr(f"p{index:02}", ready=index) for index in range(40))
+
+    def visits(repeat: float) -> dict[str, int]:
+        result = run_fifo(
+            proposals,
+            (Reviewer("r", (span(0, 1000),)),),
+            span=span(0, 1000),
+            service_seconds=1,
+            loops=RevisionLoops(first_change_probability=0.4),
+            origin_overrides={WorkOrigin.UNKNOWN: OriginOverride(WorkOrigin.UNKNOWN, 0.4, repeat)},
+            root_seed=7,
+        )
+        assert {p.terminal_reason for p in result.pull_requests} == {"merged"}
+        return {p.pr_id: p.review_visit_count for p in result.pull_requests}
+
+    few, many = visits(0), visits(0.6)
+    # A pull request has a second visit exactly when its first visit requested changes.
+    assert {name for name, count in few.items() if count > 1} == {name for name, count in many.items() if count > 1}
+    assert set(few.values()) == {1, 2}
+    assert max(many.values()) > 2
+
+
+@pytest.mark.parametrize("value", [-0.1, 1.1, float("nan")])
+def test_invalid_origin_probabilities(value: float) -> None:
+    for first, repeat in ((value, 0), (0, value)):
+        with pytest.raises(ValueError, match="origin probabilities"):
+            OriginOverride(WorkOrigin.AI, first, repeat)
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), True])
+def test_invalid_origin_effort_factor(value: float) -> None:
+    with pytest.raises(ValueError, match="origin effort factor"):
+        OriginOverride(WorkOrigin.AI, 0, 0, value)
 
 
 def test_attempt_limit_stops_zero_delay_failure_loop_without_abandonment() -> None:

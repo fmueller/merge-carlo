@@ -209,7 +209,7 @@ def _bundle(
     resolved = TypeAdapter(Experiment).dump_python(experiment, mode="json")
     for assumption in resolved["assumptions"]:
         # None means no declared input, so it is omitted; see "Reading older artifacts" in docs/artifacts.md.
-        for name in ("service_distribution", "effort_multiplier"):
+        for name in ("service_distribution", "effort_multiplier", "origin_overrides"):
             if assumption[name] is None:
                 del assumption[name]
     if not experiment.comparisons:

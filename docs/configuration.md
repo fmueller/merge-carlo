@@ -24,16 +24,19 @@ Composition is explicit:
 
 ```text
 effective active-service seconds =
-    max(1, ceil(sampled active-service seconds × effort_multiplier))
+    max(1, ceil(sampled active-service seconds × effort_multiplier × effort_factor))
 ```
+
+`effort_factor` is one unless the set [overrides it for the pull request's
+origin](#override-assumptions-by-declared-origin).
 
 The product is rounded once. Constant and empirical effort use the decimal values
 as written: 2.4 seconds times 1.5 gives 4, and 900 seconds times 1.1 gives 990. A
 lognormal sample is computed, so rounding up can add a second even when `sigma` is
 zero.
 
-This multiplier is an assumed sensitivity parameter, not an observed
-productivity effect. Zero is not valid active review service. Zero delays are
+Both factors are assumed sensitivity parameters, not observed
+productivity effects. Zero is not valid active review service. Zero delays are
 permitted only for coordination phases such as verification, author response,
 and post-approval merge coordination.
 
@@ -62,6 +65,58 @@ problem and writes nothing. Some extreme values, such as a very large `sigma`,
 pass this check and fail during the run instead. The command still exits with code
 2 and names the set. It leaves no bundle, but a newly created parent directory of
 `--out` can remain.
+
+## Override assumptions by declared origin
+
+A set can give pull requests of one origin their own requested-change
+probabilities and scale their active effort per visit. Pass this file to
+`simulate --assumptions` to separate more effort per visit from extra review
+rounds at the same demand. To compare the sets with each other, [declare the
+comparisons](#compare-chosen-runs). The numbers are invented:
+
+```yaml
+schema_version: 1
+assumptions:
+  - name: neutral
+    active_service: &effort {kind: lognormal, median_seconds: 900, sigma: 0.4}
+    loops: &loops {author_response_seconds: 3600, first_change_probability: 0.3, repeat_change_probability: 0.1}
+  - name: effort-only
+    active_service: *effort
+    loops: *loops
+    origin_overrides:
+      - {origin: ai, effort_factor: 1.5}
+  - name: extra-rounds-only
+    active_service: *effort
+    loops: *loops
+    origin_overrides:
+      - {origin: ai, repeat_change_probability: 0.4}
+  - name: combined
+    active_service: *effort
+    loops: *loops
+    origin_overrides:
+      - {origin: ai, repeat_change_probability: 0.4, effort_factor: 1.5}
+```
+
+`origin` is `human`, `ai`, `non_ai_automation` or `unknown`. An origin may appear
+once per set; a second entry is rejected. `first_change_probability` and
+`repeat_change_probability` replace the values in `loops`, and a field you leave
+out keeps the shared value. `effort_factor` multiplies the sampled effort together
+with `effort_multiplier`, before the one rounding step. All other assumptions,
+including abandonment, stay shared.
+
+The origin is the one the calibrated model or the demand scenario declares.
+merge-carlo never infers it, and `unknown` is its own origin. Collected work stays
+`unknown` unless you [declare origins](cohort-collection.md), and an override has no
+effect when no pull request has its origin. Pull requests that `additive_ai` adds,
+or that `replacement_ai` reassigns, use the `ai` override. Replacement can then
+change effort and rework, not only the label.
+
+Overrides keep the random draws. Changing only `repeat_change_probability` keeps the
+draw and the probability of each first visit, so a first visit that finishes in both
+sets has the same outcome. Extra visits take review time. A first visit can
+therefore start at another time, go to another reviewer, miss the end of the window,
+or never finish because the pull request is abandoned first. If a pull request needs
+more than `max_review_visits`, that replication stops and gives no result.
 
 ## Scenario semantics
 
@@ -168,7 +223,7 @@ are independent.
    version](artifacts.md#when-the-model-version-changes) changes.
 2. Version 1 stays when you add an optional key or a new allowed value, such as
    another `kind`. Leaving the key out must mean exactly what the file meant before.
-   `comparisons` is such a key.
+   `comparisons` and `origin_overrides` are such keys.
 3. Removing or renaming a key, making one required, or changing a default, unit or
    meaning needs the next version. The loader then accepts both versions and reads
    an older file with its old meaning. It never guesses the version from the keys.
