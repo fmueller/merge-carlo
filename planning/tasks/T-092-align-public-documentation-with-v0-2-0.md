@@ -18,6 +18,10 @@ dependencies:
     - T-095-build-features-in-linear-time
     - T-096-keep-reviews-observed-after-the-cutoff
     - T-097-make-the-documented-calibration-path-work
+    - T-098-reject-duplicate-keys-and-oversized-configuration
+    - T-099-name-reversals-for-measures-other-than-merges
+    - T-100-exclude-weeks-after-collection
+    - T-101-stamp-pull-request-lists-before-fetching
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
