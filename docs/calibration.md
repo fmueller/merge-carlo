@@ -124,7 +124,8 @@ malformed active effort distributions. This compatibility rule fixes the alpha-b
 where calibration succeeded on a small repository but persisted `simulate`
 could not reload the resulting model.
 
-A dataset collected after the cutoff is calibrated on [history rebuilt at the
+When any pull request created before the cutoff, or any of its reviews, was
+observed after it, calibration uses [history rebuilt at the
 cutoff](feature-builder.md#datasets-collected-after-the-cutoff). The readiness,
 origin and exclusion counts of the supplied coverage describe the final dataset,
 so `calibrate_model` replaces them with the counts of the rebuilt view; every
@@ -135,10 +136,10 @@ data coverage, and the derived parameters in `model.json` reference the rebuild.
 The key is absent when plain calibration did not rebuild. It is also absent from
 the `model/` directory of `prepare-validation`, which always rebuilds.
 
-If any pull request was observed after the cutoff and none is usable,
-`calibrate_model` raises a `ValueError` that names the cause, and nothing is
-written. That includes a dataset whose pull requests were all created at or after
-the cutoff, which needs no rebuild.
+If no pull request is usable, and either the history was rebuilt or any pull
+request was observed after the cutoff, `calibrate_model` raises a `ValueError`
+that names the cause, and nothing is written. That includes a dataset whose pull
+requests were all created at or after the cutoff, which needs no rebuild.
 
 Every model parameter records its value specification, unit, provenance basis,
 sample count, missingness treatment, grouping and fallback rule, evidence

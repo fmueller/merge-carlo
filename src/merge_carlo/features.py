@@ -179,7 +179,8 @@ def as_of(
     state is dropped even when a pull request was never updated: staying untouched
     is itself an outcome observed after the instant. A pull request last observed
     before the instant keeps that time, because nothing shows what followed it. Its
-    reviews were fetched after it, so its observation time stands for theirs too.
+    reviews were fetched after it, so its observation time stands for theirs too,
+    even for a review submitted in between.
     """
     pulls = {cast(int, row["id"]): row for row in _rows(data, "pull_requests") if is_before(row["created_at"], instant)}
     events = [
@@ -254,6 +255,11 @@ def _known_snapshot(row: dict[str, object], cutoff: datetime) -> bool:
     return observed_at is not None and observed_at <= cutoff
 
 
+def _late_snapshot(row: dict[str, object], cutoff: datetime) -> bool:
+    observed_at = _optional_timestamp(row.get("observed_at"))
+    return observed_at is not None and observed_at > cutoff
+
+
 def _readiness(
     pull: dict[str, object],
     events: list[dict[str, object]],
@@ -325,8 +331,9 @@ def build_features(
 
     Reviewers are substantive only when explicitly declared human and different
     from the PR author. Requested changes are prevalence, never a defect label.
-    When a pull request created before the cutoff was observed after it, the whole
-    dataset is first rebuilt with `as_of`, and `rebuilt_history` counts that view.
+    When a pull request created before the cutoff, or any of its reviews, was
+    observed after it, the whole dataset is first rebuilt with `as_of`, and
+    `rebuilt_history` counts that view.
     CI coverage is `(validly_attributed, observed)` and runtimes require starts.
     """
     if cutoff.tzinfo is None or cutoff.utcoffset() is None:
@@ -357,13 +364,10 @@ def build_features(
         raise ValueError("projected features do not match the declared readiness policy")
     # The interval above stays the collected one: a rebuild cannot certify weeks nobody collected.
     rebuilt_history = None
-    late = [
-        row
-        for row in _rows(data, "pull_requests")
-        if not is_before(row["created_at"], cutoff)
-        or (row.get("observed_at") is not None and not _known_snapshot(row, cutoff))
-    ]
-    if any(is_before(row["created_at"], cutoff) for row in late):
+    earlier = {row["id"] for row in _rows(data, "pull_requests") if is_before(row["created_at"], cutoff)}
+    late = [row for row in _rows(data, "pull_requests") if row["id"] not in earlier or _late_snapshot(row, cutoff)]
+    with_late_reviews = {row["pr_id"] for row in _rows(data, "reviews") if _late_snapshot(row, cutoff)}
+    if earlier & (with_late_reviews | {row["id"] for row in late}):
         data = as_of(data, cutoff, readiness_policy)
         # Work closed before the interval was collected only because it was reopened after the cutoff.
         # Without its attribution row it is neither built nor counted below.

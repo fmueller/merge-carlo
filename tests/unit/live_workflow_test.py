@@ -176,7 +176,7 @@ def test_complete_collection_reaches_simulation_and_writes_safe_artifacts(
         ("usable", None),
         (
             "unknown readiness",
-            "collected after the training cutoff.*no usable pull request.*3 in the rebuilt history.*"
+            "collected at least partly after the training cutoff.*no usable pull request.*3 in the rebuilt history.*"
             "unknown_readiness 3",
         ),
         (
