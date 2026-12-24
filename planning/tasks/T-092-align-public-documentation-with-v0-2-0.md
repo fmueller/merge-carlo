@@ -27,6 +27,7 @@ dependencies:
     - T-105-refuse-evidence-without-usable-training
     - T-106-set-summary-size-cap
     - T-107-keep-review-service-from-failing-on-rounding
+    - T-108-stop-queue-property-tests-timing-out
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
