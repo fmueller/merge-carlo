@@ -163,7 +163,7 @@ v0.1.0 models a **CI-before-review, one-required-review** workflow with a single
 central FIFO queue. It does not reproduce repositories that review in parallel
 with CI, require several approvals, route by CODEOWNERS, share review capacity
 across repositories, or use a merge queue. Unreleased versions add an optional
-[merge queue](#merge-queue) through the Python API. The model is not an emulation of
+[merge queue](#merge-queue). The model is not an emulation of
 GitHub branch protection.
 
 Reopened pull requests and repeated draft/ready lifecycles are excluded from the
@@ -350,9 +350,9 @@ issues resolved. It has no value, with one of these reasons:
 - `no_added_arrivals`, when the named run has no more arrivals in the window than the
   run it is compared with, whatever else differs.
 - `unmatched_runs`, when the runs differ in more than additive demand: another
-  assumption set, duty, absences or review bypass, or replacement demand on either
-  side. Settings are compared as declared, so an absence or bypass that changes nothing
-  also counts as a difference.
+  assumption set, duty, absences, review bypass or merge queue, or replacement demand on
+  either side. Settings are compared as declared, so an absence or bypass that changes
+  nothing also counts as a difference.
 
 ### Run summaries
 
@@ -366,8 +366,9 @@ reports use these summaries and add 95% Wilson intervals for run-level backlog
 exceedance and paired runs with more merges. Zero observed events do not imply
 certainty. Paired artifact deltas cover all-work merges, arrivals, open work at the
 end of the window, queue length,
-median first-review and ready-to-merge time, utilization, and demanded and consumed
-review service. A difference between
+median first-review and ready-to-merge time, utilization, demanded and consumed
+review service, verification attempts per merge, and two [merge queue
+measures](#merge-queue-measures). A difference between
 two run medians is not the change for any one pull request.
 
 Three kinds of uncertainty stay separate: random workflow variation under fixed
@@ -475,9 +476,9 @@ term refers only to the simulation.
 ## Merge queue
 
 `run_fifo(..., merge_queue=MergeQueuePolicy(build_seconds=(600,), max_group_size=3))`
-puts a merge queue between approval and merge. It is a Python API only: scenario files,
-`simulate` and reports do not know it yet. Every policy value is an assumption, not a
-setting read from a hosting product. Without a policy, results do not change.
+puts a merge queue between approval and merge. A scenario file declares the same policy
+under [`merge_queue`](configuration.md#add-a-merge-queue). The policy is a model input, not
+an emulation of a hosting product. Without a policy, results do not change.
 
 A pull request enters the queue after review or bypass and the coordination delay.
 
@@ -575,6 +576,59 @@ takes.
 
 Neither side of a comparison with a run without a queue models trunk breakage, which a
 queue exists to prevent. Do not read the added latency or builds as a net loss.
+
+### Merge queue measures
+
+Each run saves these measures once, as `merge_queue.*`, over all work in the measurement
+window, including pull requests that were already queued when it starts. An entry is one stay
+in the queue. A pull request that returns after an ejection is a new entry, so it can count
+more than once. An event counts in the window if it happens at or after its start and before
+its end, which is also the horizon.
+
+| Measure | What it covers | Undefined |
+| --- | --- | --- |
+| `enqueue_to_merge_*` | Seconds from enqueue to merge of each entry that merges in the window, also if it was enqueued earlier. Only the entry that merged counts, not earlier attempts. The sample size is `all_work.merges`. | `no_merges` |
+| `enqueue_to_start_*` | Seconds from enqueue to the start of its group, for each of the `started_entries`: the entries whose group starts in the window, whatever happens to them later. An entry ejected for a conflict counts, because its group starts when it leaves. | `no_started_entries` |
+| `builds` | Builds that start in the window, whatever their outcome. A build that starts earlier does not count, even if it ends in the window. | - |
+| `*_builds` | The same builds by cause. The five causes add up to `builds`. | - |
+| `builds_per_merge` | `builds` divided by `all_work.merges`. It includes builds for entries that never merge. | `no_merges` |
+| `group_size_*` | Members of the first build of each group that starts in the window, without those that left for a conflict. A group whose entries all left for a conflict has no build and does not count. The sample size is `new_group_builds`. | `no_started_groups` |
+| `*_ejections` | Entries that leave in the window without merging, by reason. With `all_work.merges`, they add up to all entries that leave. | - |
+| `length_time_average`, `length_peak` | Entries in the queue: waiting, building, or passed behind an earlier group. The average weights each number by how long it lasts. The peak leaves out entries that enter and leave at the same moment. | - |
+| `build_concurrency_utilization` | Build time in the window divided by `max_concurrent_builds` times the length of the window. A build that crosses an edge counts with its part inside. | - |
+| `censored_entries` | Entries still in the queue at the horizon, whenever they were enqueued. With the entries that leave in the window, they add up to all entries seen in it. | - |
+
+`all_work` and `new_ready` also have `verification_attempts_per_merge`, with or without a
+queue. It is the mean number of checks of the pull requests that merge in the window,
+including checks before it. An ejection that needs a new revision adds a check; group builds
+do not count. Without merges it is undefined, as `no_merges`.
+
+A run without a queue has none of the `merge_queue.*` measures, and each gives the reason
+`no_merge_queue`. A truncated run gives `engine_truncated`. With a queue, a zero means that
+nothing of that kind happened in the window. For failures, conflicts and flaky retries, that
+is certain when the scenario leaves the probability at its default of zero.
+`superseded_ejections` is always zero, because no queued pull request gets a new revision in
+this model.
+
+Read the measures with these limits in mind:
+
+- Entries that are still queued have no time to merge, and those still waiting have no time
+  to start. A growing queue can therefore show short times; read them beside
+  `censored_entries` and the queue length. Ready-to-merge time stays end to end and includes
+  earlier attempts.
+- A build and the merges it leads to can fall on different sides of either edge of the
+  window. `builds_per_merge` is therefore a ratio of two counts in one window, not a cost of
+  each pull request. Builds for entries left at the horizon raise it, so a growing queue can
+  look like repeated builds; the causes tell them apart.
+- `earlier_ejection_builds` counts restarts of later groups after an entry of an earlier
+  group left for any reason, also abandonment. Several departures at one moment can cause one
+  restart. If a restarted group fails under `bisect`, its halves count as `bisect_builds`.
+  A build that had passed before the restart keeps the outcome `passed` in the trace.
+- Utilization describes the declared build slots. Runner capacity is not modeled, so it is
+  not runner utilization.
+
+Three compared measures cover the queue: the median enqueue-to-merge time, builds per merge
+and verification attempts per merge. The first two have no value when either run has no queue.
 
 ## Validation
 

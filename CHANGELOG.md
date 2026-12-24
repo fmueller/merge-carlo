@@ -42,12 +42,16 @@ Notable user-facing changes are recorded here using
   comparison, it also gives the merge difference per added arrival, or the reason why
   there is none. See
   [added demand and changed effort](docs/configuration.md#cross-added-demand-with-changed-effort).
-- Simulate a merge queue between approval and merge from Python, with batched groups,
-  speculative parallel builds, member failures, merge conflicts, flaky builds with
-  bounded retries, and abandonment. Failing members are found at once or by `bisect`,
-  which costs time and builds. Scenario files and reports do not support it yet. The model
-  leaves out trunk breakage, so it does not show the main benefit of a queue. See
-  [merge queue](docs/limitations.md#merge-queue).
+- Simulate a merge queue between approval and merge: `merge_queue` in a scenario declares
+  group sizes, parallel speculative builds, member failures, merge conflicts, flaky builds
+  and how failing members are found. The report shows time in the queue, builds per merge
+  and why builds were repeated, group sizes, ejections by reason, queue length, use of the
+  build slots and entries left at the end. Trunk breakage is not modeled, so no comparison
+  shows the main benefit of a queue, and the report says so. Start from
+  [`examples/merge-queue.yaml`](examples/merge-queue.yaml); see
+  [add a merge queue](docs/configuration.md#add-a-merge-queue).
+- See how many checks each merged pull request needed: every run reports verification
+  attempts per merge, and comparisons include it.
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
   same model bundle as the Python API, prints the evidence status and flags, and
   replaces an existing bundle only with `--overwrite`. Coverage, active review
@@ -68,7 +72,7 @@ Notable user-facing changes are recorded here using
 ### Changed
 
 - `simulate` refuses a run before it starts when its saved summary could become too
-  large to read. The limit is about 330 pairs of assumption set and scenario with
+  large to read. The limit is about 260 pairs of assumption set and scenario with
   short names, down from 1,001. Each run and comparison now saves more measures, and the
   check assumes the longest possible values, so it also refuses some runs that would
   have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).

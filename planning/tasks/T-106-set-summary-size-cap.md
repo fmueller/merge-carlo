@@ -32,3 +32,6 @@ updated_at: "2026-12-24T14:15:28Z"
 - With the measures of T-072, a real summary of 354 pairs took 12,576,886 bytes, 75% of the cap.
 
 ## Implementation Notes
+
+- After T-076 the 16 MiB cap allows about 260 pairs with 10-character names and about 240 with 30. Every run saves the
+  26 rows of T-076, also without a merge queue, because the artifact rule asks for new measures in every run.

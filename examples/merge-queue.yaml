@@ -1,0 +1,84 @@
+# Every number in this file is invented. Replace the build time, the probabilities and the
+# duty with your own before you read anything into the results. Queue settings without a
+# basis, such as the group size, are recorded as assumed.
+schema_version: 1
+execution:
+  observation_start: "2026-09-07T00:00:00"
+  horizon_days: 7
+  warmup_days: 7
+  root_seed: 42
+  replications: 200
+  calendars:
+    - name: review-duty
+      timezone: Europe/Berlin
+      windows:
+        - {name: monday, weekday: 0, start: "09:00:00", end: "12:00:00"}
+        - {name: tuesday, weekday: 1, start: "09:00:00", end: "12:00:00"}
+        - {name: wednesday, weekday: 2, start: "09:00:00", end: "12:00:00"}
+        - {name: thursday, weekday: 3, start: "09:00:00", end: "12:00:00"}
+        - {name: friday, weekday: 4, start: "09:00:00", end: "12:00:00"}
+  reviewers:
+    - {name: reviewer-a, calendar: review-duty}
+    - {name: reviewer-b, calendar: review-duty}
+scenarios:
+  # The baseline has no queue. These scenarios change only the queue.
+  - name: queue-size-1
+    merge_queue: &one
+      build_seconds: [900]
+      member_failure_probability: 0.05
+      merge_conflict_probability: 0.02
+      basis:
+        build_seconds: synthetic
+        member_failure_probability: synthetic
+        merge_conflict_probability: synthetic
+  - name: queue-size-4
+    merge_queue: &four {<<: *one, max_group_size: 4}
+  - name: queue-size-4-parallel
+    merge_queue: {<<: *four, max_concurrent_builds: 2}
+  - name: queue-size-4-bisect
+    merge_queue: {<<: *four, isolation: bisect}
+  # Each of these changes something else, without and with the same queue.
+  - name: added-demand
+    demand: &demand {kind: additive_ai, fraction: 0.25}
+  - name: added-demand-queue
+    demand: *demand
+    merge_queue: *four
+  - name: monday-only
+    calendars: &monday-only
+      - name: review-duty
+        timezone: Europe/Berlin
+        windows:
+          - {name: monday, weekday: 0, start: "09:00:00", end: "12:00:00"}
+  - name: monday-only-queue
+    calendars: *monday-only
+    merge_queue: *four
+  - name: absence
+    absences: &absence
+      - reviewer: reviewer-b
+        absences:
+          - {start: "2026-09-07T00:00:00", end: "2026-09-10T00:00:00"}
+  - name: absence-queue
+    absences: *absence
+    merge_queue: *four
+  - name: bypass
+    bypass: &bypass {eligible_fraction: 0.2, audit_fraction: 0.1}
+  - name: bypass-queue
+    bypass: *bypass
+    merge_queue: *four
+comparisons:
+  - run: {assumption: base, scenario: queue-size-1}
+    compared_with: {assumption: base, scenario: baseline}
+  - run: {assumption: base, scenario: queue-size-4}
+    compared_with: {assumption: base, scenario: queue-size-1}
+  - run: {assumption: base, scenario: queue-size-4-parallel}
+    compared_with: {assumption: base, scenario: queue-size-4}
+  - run: {assumption: base, scenario: queue-size-4-bisect}
+    compared_with: {assumption: base, scenario: queue-size-4}
+  - run: {assumption: base, scenario: added-demand-queue}
+    compared_with: {assumption: base, scenario: added-demand}
+  - run: {assumption: base, scenario: monday-only-queue}
+    compared_with: {assumption: base, scenario: monday-only}
+  - run: {assumption: base, scenario: absence-queue}
+    compared_with: {assumption: base, scenario: absence}
+  - run: {assumption: base, scenario: bypass-queue}
+    compared_with: {assumption: base, scenario: bypass}

@@ -21,7 +21,7 @@ from pydantic import (
     model_validator,
 )
 
-from merge_carlo.calibration import DurationDistribution, LognormalDuration, service_distribution
+from merge_carlo.calibration import Basis, DurationDistribution, LognormalDuration, service_distribution
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.runner import active_service_seconds
 
@@ -259,12 +259,87 @@ class ReviewBypassConfig(_ConfigModel):
     audit_fraction: float = Field(ge=0, le=1, allow_inf_nan=False)
 
 
+type QueueParameter = Literal[
+    "build_seconds",
+    "max_group_size",
+    "min_group_size",
+    "max_wait_seconds",
+    "max_concurrent_builds",
+    "member_failure_probability",
+    "merge_conflict_probability",
+    "isolation",
+    "flake_probability",
+    "max_build_attempts",
+    "max_queue_attempts",
+    "max_builds",
+]
+
+
+class MergeQueueConfig(_ConfigModel):
+    """Queue between approval and merge. It declares the whole policy; nothing is inherited from another scenario."""
+
+    build_seconds: tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...] = Field(
+        min_length=1,
+        max_length=100_000,
+        description="Equally likely elapsed build times. One value is constant. Never use enqueue-to-merge delays.",
+    )
+    max_group_size: int = Field(default=1, strict=True, ge=1)
+    min_group_size: int = Field(
+        default=1,
+        strict=True,
+        ge=1,
+        description="At most max_group_size. It has no effect while max_wait_seconds is zero, the default.",
+    )
+    max_wait_seconds: float = Field(
+        default=0,
+        strict=True,
+        ge=0,
+        allow_inf_nan=False,
+        description="A smaller group starts once its oldest entry has waited this long.",
+    )
+    max_concurrent_builds: int = Field(default=1, strict=True, ge=1)
+    member_failure_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
+    merge_conflict_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
+    isolation: Literal["oracle_isolation", "bisect"] = Field(
+        default="oracle_isolation",
+        description="oracle_isolation finds every failing member at once, which is an optimistic bound.",
+    )
+    flake_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
+    max_build_attempts: int = Field(default=3, strict=True, ge=1, description="First build and its flaky retries.")
+    max_queue_attempts: int = Field(default=100, strict=True, ge=1, description="Safety limit per pull request.")
+    max_builds: int = Field(default=100, strict=True, ge=1, description="Safety limit per pull request.")
+    basis: dict[QueueParameter, Basis] = Field(
+        default={}, description="Where the declared values come from. A parameter left out is assumed."
+    )
+
+    @field_validator("build_seconds", mode="before")
+    @classmethod
+    def listed_durations(cls, value: object) -> object:
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("must be a list of seconds, such as [600]")
+        return value
+
+    @model_validator(mode="after")
+    def ordered_group_sizes(self) -> Self:
+        if self.min_group_size > self.max_group_size:
+            raise ValueError(f"min_group_size must not exceed max_group_size, which is {self.max_group_size}")
+        return self
+
+    @model_validator(mode="after")
+    def basis_of_declared_values(self) -> Self:
+        for name in self.basis:
+            if name not in self.model_fields_set:
+                raise ValueError(f"basis names {name}, which this merge_queue does not set; its default is assumed")
+        return self
+
+
 class ScenarioEntryConfig(_ConfigModel):
     name: str = Field(min_length=1)
     demand: DemandConfig | None = None
     calendars: tuple[CalendarConfig, ...] = Field(default=(), max_length=_MAX_CALENDARS)
     absences: tuple[ReviewerAbsencesConfig, ...] = Field(default=(), max_length=_MAX_REVIEWERS)
     bypass: ReviewBypassConfig | None = None
+    merge_queue: MergeQueueConfig | None = Field(default=None, description="Leave out to merge without a queue.")
 
     @model_validator(mode="after")
     def unique_overrides(self) -> Self:

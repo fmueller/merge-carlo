@@ -23,6 +23,7 @@ from merge_carlo.simulation.engine import (
     RevisionLoops,
     run_fifo,
 )
+from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.metrics import MetricWindow, RunMetrics, WorkUnit
 from merge_carlo.simulation.randomness import random_stream
 
@@ -163,6 +164,7 @@ class Scenario:
     calendars: tuple[tuple[str, DutyCalendar], ...] = ()
     absences: tuple[tuple[str, tuple[LocalAbsence, ...]], ...] = ()
     bypass: ReviewBypass | None = None
+    merge_queue: MergeQueuePolicy | None = None
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -405,6 +407,7 @@ class ExperimentRun(Iterator[PairedRow]):
                         experiment.fixed_horizon_seconds,
                         experiment.backlog_threshold,
                     ),
+                    merge_queue=scenario.merge_queue,
                 )
             except (ValueError, OverflowError) as exc:
                 raise ValueError(f"assumption set {assumption.name!r}: {exc}") from None

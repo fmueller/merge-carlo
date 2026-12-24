@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-24T20:38:17Z"
+updated_at: "2026-12-24T23:00:03Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,8 +10,8 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
-next_action: 'Start task T-076-compare-merge-queue-scenarios-in-saved-reports: Compare merge queue scenarios in saved reports'
-last_verification_result: pass for T-093-handle-bisect-flaky-builds-and-abandonment-in-the at 2026-12-24T20:23:14Z
+next_action: Resolve blocker on T-102-adopt-mutmut-decorated-functions
+last_verification_result: pass for T-076-compare-merge-queue-scenarios-in-saved-reports at 2026-12-24T23:00:03Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -39,11 +39,11 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-093-handle-bisect-flaky-builds-and-abandonment-in-the at 2026-12-24T20:23:14Z
+- pass for T-076-compare-merge-queue-scenarios-in-saved-reports at 2026-12-24T23:00:03Z
 
 ## Next Action
 
-- Start task T-076-compare-merge-queue-scenarios-in-saved-reports: Compare merge queue scenarios in saved reports
+- Resolve blocker on T-102-adopt-mutmut-decorated-functions
 
 ## Relevant Artifacts
 
@@ -55,8 +55,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 29
+- todo: 28
 - in_progress: 0
-- completed: 77
+- completed: 78
 - blocked: 3
 - cancelled: 0

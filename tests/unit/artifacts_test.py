@@ -19,6 +19,7 @@ from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateA
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import OriginOverride, ReviewBypass, RevisionLoops
+from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     CountSummary,
@@ -224,9 +225,11 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     # Escaped names, truncated runs and undefined measures are what make saved rows long.
     looping = RevisionLoops(verification_failure_probability=0.05, max_verification_attempts=1)
     sets = (AssumptionSet("\u00fc\U0001f600" * 20, 10, looping), AssumptionSet("slow", 10000))
-    names = [RunName(item.name, scenario) for item in sets for scenario in ("baseline", "bypass", "load")]
+    queued = Scenario("queue\U0001f600" * 20, merge_queue=MergeQueuePolicy((700, 900), max_group_size=10**40))
+    scenarios = (*experiment().scenarios, queued)
+    names = [RunName(item.name, scenario) for item in sets for scenario in ("baseline", *(s.name for s in scenarios))]
     pairs = tuple(PairedRuns(*sides) for sides in permutations(names, 2))
-    config = replace(experiment(), assumptions=sets, replications=10, comparisons=pairs)
+    config = replace(experiment(), assumptions=sets, scenarios=scenarios, replications=10, comparisons=pairs)
     write_experiment(config, evidence(), tmp_path / "fits")
     size = (tmp_path / "fits" / "summary.json").stat().st_size
     # With every run truncated, the reasons and overrides take up most of the estimate's slack.
@@ -251,7 +254,7 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     with pytest.raises(ValueError, match="1002 runs and 668 comparisons could need more than"):
         write_experiment(replace(experiment(), assumptions=many), evidence(), tmp_path / "new" / "out")
     monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", size - 1)
-    with pytest.raises(ValueError, match="6 runs and 30 comparisons could need more than"):
+    with pytest.raises(ValueError, match="8 runs and 56 comparisons could need more than"):
         write_experiment(config, evidence(), tmp_path / "new" / "out")
     monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", truncated_size - 1)
     with pytest.raises(ValueError, match="6 runs and 6 comparisons could need more than"):
@@ -502,6 +505,9 @@ def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
     assert slow.undefined_reasons == {
         "all_work.first_review_median": {"no_completed_reviews": 2},
         "all_work.ready_to_merge_median": {"no_merges": 2},
+        "all_work.verification_attempts_per_merge": {"no_merges": 2},
+        "merge_queue.enqueue_to_merge_median": {"no_merge_queue": 2},
+        "merge_queue.builds_per_merge": {"no_merge_queue": 2},
         "merges_per_added_arrival": {"no_added_arrivals": 2},
     }
     report = (tmp_path / "out" / "report.md").read_text()
@@ -522,9 +528,13 @@ def test_runs_that_count_different_units_are_never_subtracted(tmp_path: Path, mo
     write_experiment(replace(experiment(), assumptions=(AssumptionSet("fast", 10),)), evidence(), tmp_path / "out")
     data = json.loads((tmp_path / "out" / "summary.json").read_text())
     bypass, load = data["comparisons"]
-    counts = {"all_work.merges", "all_work.arrivals", "all_work.wip_end", "all_work.queue_time_average"}
     assert {name for name, reasons in bypass["undefined_reasons"].items() if "different_units" in reasons} == {
-        *counts,
+        "all_work.merges",
+        "all_work.arrivals",
+        "all_work.wip_end",
+        "all_work.queue_time_average",
+        "all_work.verification_attempts_per_merge",
+        "merge_queue.builds_per_merge",
         "merges_per_added_arrival",
     }
     assert bypass["absolute"]["defined"] == bypass["relative"]["defined"] == bypass["more_merges"]["trials"] == 0

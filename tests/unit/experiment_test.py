@@ -1,7 +1,9 @@
 """Persisted model/configuration experiment and report workflow."""
 
 import hashlib
+import html
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -1434,6 +1436,7 @@ def test_artifacts_written_by_v0_1_1_still_load(tmp_path: Path) -> None:
     ratio = next(line for line in report.splitlines() if "| base | additive | base / baseline |" in line)
     assert ratio.endswith(f" | {missing} | {missing} | not_recorded: 2 |")
     assert "Overrides by origin" not in report
+    assert "### Merge queue" not in report and "Trunk breakage" not in report
 
 
 @pytest.mark.parametrize(
@@ -1586,6 +1589,7 @@ def test_declared_comparisons_pair_replications_across_scenarios_and_sets(tmp_pa
         report.replace("&#46;", ".")
     )
     assert "Only the declared comparisons are shown." in report
+    assert "merge&#95;queue" not in report  # without a queue, its measures would only repeat why they are missing
 
 
 @pytest.mark.parametrize(
@@ -1623,5 +1627,221 @@ def test_invalid_comparisons_name_the_cause_and_write_nothing(
 def test_comparison_list_must_be_nonempty_and_unique(tmp_path: Path, text: str, message: str) -> None:
     result = CliRunner().invoke(app, compare_args(tmp_path, tmp_path / "out", text, None))
     assert result.exit_code == 2, result.output
+    assert message in result.output
+    assert not (tmp_path / "out").exists()
+
+
+QUEUES = """  - name: no-queue
+    bypass: &bypass {eligible_fraction: 1, audit_fraction: 0}
+  - name: one
+    bypass: *bypass
+    merge_queue: &queue {build_seconds: [600], basis: {build_seconds: proxy}}
+  - name: three
+    bypass: *bypass
+    merge_queue: {<<: *queue, max_group_size: 3, isolation: bisect}
+  - name: parallel
+    bypass: *bypass
+    merge_queue: {<<: *queue, build_seconds: [600, 600], max_concurrent_builds: 3}
+  - name: stuck
+    bypass: *bypass
+    merge_queue:
+      build_seconds: [90000, 100000]
+      max_group_size: 4
+      min_group_size: 2
+      max_wait_seconds: 5
+      member_failure_probability: 0.1
+      merge_conflict_probability: 0.2
+      flake_probability: 0.3
+      max_build_attempts: 4
+      max_queue_attempts: 50
+      max_builds: 60
+comparisons:
+  - {run: {assumption: base, scenario: one}, compared_with: {assumption: base, scenario: no-queue}}
+  - {run: {assumption: base, scenario: stuck}, compared_with: {assumption: base, scenario: no-queue}}
+  - {run: {assumption: base, scenario: three}, compared_with: {assumption: base, scenario: one}}
+"""
+
+
+def queue_args(tmp_path: Path, out: Path, scenarios: str) -> list[str]:
+    """Return simulate arguments for three pull requests that are ready at the same moment, as in the spec's example."""
+    args = simulate_args(tmp_path, out)
+    (week,) = model().arrival_templates
+    write_model(
+        tmp_path / "model.json", replace(model(), arrival_templates=(replace(week, arrivals=week.arrivals * 3),))
+    )
+    path = tmp_path / "scenarios.yaml"
+    path.write_text(path.read_text().split("scenarios:")[0] + "scenarios:\n" + scenarios)
+    return args
+
+
+def test_merge_queue_scenarios_save_and_report_the_example_of_the_spec(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    args = queue_args(tmp_path, out, QUEUES)
+    path = tmp_path / "scenarios.yaml"
+    path.write_text(path.read_text().replace("replications: 2", "replications: 2\n  trace_replications: [0]"))
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    summary = json.loads((out / "summary.json").read_text())
+    rows = {(row["scenario"], row["metric"]): row for row in summary["rows"]}
+
+    def median(scenario: str, metric: str) -> float | None:
+        value = rows[scenario, metric]["summary"]["median"]["value"]
+        assert value is None or isinstance(value, float)
+        return value
+
+    # Merges at 600, 1200 and 1800 with one entry per group, and all at 600 with one group or three builds at once.
+    names = ("no-queue", "one", "three", "parallel")
+    assert [median(name, "all_work.ready_to_merge_median") for name in names] == [0, 1200, 600, 600]
+    assert [median(name, "merge_queue.enqueue_to_merge_median") for name in names] == [None, 1200, 600, 600]
+    assert [median(name, "merge_queue.builds_per_merge") for name in names] == [None, 1, pytest.approx(1 / 3), 1]
+    assert [median(name, "merge_queue.build_concurrency_utilization") for name in names[1:]] == [
+        pytest.approx(seconds / 86400) for seconds in (1800, 600, 600)
+    ]
+    for scenario in ("baseline", "no-queue"):
+        queue_rows = [row for (name, metric), row in rows.items() if name == scenario and "merge_queue." in metric]
+        assert len(queue_rows) == 24
+        assert all(row["undefined_reasons"] == {"no_merge_queue": 2} for row in queue_rows)
+
+    pairs = {(pair["scenario"], pair["compared_with"]["scenario"]): pair for pair in summary["comparisons"]}
+    batched = pairs["three", "one"]["other_measures"]
+    assert batched["merge_queue.enqueue_to_merge_median"]["median"]["value"] == -600
+    assert batched["merge_queue.builds_per_merge"]["median"]["value"] == pytest.approx(-2 / 3)
+    assert batched["all_work.verification_attempts_per_merge"]["median"]["value"] == 0
+    # A pair with only one queue says so, also when that queue merges nothing.
+    for scenario in ("one", "stuck"):
+        undefined = pairs[scenario, "no-queue"]["undefined_reasons"]
+        assert undefined["merge_queue.enqueue_to_merge_median"] == {"no_merge_queue": 2}
+        assert undefined["merge_queue.builds_per_merge"] == {"no_merge_queue": 2}
+    assert rows["stuck", "merge_queue.builds_per_merge"]["undefined_reasons"] == {"no_merges": 2}
+
+    resolved = json.loads((out / "resolved-scenarios.json").read_text())["experiment"]["scenarios"]
+    assert "merge_queue" not in resolved[0]
+    assert resolved[2]["merge_queue"] == {
+        "build_seconds": [600],
+        "max_group_size": 3,
+        "min_group_size": 1,
+        "max_wait_seconds": 0,
+        "max_concurrent_builds": 1,
+        "member_failure_probability": 0,
+        "merge_conflict_probability": 0,
+        "isolation": "bisect",
+        "flake_probability": 0,
+        "max_build_attempts": 3,
+        "max_queue_attempts": 100,
+        "max_builds": 100,
+    }
+    provenance = json.loads((out / "model-card.json").read_text())["merge_queue_provenance"]
+    assert resolved[4]["merge_queue"] == {
+        "build_seconds": [90000, 100000],
+        "max_group_size": 4,
+        "min_group_size": 2,
+        "max_wait_seconds": 5,
+        "max_concurrent_builds": 1,
+        "member_failure_probability": 0.1,
+        "merge_conflict_probability": 0.2,
+        "isolation": "oracle_isolation",
+        "flake_probability": 0.3,
+        "max_build_attempts": 4,
+        "max_queue_attempts": 50,
+        "max_builds": 60,
+    }
+    assert set(provenance) == {"one", "three", "parallel", "stuck"}
+    assert set(provenance["three"]) == set(resolved[2]["merge_queue"])
+    assert provenance["three"]["build_seconds"] == {"basis": "proxy", "source": "scenario_file"}
+    assert provenance["three"]["max_group_size"] == {"basis": "assumed", "source": "scenario_file"}
+    assert provenance["one"]["max_group_size"] == {"basis": "assumed", "source": "default"}
+
+    traces = {row["scenario"]: row["diagnostics"] for row in map(json.loads, (out / "traces.jsonl").open())}
+    assert [len(build["members"]) for build in traces["three"][1]["merge_queue"]["builds"]] == [3]
+    assert "merge_queue" not in traces["three"][0] and "merge_queue" not in traces["no-queue"][1]
+
+    report = html.unescape((out / "report.md").read_text())
+    # Each table that shows runs with and without a queue carries the limitation.
+    sections = {part.splitlines()[0].split(" \u2014 ")[0]: part for part in re.split(r"\n##+ ", report)}
+    for heading in (
+        "Scenario comparison",
+        "Review clocks and open work",
+        "Work balance and reviewer service",
+        "Merge queue",
+        "Uncertainty and robustness",
+        "Merge difference per added arrival",
+    ):
+        assert "Trunk breakage is not modeled, with or without a merge queue." in sections[heading], heading
+        assert "leave out its main benefit and are not a net result." in sections[heading], heading
+    assert "- trunk_breakage_not_modeled" in sections["Assumptions and data coverage"]
+    assert " loss" not in report
+    assert "| one | oracle_isolation (optimistic bound) | 1 | 1 | constant |" in report
+    assert "| three | bisect | 3 | 1 | constant |" in report
+    assert "| parallel | oracle_isolation (optimistic bound) | 1 | 3 | constant |" in report
+    assert report.count("cover the review queue, not the merge queue") == 3
+    assert "| stuck | oracle_isolation (optimistic bound) | 4 | 1 | vary |" in report
+    assert "Build durations vary in stuck." in report
+    assert "one paired run can favor either size by chance" in report
+    assert "null [null, null]; undefined in 2 of 2 (no_merges: 2)" in report
+    assert "not runner utilization" in report
+    assert "some scenarios add a merge queue" in sections["Interpretation"]
+    assert "oracle_isolation (optimistic bound) in one, parallel, stuck; bisect in three. " in report
+    assert "| base | no-queue |" not in sections["Merge queue"]
+
+
+def test_a_queue_for_added_demand_is_compared_with_that_demand(tmp_path: Path) -> None:
+    text = """  - name: load
+    demand: &load {kind: additive_ai, fraction: 1}
+  - name: queue
+    merge_queue: &queue {build_seconds: [600]}
+  - name: queue-load
+    demand: *load
+    merge_queue: *queue
+  - name: larger
+    merge_queue: {<<: *queue, max_group_size: 2}
+comparisons:
+  - {run: {assumption: base, scenario: queue-load}, compared_with: {assumption: base, scenario: load}}
+  - {run: {assumption: base, scenario: queue-load}, compared_with: {assumption: base, scenario: queue}}
+  - {run: {assumption: base, scenario: queue-load}, compared_with: {assumption: base, scenario: baseline}}
+  - {run: {assumption: base, scenario: queue-load}, compared_with: {assumption: base, scenario: larger}}
+"""
+    result = CliRunner().invoke(app, queue_args(tmp_path, tmp_path / "out", text))
+    assert result.exit_code == 0, result.output
+    pairs = {
+        pair["compared_with"]["scenario"]: pair
+        for pair in json.loads((tmp_path / "out" / "summary.json").read_text())["comparisons"]
+    }
+    assert pairs["load"]["other_measures"]["all_work.arrivals"]["median"]["value"] == 0
+    # Three more pull requests all merge, but only a pair with the same queue differs in demand alone.
+    assert pairs["queue"]["merges_per_added_arrival"]["median"]["value"] == 1
+    for other in ("baseline", "larger"):
+        assert pairs[other]["undefined_reasons"]["merges_per_added_arrival"] == {"unmatched_runs": 2}
+
+
+@pytest.mark.parametrize(
+    ("policy", "message"),
+    [
+        ("{}", "merge_queue.build_seconds: Field required"),
+        ("{build_seconds: 600}", "merge_queue.build_seconds: Value error, must be a list of seconds, such as [600]"),
+        ("{build_seconds: [600, -1]}", "merge_queue.build_seconds.1: Input should be greater than or equal to 0"),
+        ("{build_seconds: [1], min_group_size: 2}", "min_group_size must not exceed max_group_size, which is 1"),
+        ("{build_seconds: [1], max_concurrent_builds: yes}", "max_concurrent_builds: Input should be a valid integer"),
+        ("{build_seconds: [1], flake_probability: 1.1}", "flake_probability: Input should be less than or equal to 1"),
+        ("{build_seconds: [1], max_builds: 0}", "max_builds: Input should be greater"),
+        ("{build_seconds: [1], isolation: guess}", "isolation: Input should be 'oracle_isolation' or 'bisect'"),
+        (
+            "{build_seconds: [1], basis: {builds: proxy}}",
+            "merge_queue.basis.builds.[key]: Input should be 'build_seconds'",
+        ),
+        (
+            "{build_seconds: [1], basis: {max_group_size: observed}}",
+            "basis names max_group_size, which this merge_queue does not set",
+        ),
+        (
+            "{build_seconds: [1], basis: {max_builds: guess}}",
+            "merge_queue.basis.max_builds: Input should be 'observed'",
+        ),
+    ],
+)
+def test_invalid_queue_values_name_their_field_and_what_is_allowed(tmp_path: Path, policy: str, message: str) -> None:
+    text = f"  - {{name: queued, merge_queue: {policy}}}\n"
+    result = CliRunner().invoke(app, queue_args(tmp_path, tmp_path / "out", text))
+    assert result.exit_code == 2, result.output
+    assert "invalid configuration scenarios.yaml: scenarios.0.merge_queue" in result.output
     assert message in result.output
     assert not (tmp_path / "out").exists()
