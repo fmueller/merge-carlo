@@ -153,6 +153,8 @@ Unreleased versions after 0.1.1 can add `--assumptions` with a file of named
 assumption sets. The report then shows each set and names scenarios whose merge
 direction reverses between them; see
 [named assumption sets](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#simulate-named-assumption-sets).
+They also let a scenario file
+[choose which runs are compared](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#compare-chosen-runs).
 
 Export the assumption and scenario schemas before authoring configuration:
 

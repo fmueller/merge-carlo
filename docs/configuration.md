@@ -75,6 +75,52 @@ Additive demand fractions are finite and bounded at `1000`; the runner also
 accounts for their amplified proposal counts in its estimated-work limit before
 constructing a schedule.
 
+## Compare chosen runs
+
+Each scenario is compared with the baseline of its own assumption set. To compare
+other runs, add a `comparisons` list to the scenario file. Added to
+[`examples/scenarios.yaml`](../examples/scenarios.yaml) and run with
+`--assumptions examples/assumptions.yaml`, this asks what shorter duty changes when
+demand has already grown, and what higher review effort changes at that demand:
+
+```yaml
+scenarios:  # add to the existing ones
+  - name: additive-short-duty
+    demand: {kind: additive_ai, fraction: 0.25}
+    calendars:
+      - name: review-duty
+        timezone: Europe/Berlin
+        windows:
+          - {name: weekday-morning, weekday: 0, start: "09:00:00", end: "12:00:00"}
+comparisons:
+  - run: {assumption: base, scenario: additive-short-duty}
+    compared_with: {assumption: base, scenario: additive-ai}
+  - run: {assumption: higher-effort, scenario: additive-ai}
+    compared_with: {assumption: base, scenario: additive-ai}
+```
+
+Each side names an assumption set and a scenario, and `baseline` is allowed on
+either side. Without `--assumptions`, the only set is `base`. Every delta is `run`
+minus `compared_with` in the same replication. Pull requests that both runs have
+share their random draws; added demand gives one side extra ones. The list
+replaces the default comparisons, so also list each comparison with a baseline
+that you still want. All scenarios run and keep their own metrics either way. The
+order of the list changes nothing, and it holds at most 1,000 comparisons, or
+fewer above 1,000 replications: comparisons times replications may not exceed
+1,000,000. `prepare-validation` ignores the list.
+
+An unknown name, a run compared with itself, a repeated comparison or an empty list
+exits with code 2 before anything runs or is written.
+
+Besides merges, each comparison saves paired deltas for arrivals, open work at the
+end of the window, time-average queue length, the medians of first-review and
+ready-to-merge time, and review utilization. The report shows them when the file has
+a list. A pair is undefined, with a reason, when either run has no usable value.
+Runs that count different units, such as pull requests and batches, are never
+compared by count; today every run counts pull requests. A comparison between two
+assumption sets shows sensitivity to the assumptions, not the effect of a change. If
+the scenarios differ too, the delta mixes both.
+
 ## Persisted execution
 
 The scenario document may include an `execution` section for the persisted
@@ -108,3 +154,33 @@ also versioned inputs. A scenario calendar replaces the named base calendar;
 an absence names one of the declared reviewers. Missing execution metadata uses
 conservative defaults for compatibility, but production runs should declare
 capacity explicitly.
+
+## When a file version changes
+
+Scenario and assumption files are inputs that people write and keep. This rule
+decides when their `schema_version` changes. What a run saves follows the
+[artifact rule](artifacts.md#reading-older-artifacts) instead, and the two versions
+are independent.
+
+1. A file that a released version accepted stays valid and keeps its meaning,
+   except where point 4 allows a stricter check. With the same model, it gives the
+   same results until the [model
+   version](artifacts.md#when-the-model-version-changes) changes.
+2. Version 1 stays when you add an optional key or a new allowed value, such as
+   another `kind`. Leaving the key out must mean exactly what the file meant before.
+   `comparisons` is such a key.
+3. Removing or renaming a key, making one required, or changing a default, unit or
+   meaning needs the next version. The loader then accepts both versions and reads
+   an older file with its old meaning. It never guesses the version from the keys.
+   `merge-carlo schema` exports a schema for each version it accepts.
+4. A stricter check can stay in version 1 only if it rejects files that the exported
+   schema already rejected, that repeat a key, that could not finish a run, or that
+   exceed a documented resource limit. Such a limit must prevent excessive time,
+   memory or file size and stay far above normal use, like the
+   [summary size limit](artifacts.md#summary-size-limit). It may not restrict what a
+   file can express. Name the change in `CHANGELOG.md`.
+5. The two files have separate versions. Changing one does not change the other.
+
+Older versions of merge-carlo reject a key they do not know, so a file with new keys
+never runs without them. Version 0.1.1 reports only `invalid configuration`; later
+versions name the key.

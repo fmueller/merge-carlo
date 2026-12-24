@@ -36,7 +36,7 @@ work origin; the command never derives it from elapsed review delay. As in
 request and replication from the whole declared distribution. Reviewer duty, seed
 and replications come from the `execution` section of the
 [scenario file](configuration.md), which must declare calendars and reviewers;
-its interventions are ignored.
+its interventions and comparisons are ignored.
 
 The replay tests the simulator under those declared inputs: arrivals, human
 effort and duty, with no change requests, verification or coordination time. No

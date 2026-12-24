@@ -392,7 +392,7 @@ def prepare_holdout(
 
     The fitting interval is [analysis start, cutoff) and the validation interval
     is [cutoff, analysis end). Reviewer duty, seed and replications come from the
-    scenario execution; its interventions are ignored. Nothing is tuned.
+    scenario execution; interventions and comparisons are ignored. Nothing is tuned.
     """
     if cutoff.tzinfo is None or cutoff.utcoffset() is None:
         raise ValueError("cutoff must be timezone aware")
@@ -452,7 +452,8 @@ def prepare_holdout(
     try:
         write_calibration(calibration, stage / "model")
         source = load_model(stage / "model" / "model.json")
-        experiment = build_experiment(source, scenarios)
+        # Like the interventions, comparisons belong to simulate and may name its assumption sets.
+        experiment = build_experiment(source, scenarios.model_copy(update={"comparisons": ()}))
         calendars = dict(experiment.calendars)
         span = UTCInterval(cutoff, end)
         duty = tuple(

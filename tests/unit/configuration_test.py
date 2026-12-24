@@ -42,8 +42,10 @@ def test_export_is_deterministic_and_documents_effort_composition(tmp_path: Path
     assert (first / "assumptions.schema.json").read_bytes() == (second / "assumptions.schema.json").read_bytes()
     assert {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in first.iterdir()} == {
         "assumptions.schema.json": "eacc2772ae6f47cd73d3df4f93e31799dee46b572e639caad2d9590b74a09012",
-        "scenarios.schema.json": "3ca7b087d460c9ac08e3352ab495fa0b3e2481ccb39bc145c411a5937bb75d09",
+        "scenarios.schema.json": "9b187121d8e15312d42df2dd4c17dd8d1fb99c82e491beb2e52d1024822171bf",
     }
+    scenarios = json.loads((first / "scenarios.schema.json").read_text(encoding="utf-8"))
+    assert "default" not in scenarios["properties"]["comparisons"]  # an empty list is rejected
     schema = json.loads((first / "assumptions.schema.json").read_text(encoding="utf-8"))
     multiplier = schema["$defs"]["AssumptionSetConfig"]["properties"]["effort_multiplier"]
     assert "ceil(sampled active-service seconds × effort_multiplier)" in multiplier["description"]

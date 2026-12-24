@@ -22,6 +22,7 @@ _MAX_TRACE_REPLICATIONS = 1_000
 _MAX_CALENDARS = 1_000
 _MAX_REVIEWERS = 10_000
 _MAX_SCENARIOS = 1_000
+_MAX_COMPARISONS = 1_000
 _MAX_ADDITIVE_FRACTION = 1_000
 _EFFORT_COMPOSITION = (
     "Effective service is ceil(sampled active-service seconds × effort_multiplier), with a minimum of one second. "
@@ -30,6 +31,8 @@ _EFFORT_COMPOSITION = (
 
 
 class _ConfigModel(BaseModel):
+    """Input contract; "When a file version changes" in docs/configuration.md says how it may change."""
+
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
@@ -214,10 +217,26 @@ class ScenarioEntryConfig(_ConfigModel):
         return self
 
 
+class RunNameConfig(_ConfigModel):
+    assumption: str = Field(min_length=1, description="Assumption set name; `base` without an assumptions file.")
+    scenario: str = Field(min_length=1, description="Scenario name or `baseline`.")
+
+
+class ComparisonConfig(_ConfigModel):
+    run: RunNameConfig
+    compared_with: RunNameConfig
+
+
 class ScenarioConfig(_ConfigModel):
     schema_version: Literal[1]
     execution: ExecutionConfig | None = None
     scenarios: tuple[ScenarioEntryConfig, ...] = Field(max_length=_MAX_SCENARIOS)
+    comparisons: tuple[ComparisonConfig, ...] = Field(
+        default_factory=tuple,  # unlike `default`, not exported: the schema rejects an empty list
+        min_length=1,
+        max_length=_MAX_COMPARISONS,
+        description="Leave out to compare each scenario with the baseline of its own assumption set.",
+    )
 
     @model_validator(mode="after")
     def unique_nonbaseline_names(self) -> Self:

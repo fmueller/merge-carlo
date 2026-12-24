@@ -6,9 +6,10 @@ import json
 import platform
 import shutil
 import tempfile
-from collections import defaultdict
-from dataclasses import dataclass, fields
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass, fields
 from importlib.metadata import version
+from itertools import groupby
 from pathlib import Path
 from typing import Literal, TextIO
 
@@ -16,9 +17,14 @@ from pydantic import TypeAdapter
 
 from merge_carlo import __version__
 from merge_carlo.reporting import (
+    COMPARED_MEASURES,
+    MAX_SUMMARY_BYTES,
     MODEL_EFFORT_REPLACED,
+    ONLY_DECLARED_COMPARISONS,
     Comparison,
+    Probability,
     ReplicationCount,
+    RunIdentity,
     Summary,
     SummaryRow,
     render_report,
@@ -27,13 +33,11 @@ from merge_carlo.reporting import (
 )
 from merge_carlo.reporting import Evidence as Evidence
 from merge_carlo.simulation.arrivals import AdditiveAI
-from merge_carlo.simulation.metrics import HorizonShare, Metric, MetricDictionary, summarize_metrics
-from merge_carlo.simulation.runner import Experiment, run_experiment
+from merge_carlo.simulation.metrics import HorizonShare, Metric, MetricDictionary, MetricSummary, summarize_metrics
+from merge_carlo.simulation.runner import Experiment, PairedRuns, RunName, run_experiment
 
 # "When the model version changes" in docs/artifacts.md says when to raise this.
 MODEL_VERSION = "fifo-v0.1"
-# Each takes about 15 KB of summary.json, which its reader limits to 16 MiB. Long names can still exceed it.
-_MAX_SUMMARY_GROUPS = 1_001
 DEPENDENCY_NAMES = ("numpy", "simpy", "pydantic", "httpx", "pyyaml", "typer")
 
 
@@ -100,6 +104,97 @@ def _metrics(dictionary: MetricDictionary | None) -> dict[str, Metric]:
     return values
 
 
+def _paired_runs(experiment: Experiment) -> list[PairedRuns]:
+    if experiment.comparisons:
+        return sorted(experiment.comparisons)
+    # Without scenarios, the baseline is paired with itself, as in the runner.
+    scenarios = sorted(scenario.name for scenario in experiment.scenarios) or ["baseline"]
+    return [
+        PairedRuns(RunName(assumption, scenario), RunName(assumption, "baseline"))
+        for assumption in sorted(item.name for item in experiment.assumptions)
+        for scenario in scenarios
+    ]
+
+
+def _differences(run: list[Metric], other: list[Metric], *, comparable: bool) -> list[Metric]:
+    """Subtract matching replications, keeping the reason when either side has no value."""
+    if not comparable:
+        return [Metric(None, "different_units") for _ in run]
+    deltas = []
+    for first, second in zip(run, other, strict=True):
+        if first.value is None or second.value is None:
+            truncated = "engine_truncated" in (first.reason, second.reason)
+            deltas.append(Metric(None, "engine_truncated" if truncated else first.reason or second.reason))
+        else:
+            deltas.append(Metric(first.value - second.value))
+    return deltas
+
+
+def _relative(absolute: Metric, other: Metric) -> Metric:
+    if absolute.value is None or other.value is None:
+        return absolute
+    return Metric(absolute.value / other.value) if other.value else Metric(None, "zero_baseline")
+
+
+def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
+    """Return a size that summary.json cannot exceed, whatever the runs measure."""
+
+    def size(value: object) -> int:
+        return len(_json(value))
+
+    def names(values: list[str]) -> int:
+        return sum(size(value) - size("") for value in values)
+
+    count = experiment.replications
+    # No finite number prints longer, and no metric has both a value and a reason.
+    number = -2.2250738585072014e-308
+    metric = Metric(None, "no_defined_replications")
+    stats = MetricSummary(count, count, count, metric, metric, metric)
+    probability = Probability.model_construct(
+        successes=count, trials=count, estimate=Metric(number), low=number, high=number
+    )
+    per_run = [
+        SummaryRow.model_construct(
+            assumption="",
+            scenario="",
+            metric=f"{level}.{name}",
+            summary=stats,
+            event_probability=probability if name == "backlog_exceeded" else None,
+        )
+        for level in ("all_work", "new_ready")
+        for name in _metrics(None)
+    ] + [
+        ReplicationCount.model_construct(
+            assumption="", scenario="", requested=count, usable=count, engine_truncated=count
+        )
+    ]
+    comparison = Comparison.model_construct(
+        assumption="",
+        scenario="",
+        compared_with=RunIdentity(assumption="", scenario=""),
+        absolute=stats,
+        relative=stats,
+        more_merges=probability,
+        other_measures=dict.fromkeys(COMPARED_MEASURES, stats),
+        # A measure is undefined for truncation and at most one reason of its own.
+        undefined_reasons=dict.fromkeys(
+            ("all_work.merges", *COMPARED_MEASURES), {"engine_truncated": count, "no_declared_review_capacity": count}
+        ),
+    )
+    sets = [assumption.name for assumption in experiment.assumptions]
+    scenarios = ["baseline", *(scenario.name for scenario in experiment.scenarios)]
+    pairs = _paired_runs(experiment)
+    sides = [side for pair in pairs for side in (pair.run, pair.compared_with)]
+    return (
+        len(sets) * len(scenarios) * sum(size(item.model_dump(mode="json")) for item in per_run)
+        + len(per_run) * (len(scenarios) * names(sets) + len(sets) * names(scenarios))
+        + len(pairs) * size(comparison.model_dump(mode="json"))
+        + names([name for side in sides for name in (side.assumption, side.scenario)])
+        + size(evidence.model_dump(mode="json"))
+        + 10_000  # the remaining keys and the limitation codes
+    )
+
+
 def _bundle(
     experiment: Experiment,
     evidence: Evidence,
@@ -113,6 +208,8 @@ def _bundle(
         for name in ("service_distribution", "effort_multiplier"):
             if assumption[name] is None:
                 del assumption[name]
+    if not experiment.comparisons:
+        del resolved["comparisons"]
     configuration = {
         "schema_version": 1,
         "synthetic": evidence.synthetic,
@@ -160,13 +257,13 @@ def _bundle(
         card["assumption_provenance"] = assumption_provenance
     _write(stage / "model-card.json", card)
     values: dict[tuple[str, str, str], list[Metric]] = defaultdict(list)
-    deltas: dict[tuple[str, str], tuple[list[Metric], list[Metric]]] = {}
     limitations: set[str] = set() if assumption_provenance is None else {MODEL_EFFORT_REPLACED}
+    if experiment.comparisons:
+        limitations.add(ONLY_DECLARED_COMPARISONS)
     run = run_experiment(experiment)
     previous_baseline: tuple[str, int] | None = None
     with (
         (stage / "replications.jsonl").open("w", encoding="utf-8") as replications,
-        (stage / "paired-deltas.jsonl").open("w", encoding="utf-8") as pairs,
         (stage / "traces.jsonl").open("w", encoding="utf-8") as traces,
     ):
         for row in run:
@@ -187,25 +284,6 @@ def _bundle(
                     "limitations": row.limitations,
                 },
             )
-            absolute = Metric(row.merge_delta, "engine_truncated" if row.merge_delta is None else None)
-            relative = (
-                Metric(None, "engine_truncated")
-                if row.merge_delta is None
-                else Metric(row.merge_delta / row.baseline.merges)
-                if row.baseline.merges
-                else Metric(None, "zero_baseline")
-            )
-            _line(
-                pairs,
-                {
-                    **identity,
-                    "absolute": TypeAdapter(Metric).dump_python(absolute),
-                    "relative": TypeAdapter(Metric).dump_python(relative),
-                },
-            )
-            absolute_values, relative_values = deltas.setdefault((row.assumption_id, row.scenario_id), ([], []))
-            absolute_values.append(absolute)
-            relative_values.append(relative)
             sides = [(row.scenario_id, row.scenario)] if row.scenario_id != "baseline" else []
             baseline_key = (row.assumption_id, row.replication)
             if baseline_key != previous_baseline:
@@ -247,17 +325,60 @@ def _bundle(
             )
         )
     comparisons = []
-    for (assumption, scenario), (absolute_values, relative_values) in sorted(deltas.items()):
-        defined = [sample.value for sample in absolute_values if sample.value is not None]
-        comparisons.append(
-            Comparison(
-                assumption=assumption,
-                scenario=scenario,
-                absolute=summarize_metrics(absolute_values),
-                relative=summarize_metrics(relative_values),
-                more_merges=wilson(sum(value > 0 for value in defined), len(defined)),
-            )
-        )
+    with (stage / "paired-deltas.jsonl").open("w", encoding="utf-8") as output:
+        for _, group in groupby(_paired_runs(experiment), key=lambda pair: pair.run.assumption):
+            paired = []
+            for pair in group:
+                run_key = (pair.run.assumption, pair.run.scenario)
+                other_key = (pair.compared_with.assumption, pair.compared_with.scenario)
+                same_unit = run.summaries[run_key].unit == run.summaries[other_key].unit
+                deltas = {
+                    measure: _differences(
+                        values[*run_key, measure], values[*other_key, measure], comparable=same_unit or kind != "count"
+                    )
+                    for measure, kind in (("all_work.merges", "count"), *COMPARED_MEASURES.items())
+                }
+                absolute = deltas["all_work.merges"]
+                relative = [
+                    _relative(delta, other)
+                    for delta, other in zip(absolute, values[*other_key, "all_work.merges"], strict=True)
+                ]
+                paired.append((pair, deltas, relative))
+                defined = [delta.value for delta in absolute if delta.value is not None]
+                undefined = {
+                    measure: dict(Counter(delta.reason for delta in samples if delta.reason is not None))
+                    for measure, samples in deltas.items()
+                }
+                comparisons.append(
+                    Comparison(
+                        assumption=pair.run.assumption,
+                        scenario=pair.run.scenario,
+                        compared_with=RunIdentity(**asdict(pair.compared_with)),
+                        absolute=summarize_metrics(absolute),
+                        relative=summarize_metrics(relative),
+                        more_merges=wilson(sum(value > 0 for value in defined), len(defined)),
+                        other_measures={measure: summarize_metrics(deltas[measure]) for measure in COMPARED_MEASURES},
+                        undefined_reasons={measure: reasons for measure, reasons in undefined.items() if reasons},
+                    )
+                )
+            for replication in range(experiment.replications):
+                for pair, deltas, relative in paired:
+                    _line(
+                        output,
+                        {
+                            "schema_version": 1,
+                            "synthetic": evidence.synthetic,
+                            **asdict(pair.run),
+                            "compared_with": asdict(pair.compared_with),
+                            "replication": replication,
+                            "measure": "all_work.merges",
+                            "absolute": asdict(deltas["all_work.merges"][replication]),
+                            "relative": asdict(relative[replication]),
+                            "other_measures": {
+                                measure: asdict(deltas[measure][replication]) for measure in COMPARED_MEASURES
+                            },
+                        },
+                    )
     summary = Summary(
         evidence=evidence,
         requested_replications=experiment.replications,
@@ -270,6 +391,7 @@ def _bundle(
                 requested=experiment.replications,
                 usable=counts.valid_replications,
                 engine_truncated=counts.engine_truncated_count,
+                unit=counts.unit,
             )
             for (assumption, scenario), counts in sorted(run.summaries.items())
         ],
@@ -382,11 +504,12 @@ def write_experiment(
         raise ValueError("output must be a directory, not a file or symlink")
     if out.exists() and any(out.iterdir()) and not overwrite:
         raise FileExistsError("nonempty output directory; explicitly request overwrite")
-    groups = len(experiment.assumptions) * (len(experiment.scenarios) + 1)
-    if groups > _MAX_SUMMARY_GROUPS:
+    if _summary_size_bound(experiment, evidence) > MAX_SUMMARY_BYTES:
+        runs = len(experiment.assumptions) * (len(experiment.scenarios) + 1)
         raise ValueError(
-            f"{groups} assumption set and scenario pairs, counting the baseline, exceed the {_MAX_SUMMARY_GROUPS} "
-            "that a saved summary can hold"
+            f"the summary of {runs} runs and {len(_paired_runs(experiment))} comparisons could need more than the "
+            f"{MAX_SUMMARY_BYTES} bytes a saved summary can hold; use fewer or shorter-named assumption sets, "
+            "scenarios or comparisons"
         )
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))

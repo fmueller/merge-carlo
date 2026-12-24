@@ -41,3 +41,7 @@ Report paired sensitivity to additive demand, active effort and their combinatio
 - Use the saved comparator contract; do not define a second one here.
 
 ## Implementation Notes
+
+- T-088 set the rule for scenario and assumption file versions: `docs/configuration.md#when-a-file-version-changes`.
+- Saved comparisons: `Comparison` in `reporting.py`. Add a compared measure to `COMPARED_MEASURES` there; mark counts
+  as `count`, so that runs with different units are never subtracted.

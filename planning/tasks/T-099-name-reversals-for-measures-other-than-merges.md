@@ -29,3 +29,5 @@ The report names a scenario whose median paired merge delta changes sign between
 ## Implementation Notes
 
 - T-086 covers merge counts only, because no other paired delta was saved. See `_directions` in `src/merge_carlo/reporting.py`.
+- T-088 saves the paired medians of the other measures in `Comparison.other_measures`, in every run. `_directions` groups
+  comparisons within one set by both scenarios.

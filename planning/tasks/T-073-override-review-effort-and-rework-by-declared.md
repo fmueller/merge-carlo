@@ -40,3 +40,4 @@ Let an assumption set override first and repeat requested-change probabilities a
 
 - T-086 set the artifact and model version rule: `docs/artifacts.md#reading-older-artifacts` and
   `docs/artifacts.md#when-the-model-version-changes`.
+- T-088 set the rule for scenario and assumption file versions: `docs/configuration.md#when-a-file-version-changes`.

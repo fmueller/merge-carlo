@@ -3,19 +3,30 @@
 import csv
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 from importlib.metadata import version
+from itertools import permutations
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from merge_carlo.artifacts import Evidence, spreadsheet, write_experiment
 from merge_carlo.reporting import Summary, render_report, wilson
 from merge_carlo.simulation.arrivals import ReplacementAI
 from merge_carlo.simulation.calendars import materialize_run_bounds
 from merge_carlo.simulation.engine import ReviewBypass, RevisionLoops
-from merge_carlo.simulation.runner import AssumptionSet, Experiment, Scenario
+from merge_carlo.simulation.runner import (
+    AssumptionSet,
+    CountSummary,
+    Experiment,
+    ExperimentRun,
+    PairedRuns,
+    RunName,
+    Scenario,
+)
 from tests.unit.simulation.runner_test import experiment
 
 pytestmark = pytest.mark.unit
@@ -202,11 +213,91 @@ def test_publication_rename_failure_restores_previous(tmp_path: Path, monkeypatc
     assert list(tmp_path.iterdir()) == [out]
 
 
-def test_refuse_more_groups_than_a_summary_can_hold(tmp_path: Path) -> None:
-    sets = tuple(AssumptionSet(str(index), 10) for index in range(334))  # times baseline and two scenarios: 1,002
-    with pytest.raises(ValueError, match="1002 assumption set and scenario pairs"):
-        write_experiment(replace(experiment(), assumptions=sets), evidence(), tmp_path / "new" / "out")
+def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Escaped names, truncated runs and undefined measures are what make saved rows long.
+    looping = RevisionLoops(verification_failure_probability=0.05, max_verification_attempts=1)
+    sets = (AssumptionSet("\u00fc\U0001f600" * 20, 10, looping), AssumptionSet("slow", 10000))
+    names = [RunName(item.name, scenario) for item in sets for scenario in ("baseline", "bypass", "load")]
+    pairs = tuple(PairedRuns(*sides) for sides in permutations(names, 2))
+    config = replace(experiment(), assumptions=sets, replications=10, comparisons=pairs)
+    write_experiment(config, evidence(), tmp_path / "fits")
+    size = (tmp_path / "fits" / "summary.json").stat().st_size
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("must refuse before simulating")
+
+    monkeypatch.setattr("merge_carlo.artifacts.run_experiment", forbidden)
+    many = tuple(AssumptionSet(str(index), 10) for index in range(334))
+    with pytest.raises(ValueError, match="1002 runs and 668 comparisons could need more than"):
+        write_experiment(replace(experiment(), assumptions=many), evidence(), tmp_path / "new" / "out")
+    monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", size - 1)
+    with pytest.raises(ValueError, match="6 runs and 30 comparisons could need more than"):
+        write_experiment(config, evidence(), tmp_path / "new" / "out")
     assert not (tmp_path / "new").exists()
+
+
+def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
+    config = replace(
+        experiment(),
+        assumptions=(
+            *experiment().assumptions,
+            AssumptionSet("truncated", 10, RevisionLoops(max_review_visits=1, first_change_probability=1)),
+        ),
+        comparisons=(
+            PairedRuns(RunName("truncated", "baseline"), RunName("fast", "baseline")),
+            PairedRuns(RunName("slow", "baseline"), RunName("truncated", "baseline")),
+            PairedRuns(RunName("fast", "baseline"), RunName("slow", "baseline")),
+        ),
+    )
+    write_experiment(config, evidence(), tmp_path / "out")
+    summary = Summary.model_validate_json((tmp_path / "out" / "summary.json").read_bytes())
+    slow, *truncated = summary.comparisons
+    for pair in truncated:
+        assert pair.absolute.defined == 0
+        assert {stats.defined for stats in pair.other_measures.values()} == {0}
+        assert set(pair.undefined_reasons) == {"all_work.merges", *pair.other_measures}
+        assert all(reasons == {"engine_truncated": 2} for reasons in pair.undefined_reasons.values())
+    # The slow set finishes no review in the window, so only its latencies are undefined.
+    assert slow.absolute.median.value == 2
+    assert slow.undefined_reasons == {
+        "all_work.first_review_median": {"no_completed_reviews": 2},
+        "all_work.ready_to_merge_median": {"no_merges": 2},
+    }
+    report = (tmp_path / "out" / "report.md").read_text()
+    assert "0/2 defined | no&#95;merges: 2 |" in report
+    assert "| relative delta: zero&#95;baseline: 2 |" in report
+
+
+def test_runs_that_count_different_units_are_never_subtracted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class BatchRun(ExperimentRun):
+        @property
+        def summaries(self) -> Mapping[tuple[str, str], CountSummary]:
+            return {
+                key: replace(counts, unit="batch") if key[1] == "bypass" else counts
+                for key, counts in super().summaries.items()
+            }
+
+    monkeypatch.setattr("merge_carlo.artifacts.run_experiment", BatchRun)
+    write_experiment(replace(experiment(), assumptions=(AssumptionSet("fast", 10),)), evidence(), tmp_path / "out")
+    data = json.loads((tmp_path / "out" / "summary.json").read_text())
+    bypass, load = data["comparisons"]
+    counts = {"all_work.merges", "all_work.arrivals", "all_work.wip_end", "all_work.queue_time_average"}
+    assert {name for name, reasons in bypass["undefined_reasons"].items() if "different_units" in reasons} == counts
+    assert bypass["absolute"]["defined"] == bypass["relative"]["defined"] == bypass["more_merges"]["trials"] == 0
+    assert bypass["other_measures"]["all_work.review_utilization"]["defined"] == 2
+    assert load["absolute"]["defined"] == 2
+
+    # The reader refuses a count difference between units, whoever wrote it.
+    arrivals = {"all_work.arrivals": load["other_measures"]["all_work.arrivals"]}
+    for forgery in (
+        {"absolute": load["absolute"], "more_merges": load["more_merges"]},
+        {"other_measures": {**bypass["other_measures"], **arrivals}},
+    ):
+        forged = {**data, "comparisons": [{**bypass, "undefined_reasons": {}, **forgery}, load]}
+        with pytest.raises(ValidationError, match="count different units"):
+            Summary.model_validate(forged)
 
 
 def test_reject_file_and_symlink(tmp_path: Path) -> None:

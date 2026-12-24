@@ -1379,3 +1379,164 @@ assumptions:
     result = CliRunner().invoke(app, simulate_args(tmp_path, tmp_path / "out", text))
     assert result.exit_code == 0, result.output
     assert "Only the solo assumption set was run." in (tmp_path / "out" / "report.md").read_text()
+
+
+COMPARED_SETS = """schema_version: 1
+assumptions:
+  - name: quick
+    active_service: {kind: lognormal, median_seconds: 600, sigma: 0.8}
+    loops: {author_response_seconds: 60, first_change_probability: 0.5}
+  - name: slow
+    active_service: {kind: lognormal, median_seconds: 600, sigma: 0.8}
+    loops: {author_response_seconds: 60, first_change_probability: 0.5}
+    effort_multiplier: 3
+"""
+
+
+def compare_args(tmp_path: Path, out: Path, comparisons: str, assumptions: str | None = COMPARED_SETS) -> list[str]:
+    """Return simulate arguments for added demand with and without bypassed review."""
+    args = simulate_args(tmp_path, out, assumptions)
+    path = tmp_path / "scenarios.yaml"
+    path.write_text(
+        path.read_text().replace("replications: 2", "replications: 12").replace("fraction: 0.5", "fraction: 2")
+        + """  - name: additive-bypass
+    demand: {kind: additive_ai, fraction: 2}
+    bypass: {eligible_fraction: 0.5, audit_fraction: 0}
+"""
+        + comparisons
+    )
+    return args
+
+
+def test_declared_comparisons_pair_replications_across_scenarios_and_sets(tmp_path: Path) -> None:
+    declared = [
+        (("quick", "additive-bypass"), ("quick", "additive")),
+        (("quick", "baseline"), ("quick", "additive")),
+        (("slow", "additive"), ("quick", "additive")),
+        (("slow", "additive-bypass"), ("slow", "additive")),
+    ]
+    bundles = []
+    for index, order in enumerate((declared, declared[::-1])):
+        text = "comparisons:\n" + "".join(
+            f"  - run: {{assumption: {a}, scenario: {s}}}\n"
+            f"    compared_with: {{assumption: {other_a}, scenario: {other_s}}}\n"
+            for (a, s), (other_a, other_s) in order
+        )
+        out = tmp_path / f"out-{index}"
+        result = CliRunner().invoke(app, compare_args(tmp_path, out, text))
+        assert result.exit_code == 0, result.output
+        bundles.append({path.name: path.read_bytes() for path in out.iterdir()})
+    assert bundles[0] == bundles[1]
+
+    resolved = json.loads(bundles[0]["resolved-scenarios.json"])["experiment"]["comparisons"]
+    assert [
+        tuple((pair[side]["assumption"], pair[side]["scenario"]) for side in ("run", "compared_with"))
+        for pair in resolved
+    ] == declared
+
+    # Recompute each delta from the saved runs instead of from the saved comparison.
+    runs: dict[tuple[str, str, int], dict[str, float | dict[str, float]]] = {}
+    for row in map(json.loads, bundles[0]["replications.jsonl"].splitlines()):
+        runs[row["assumption"], row["scenario"], row["replication"]] = row["result"]["metrics"]["all_work"]
+        runs[row["assumption"], "baseline", row["replication"]] = row["baseline"]["metrics"]["all_work"]
+
+    def measured(run: tuple[str, str], replication: int, name: str) -> float | None:
+        value = runs[(*run, replication)][name]
+        return value["value"] if isinstance(value, dict) else value
+
+    saved = [json.loads(line) for line in bundles[0]["paired-deltas.jsonl"].splitlines()]
+    assert len(saved) == 4 * 12
+    for run, other in declared:
+        rows = [
+            row
+            for row in saved
+            if (row["assumption"], row["scenario"]) == run
+            and (row["compared_with"]["assumption"], row["compared_with"]["scenario"]) == other
+        ]
+        assert [row["replication"] for row in rows] == list(range(12))
+        assert {row["measure"] for row in rows} == {"all_work.merges"}
+        for name in (
+            "merges",
+            "arrivals",
+            "wip_end",
+            "queue_time_average",
+            "first_review_median",
+            "ready_to_merge_median",
+            "review_utilization",
+        ):
+            deltas = [
+                row["absolute"] if name == "merges" else row["other_measures"][f"all_work.{name}"] for row in rows
+            ]
+            for row, delta in zip(rows, deltas, strict=True):
+                first, second = (measured(side, row["replication"], name) for side in (run, other))
+                assert delta["value"] == (None if first is None or second is None else first - second)
+        for row in rows:
+            merges = measured(other, row["replication"], "merges")
+            assert row["relative"]["value"] == (row["absolute"]["value"] / merges if merges else None)
+        waits = {row["other_measures"]["all_work.ready_to_merge_median"]["value"] for row in rows}
+        assert len(waits) > 2  # replications differ, so pairing the wrong ones would show
+
+    comparisons = json.loads(bundles[0]["summary.json"])["comparisons"]
+    assert [
+        (
+            (pair["assumption"], pair["scenario"]),
+            (pair["compared_with"]["assumption"], pair["compared_with"]["scenario"]),
+        )
+        for pair in comparisons
+    ] == declared
+    across = comparisons[2]
+    assert across["other_measures"]["all_work.arrivals"]["median"]["value"] == 0  # shared proposals
+    assert across["other_measures"]["all_work.ready_to_merge_median"]["median"]["value"] > 0
+
+    validation_path = tmp_path / "validation.json"
+    validation_path.write_text(validation("c" * 64).model_dump_json(), encoding="utf-8")
+    reported = CliRunner().invoke(
+        app,
+        ["report", "--results", str(tmp_path / "out-0"), "--validation", str(validation_path)]
+        + ["--out", str(tmp_path / "report.md")],
+    )
+    assert reported.exit_code == 0, reported.output
+    report = (tmp_path / "report.md").read_text()
+    assert "| slow | additive | quick / additive | all&#95;work.ready&#95;to&#95;merge&#95;median (seconds) |" in (
+        report.replace("&#46;", ".")
+    )
+    assert "Only the declared comparisons are shown." in report
+
+
+@pytest.mark.parametrize(
+    ("run", "other", "message"),
+    [
+        ("{assumption: quik, scenario: additive}", None, "comparison names unknown assumption set 'quik'"),
+        (None, "{assumption: quick, scenario: missing}", "comparison names unknown scenario 'missing'"),
+        ("{assumption: quick, scenario: baseline}", None, "compares ('quick', 'baseline') with itself"),
+    ],
+)
+def test_invalid_comparisons_name_the_cause_and_write_nothing(
+    tmp_path: Path, run: str | None, other: str | None, message: str
+) -> None:
+    text = f"""comparisons:
+  - run: {run or "{assumption: quick, scenario: additive}"}
+    compared_with: {other or "{assumption: quick, scenario: baseline}"}
+"""
+    result = CliRunner().invoke(app, compare_args(tmp_path, tmp_path / "new" / "out", text))
+    assert result.exit_code == 2, result.output
+    assert message in result.output
+    assert not (tmp_path / "new").exists()
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("comparisons: []\n", "comparisons: Tuple should have at least 1 item"),
+        (
+            "comparisons:\n" + "  - run: {assumption: base, scenario: additive}\n"
+            "    compared_with: {assumption: base, scenario: baseline}\n" * 2,
+            "('base', 'additive') with ('base', 'baseline') is declared more than once",
+        ),
+    ],
+)
+def test_comparison_list_must_be_nonempty_and_unique(tmp_path: Path, text: str, message: str) -> None:
+    result = CliRunner().invoke(app, compare_args(tmp_path, tmp_path / "out", text, None))
+    assert result.exit_code == 2, result.output
+    assert message in result.output
+    assert not (tmp_path / "out").exists()

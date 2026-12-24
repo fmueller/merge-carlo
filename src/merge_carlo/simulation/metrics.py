@@ -3,11 +3,15 @@
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 
 from merge_carlo.simulation.domain import PullRequest
 from merge_carlo.simulation.domain import PullRequestState as State
+
+# What one arrival or merge counts. Differences between counts need the same unit on both sides.
+type WorkUnit = Literal["pull_request", "batch"]
 
 
 @dataclass(frozen=True, slots=True)

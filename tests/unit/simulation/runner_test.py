@@ -11,7 +11,15 @@ from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateA
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, ReviewBypass, RevisionLoops
-from merge_carlo.simulation.runner import AssumptionSet, Experiment, Scenario, active_service_seconds, run_experiment
+from merge_carlo.simulation.runner import (
+    AssumptionSet,
+    Experiment,
+    PairedRuns,
+    RunName,
+    Scenario,
+    active_service_seconds,
+    run_experiment,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -248,6 +256,14 @@ def test_experiment_bounds_direct_resource_inputs() -> None:
         replace(base, calendars=tuple((str(index), DutyCalendar("UTC", ())) for index in range(1_001)))
     with pytest.raises(ValueError, match="resource limit"):
         replace(base, scenarios=tuple(Scenario(str(index)) for index in range(1_001)))
+    pair = PairedRuns(RunName("fast", "load"), RunName("fast", "baseline"))
+    with pytest.raises(ValueError, match="resource limit"):
+        replace(base, comparisons=(pair,) * 1_001)
+    pairs = tuple(PairedRuns(RunName("fast", str(index)), RunName("fast", "baseline")) for index in range(101))
+    many = replace(base, scenarios=tuple(Scenario(pair.run.scenario) for pair in pairs), templates=())
+    replace(many, replications=10_000, comparisons=pairs[:100])
+    with pytest.raises(ValueError, match="comparisons times replications"):
+        replace(many, replications=10_000, comparisons=pairs)
     with pytest.raises(ValueError, match="fixed horizon"):
         replace(base, fixed_horizon_seconds=31_536_001)
     with pytest.raises(ValueError, match="estimated simulation work"):

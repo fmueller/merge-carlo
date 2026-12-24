@@ -8,10 +8,20 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from merge_carlo.simulation.metrics import Metric, MetricSummary
+from merge_carlo.simulation.metrics import Metric, MetricSummary, WorkUnit
 
-_MAX_SUMMARY_BYTES = 16 * 1024 * 1024
+MAX_SUMMARY_BYTES = 16 * 1024 * 1024
 MODEL_EFFORT_REPLACED = "model_review_effort_replaced"
+ONLY_DECLARED_COMPARISONS = "only_declared_comparisons"
+# Measures compared besides merges, and what a difference is in. Counts need the same work unit on both sides.
+COMPARED_MEASURES: dict[str, Literal["count", "seconds", "share"]] = {
+    "all_work.arrivals": "count",
+    "all_work.wip_end": "count",
+    "all_work.queue_time_average": "count",
+    "all_work.first_review_median": "seconds",
+    "all_work.ready_to_merge_median": "seconds",
+    "all_work.review_utilization": "share",
+}
 
 
 class Contract(BaseModel):
@@ -88,12 +98,46 @@ class SummaryRow(Contract):
     event_probability: Probability | None = None
 
 
-class Comparison(Contract):
+class RunIdentity(Contract):
     assumption: str
     scenario: str
+
+
+class Comparison(Contract):
+    """`assumption` and `scenario` name the first run; every delta is that run minus `compared_with`."""
+
+    assumption: str
+    scenario: str
+    # Older files name neither; they compared merges with the baseline of the same set.
+    compared_with: RunIdentity | None = None
+    measure: Literal["all_work.merges"] = "all_work.merges"
     absolute: MetricSummary
     relative: MetricSummary
     more_merges: Probability
+    other_measures: dict[str, MetricSummary] = {}
+    undefined_reasons: dict[str, dict[str, int]] = {}
+
+    @property
+    def sides(self) -> tuple[tuple[str, str], tuple[str, str]]:
+        other = self.compared_with
+        return (
+            (self.assumption, self.scenario),
+            (self.assumption, "baseline") if other is None else (other.assumption, other.scenario),
+        )
+
+    @model_validator(mode="after")
+    def check_measures(self) -> Self:
+        if self.other_measures.keys() - COMPARED_MEASURES.keys():
+            raise ValueError("unknown compared measure")
+        measures = {self.measure: self.absolute, **self.other_measures}
+        for measure, reasons in self.undefined_reasons.items():
+            if (
+                measure not in measures
+                or min(reasons.values(), default=0) < 1
+                or sum(reasons.values()) != measures[measure].excluded
+            ):
+                raise ValueError("undefined reasons must account for every excluded pair")
+        return self
 
 
 class ReplicationCount(Contract):
@@ -104,6 +148,7 @@ class ReplicationCount(Contract):
     requested: int = Field(gt=0, strict=True)
     usable: int = Field(ge=0, strict=True)
     engine_truncated: int = Field(ge=0, strict=True)
+    unit: WorkUnit = "pull_request"
 
     @model_validator(mode="after")
     def check_total(self) -> Self:
@@ -135,16 +180,24 @@ class Summary(Contract):
             raise ValueError("engine truncation requires an incomplete comparison")
         defined = [((row.assumption, row.scenario), row.summary.defined) for row in self.rows]
         defined.extend(
-            ((pair.assumption, side), stats.defined)
+            (side, stats.defined)
             for pair in self.comparisons
-            for side in (pair.scenario, "baseline")
-            for stats in (pair.absolute, pair.relative)
+            for side in pair.sides
+            for stats in (pair.absolute, pair.relative, *pair.other_measures.values())
         )
         for key, outcomes in defined:
             if key not in usable:
                 raise ValueError("missing replication counts")
             if outcomes > usable[key]:
                 raise ValueError("defined outcomes exceed usable replications")
+        units = {(count.assumption, count.scenario): count.unit for count in self.replication_counts}
+        for pair in self.comparisons:
+            first, second = pair.sides
+            counted = [stats for name, stats in pair.other_measures.items() if COMPARED_MEASURES[name] == "count"]
+            if units[first] != units[second] and any(
+                stats.defined for stats in (pair.absolute, pair.relative, *counted)
+            ):
+                raise ValueError("runs that count different units cannot be compared by count")
         return self
 
     @model_validator(mode="after")
@@ -156,7 +209,11 @@ class Summary(Contract):
             if pair.more_merges.trials != pair.absolute.defined:
                 raise ValueError("paired probability trials must equal defined pairs")
         summaries = [row.summary for row in self.rows]
-        summaries.extend(stats for pair in self.comparisons for stats in (pair.absolute, pair.relative))
+        summaries.extend(
+            stats
+            for pair in self.comparisons
+            for stats in (pair.absolute, pair.relative, *pair.other_measures.values())
+        )
         for stats in summaries:
             if (
                 stats.total != self.requested_replications
@@ -228,13 +285,69 @@ def _replication_counts(summary: Summary) -> str:
     )
 
 
+def _undefined(pair: Comparison, measure: str, excluded: int) -> str:
+    reasons = pair.undefined_reasons.get(measure, {"not_recorded": excluded} if excluded else {})
+    causes = [f"{markdown(reason)}: {count}" for reason, count in sorted(reasons.items())]
+    # A relative delta fails with its merge delta, or because the other run merged nothing.
+    if measure == pair.measure and pair.relative.excluded > excluded:
+        causes.append(f"relative delta: {markdown('zero_baseline')}: {pair.relative.excluded - excluded}")
+    return ", ".join(causes) or "-"
+
+
+def _comparisons(summary: Summary) -> str:
+    if ONLY_DECLARED_COMPARISONS not in summary.limitations:
+        return (
+            "| Assumption | Scenario | Paired merge delta | Relative delta | Runs with more merges |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            + "\n".join(
+                f"| {markdown(row.assumption)} | {markdown(row.scenario)} | {_range(row.absolute)} | "
+                f"{_range(row.relative)} | {_probability(row.more_merges)} |"
+                for row in summary.comparisons
+            )
+        )
+
+    def runs(pair: Comparison) -> str:
+        (assumption, scenario), (other_assumption, other) = pair.sides
+        return f"| {markdown(assumption)} | {markdown(scenario)} | {markdown(other_assumption)} / {markdown(other)} |"
+
+    return (
+        "Only the declared comparisons are shown. Each delta is the named run minus the run it is compared with, "
+        "in the same replication and with shared random draws. A comparison between assumption sets shows how much "
+        "the result depends on the assumptions, not the effect of a change. If the scenarios differ too, it mixes "
+        "both.\n\n"
+        "| Assumption | Scenario | Compared with | Paired merge delta | Relative delta | Runs with more merges | "
+        "Undefined pairs |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            f"{runs(pair)} {_range(pair.absolute)} | {_range(pair.relative)} | {_probability(pair.more_merges)} | "
+            f"{_undefined(pair, pair.measure, pair.absolute.excluded)} |"
+            for pair in summary.comparisons
+        )
+        + "\n\nPaired deltas of other measures. A difference between two medians is not the change for any one "
+        "pull request, because each run completes its own set of them.\n\n"
+        "| Assumption | Scenario | Compared with | Measure | Paired delta | Undefined pairs |\n"
+        "| --- | --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            f"{runs(pair)} {markdown(measure)} ({COMPARED_MEASURES[measure]}) | {_range(stats)} | "
+            f"{_undefined(pair, measure, stats.excluded)} |"
+            for pair in summary.comparisons
+            for measure, stats in pair.other_measures.items()
+        )
+    )
+
+
 def _directions(summary: Summary) -> str:
-    """Compare each scenario's direction between sets; empty unless several sets ran it."""
-    directions: dict[str, dict[str, list[str]]] = {}
+    """Compare each pair of scenarios between sets; empty unless several sets ran one."""
+    found: dict[tuple[str, str], dict[str, list[str]]] = {}
+    mirrored: set[tuple[str, str]] = set()
     for pair in summary.comparisons:
-        if pair.scenario == "baseline":
+        (assumption, scenario), (other_assumption, other) = pair.sides
+        if assumption != other_assumption or scenario == other:
             continue
-        median = pair.absolute.median.value
+        key, median = (scenario, other), pair.absolute.median.value
+        if (other, scenario) in found:
+            key, median = (other, scenario), None if median is None else -median
+            mirrored.add(key)
         if median is None:
             direction = "undefined"
         elif median > 0:
@@ -243,24 +356,37 @@ def _directions(summary: Summary) -> str:
             direction = "fewer"
         else:
             direction = "unchanged"
-        directions.setdefault(pair.scenario, {}).setdefault(direction, []).append(markdown(pair.assumption))
-    if len({pair.assumption for pair in summary.comparisons}) < 2 or not directions:
+        names_found = found.setdefault(key, {}).setdefault(direction, [])
+        if markdown(assumption) not in names_found:
+            names_found.append(markdown(assumption))
+    directions = {key: sets for key, sets in found.items() if sum(map(len, sets.values())) > 1}
+    if not directions:
         return ""
 
-    def names(scenario: str, direction: str) -> str:
-        return ", ".join(directions[scenario].get(direction, ["-"]))
+    def names(key: tuple[str, str], direction: str) -> str:
+        return ", ".join(directions[key].get(direction, ["-"]))
+
+    def label(key: tuple[str, str]) -> str:
+        scenario, other = key
+        return markdown(scenario) if other == "baseline" else f"{markdown(scenario)} vs. {markdown(other)}"
 
     reversals = [
-        f"- Reversal: {markdown(scenario)} merges more than the baseline under {names(scenario, 'more')} "
-        f"and less under {names(scenario, 'fewer')}. Measure the inputs that differ between these sets, "
+        f"- Reversal: {markdown(scenario)} merges more than "
+        f"{'the baseline' if other == 'baseline' else markdown(other)} under {', '.join(sets['more'])} "
+        f"and less under {', '.join(sets['fewer'])}. Measure the inputs that differ between these sets, "
         "such as active review effort or requested-change rates, before relying on either direction."
-        for scenario, found in directions.items()
-        if "more" in found and "fewer" in found
+        for (scenario, other), sets in directions.items()
+        if "more" in sets and "fewer" in sets
     ]
     return (
         "\n\n### Direction across assumption sets\n\n"
         "Direction is the sign of the median paired merge delta above. It covers merge counts only, "
         "and a small median can change sign by chance."
+        + (
+            " A comparison declared the other way round counts with its sign reversed."
+            if mirrored & directions.keys()
+            else ""
+        )
         + (
             " Truncated runs are missing, so a direction can rest on few pairs; read the defined counts above."
             if summary.comparison_incomplete
@@ -270,15 +396,19 @@ def _directions(summary: Summary) -> str:
         "| Scenario | More merges | Fewer merges | Median unchanged | Undefined |\n"
         "| --- | --- | --- | --- | --- |\n"
         + "\n".join(
-            f"| {markdown(scenario)} | "
-            + " | ".join(names(scenario, direction) for direction in ("more", "fewer", "unchanged", "undefined"))
+            f"| {label(key)} | "
+            + " | ".join(names(key, direction) for direction in ("more", "fewer", "unchanged", "undefined"))
             + " |"
-            for scenario in directions
+            for key in directions
         )
         + "\n\n"
         + (
             "\n".join(reversals)
-            or "No scenario's median merge delta changes sign between assumption sets where it is defined."
+            or (
+                "No comparison in this table changes sign between assumption sets where its median is defined."
+                if ONLY_DECLARED_COMPARISONS in summary.limitations
+                else "No scenario's median merge delta changes sign between assumption sets where it is defined."
+            )
         )
     )
 
@@ -291,8 +421,8 @@ def render_report(
 ) -> str:
     """Read only saved artifacts. Never import a runner, fetch data or simulate."""
     with (results / "summary.json").open("rb") as source:
-        payload = source.read(_MAX_SUMMARY_BYTES + 1)
-    if len(payload) > _MAX_SUMMARY_BYTES:
+        payload = source.read(MAX_SUMMARY_BYTES + 1)
+    if len(payload) > MAX_SUMMARY_BYTES:
         raise ValueError("summary exceeds 16 MiB")
     summary = Summary.model_validate_json(payload)
     if validation_status is not None:
@@ -327,13 +457,7 @@ def render_report(
         "Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. "
         "Named assumption sets are not a probability distribution. All probabilities below are conditional "
         "on the model and the named assumption set. More merges is a direction, not a policy recommendation.\n\n"
-        "| Assumption | Scenario | Paired merge delta | Relative delta | Runs with more merges |\n"
-        "| --- | --- | --- | --- | --- |\n"
-        + "\n".join(
-            f"| {markdown(row.assumption)} | {markdown(row.scenario)} | {_range(row.absolute)} | "
-            f"{_range(row.relative)} | {_probability(row.more_merges)} |"
-            for row in summary.comparisons
-        )
+        + _comparisons(summary)
         + "\n\nBacklog threshold exceedance (strictly above the declared threshold):\n\n"
         + "\n".join(
             f"- {markdown(row.assumption)} / {markdown(row.scenario)} / {markdown(row.metric)}: "

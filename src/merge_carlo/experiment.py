@@ -26,7 +26,14 @@ from merge_carlo.reporting import render_report, write_report
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.engine import Abandonment, ReviewBypass, RevisionLoops
-from merge_carlo.simulation.runner import AssumptionSet, Experiment, Scenario, ServiceDistribution
+from merge_carlo.simulation.runner import (
+    AssumptionSet,
+    Experiment,
+    PairedRuns,
+    RunName,
+    Scenario,
+    ServiceDistribution,
+)
 from merge_carlo.validation import ValidationResult, render_fit_diagnostics
 
 _MAX_JSON_BYTES = 16 * 1024 * 1024
@@ -337,6 +344,13 @@ def build_experiment(
         trace_replications=execution.trace_replications,
         fixed_horizon_seconds=execution.fixed_horizon_seconds,
         backlog_threshold=execution.backlog_threshold,
+        # Sorted, so the order of comparisons in the file cannot reach an artifact.
+        comparisons=tuple(
+            sorted(
+                PairedRuns(RunName(**item.run.model_dump()), RunName(**item.compared_with.model_dump()))
+                for item in config.comparisons
+            )
+        ),
     )
 
 

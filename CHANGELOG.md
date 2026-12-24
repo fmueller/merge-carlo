@@ -15,6 +15,12 @@ Notable user-facing changes are recorded here using
   separately and names scenarios whose merge direction reverses. The file's effort
   replaces the model's for every origin. See
   [named assumption sets](docs/configuration.md#simulate-named-assumption-sets).
+- Choose which runs are compared: a `comparisons` list in a scenario file pairs any
+  two runs, across scenarios or assumption sets, by replication and with shared
+  random draws. The report then also compares arrivals, open work, queue length,
+  first-review and ready-to-merge time, and utilization, and says why a pair is
+  undefined. Files without the list keep their comparisons and report. See
+  [compare chosen runs](docs/configuration.md#compare-chosen-runs).
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
   same model bundle as the Python API, prints the evidence status and flags, and
   replaces an existing bundle only with `--overwrite`. Coverage, active review
@@ -34,6 +40,11 @@ Notable user-facing changes are recorded here using
 
 ### Changed
 
+- `simulate` refuses a run before it starts when its saved summary could become too
+  large to read. The limit is about 790 pairs of assumption set and scenario with
+  short names, down from 1,001. Each comparison now saves more measures, and the
+  check assumes the longest possible values, so it also refuses some runs that would
+  have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).
 - An invalid scenario or assumption file now names the file and its first
   problem, instead of only "invalid configuration". Assumption numbers must be
   numbers, as the exported schema already required: quoted numbers, `yes`

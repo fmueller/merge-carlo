@@ -33,3 +33,10 @@ Make the T-078 model runnable through `simulate` and `report`, so later integrat
 `src/merge_carlo/configuration.py`, `experiment.py`, `simulation/runner.py`, `artifacts.py`, `reporting.py`.
 
 ## Implementation Notes
+
+- T-088 set the rule for scenario and assumption file versions: `docs/configuration.md#when-a-file-version-changes`.
+- Saved comparisons: `Comparison` in `reporting.py`. Add a compared measure to `COMPARED_MEASURES` there; mark counts
+  as `count`, so that runs with different units are never subtracted.
+- Set `unit` on the runner's `CountSummary` to `batch` for runs whose arrivals and merges are batches, and keep it
+  in `ExperimentRun._record`, which rebuilds the summary for every replication. Count deltas then become undefined with
+  the reason `different_units`.

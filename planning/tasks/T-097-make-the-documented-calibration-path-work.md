@@ -41,3 +41,5 @@ A user cannot follow the calibration documentation from a collected dataset to a
 `docs/calibration.md`, `README.md`, `src/merge_carlo/inspection.py`, `tests/unit/documentation_test.py`.
 
 ## Implementation Notes
+
+- T-088 made the bundle limit depend on name lengths and restated it in `docs/artifacts.md` for 10 and 30 characters.

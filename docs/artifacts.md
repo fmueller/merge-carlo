@@ -54,8 +54,8 @@ No objects are pickled. Artifacts are:
 | `resolved-scenarios.json` | Entire resolved experiment, including baseline inputs, UTC bounds and elapsed durations; `demand_kinds` distinguishes additive from replacement transforms |
 | `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced |
 | `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations |
-| `paired-deltas.jsonl` | Per-replication all-work merge differences; relative difference is undefined for a zero baseline or truncated pair |
-| `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired merge summaries and event probabilities |
+| `paired-deltas.jsonl` | One row per comparison and replication: both runs, the all-work merge difference and the differences of the other compared measures, each with a reason when undefined. The relative merge difference is also undefined, as `zero_baseline`, when the compared-with run merged nothing |
+| `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired summaries of merges and the other compared measures, and event probabilities |
 | `summary.csv` | Long-form metric summaries with total, defined, excluded, median, central-90% bounds and undefined reason |
 | `report.md` | Deterministic six-section report, read from `summary.json` |
 | `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log |
@@ -91,14 +91,29 @@ claim more defined outcomes than usable runs (paired rows are checked against
 both sides), or that record truncation in a complete comparison. CSV rows keep
 per-metric total/defined/excluded counts and do not repeat this table.
 
-With several assumption sets, every table keeps one row per set and the report adds
-a direction table. A scenario reverses when its median paired merge delta is
-positive under one set and negative under another. The report names each reversal
-and suggests what to measure. It derives this from the saved comparisons, covers
-merge counts only, and does not test whether a small median could be chance. One
-bundle holds at most 1,001 pairs of assumption set and scenario, counting the
-baseline as a scenario. Names much longer than 30 characters lower that limit, and
-such a run fails only when it writes its summary.
+Each saved comparison names both runs. `assumption` and `scenario` name the first,
+`compared_with` the second, and every delta is the first minus the second.
+`absolute`, `relative` and `more_merges` hold the measure that `measure` names,
+which is always all-work merges. `other_measures` holds the paired deltas of
+`all_work.arrivals`, `wip_end`, `queue_time_average`, `first_review_median`,
+`ready_to_merge_median` and `review_utilization`. `undefined_reasons` counts, per
+measure, why pairs have no value: `engine_truncated` when either run was
+truncated, `different_units` for every pair when a count would mix units, or the
+reason of the run that has no value, such as `no_merges`. A relative delta that is
+undefined where the merge delta is not has the reason `zero_baseline`. `unit` in
+`replication_counts` says what each run counts. The reader rejects a defined count
+difference between runs with different units. [Declared
+comparisons](configuration.md#compare-chosen-runs) replace the default ones; the
+limitation `only_declared_comparisons` marks such a bundle, and its report shows
+both runs, the other measures and the undefined reasons.
+
+With several assumption sets, every table keeps one row per set and the report
+adds a direction table. It covers comparisons within a set that at least two sets
+declare, in either order. A scenario reverses when its median paired merge delta
+is positive under one set and negative under another. The report names each
+reversal and suggests what to measure. It derives this from the saved comparisons,
+covers merge counts only, and does not test whether a small median could be
+chance.
 
 Backlog exceedance and the share of paired runs with more merges use two-sided
 95% Wilson intervals. These estimate conditional run-event probabilities, not
@@ -114,11 +129,23 @@ show aggregates, not individuals. The reader rejects unknown schema versions,
 unknown contract fields, invalid counts/probability bounds/quantiles, and summary
 files larger than 16 MiB. It does not authenticate who produced an artifact.
 
+## Summary size limit
+
+`report` reads a `summary.json` of at most 16 MiB, so `simulate` refuses a run before
+it starts when its summary could be larger. With default comparisons, that allows
+about 790 pairs of assumption set and scenario, counting the baseline as a scenario,
+when names have 10 characters, and about 715 when they have 30. The check assumes the
+longest possible numbers and reasons, so it also refuses some runs that would have
+fitted. Version 0.1.1 had no such check: it accepted 1,000 scenarios, but could finish
+a run and then fail without saving anything.
+
 ## Reading older artifacts
 
 This rule covers the files that a later command reads: `model.json`,
 `validation.json`, `replay-evidence.json` and the experiment bundle. Scenario and
-assumption YAML files are inputs, not artifacts.
+assumption YAML files are inputs, not artifacts; [their own
+rule](configuration.md#when-a-file-version-changes) says when their version
+changes.
 
 1. merge-carlo reads every such file that a released version wrote, from v0.1.1
    on. The file `tests/unit/fixtures/bundle-v0.1.1.json` holds a model, results
@@ -152,7 +179,7 @@ assumption YAML files are inputs, not artifacts.
 5. New measurements and labels are saved in every run, whether or not the user
    declared anything new.
 
-Two planned changes show how to apply this:
+Two changes show how to apply this. The first is planned:
 
 - Overrides by origin: without an assumptions file, save nothing. With one, save the
   resolved probabilities and factor of all four origins in every set.

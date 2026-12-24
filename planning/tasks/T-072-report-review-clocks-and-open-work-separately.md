@@ -36,5 +36,7 @@ Add the first-decision clock, the ready-to-merge split and open work in progress
 
 - T-086 set the artifact and model version rule: `docs/artifacts.md#reading-older-artifacts` and
   `docs/artifacts.md#when-the-model-version-changes`.
-- `_MAX_SUMMARY_GROUPS` in `artifacts.py` assumes about 15 KB of `summary.json` per pair of assumption set and
-  scenario. Each new metric row adds about 290 bytes, so recompute the limit when you add metrics.
+- `_summary_size_bound` in `artifacts.py` derives the bundle limit from the saved metrics, so new metrics lower it by
+  themselves. Update the limits that `docs/artifacts.md` and `CHANGELOG.md` state.
+- Saved comparisons: `Comparison` in `reporting.py`. Add a compared measure to `COMPARED_MEASURES` there; mark counts
+  as `count`, so that runs with different units are never subtracted.

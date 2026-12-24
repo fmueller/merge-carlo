@@ -314,3 +314,57 @@ def test_report_names_reversals_between_assumption_sets(tmp_path: Path) -> None:
 
     path.write_text(compared({"baseline": {"high": 0, "low": 0}}).model_dump_json())
     assert "Direction across assumption sets" not in render_report(tmp_path)
+
+
+def test_directions_group_declared_comparisons_by_both_scenarios(tmp_path: Path) -> None:
+    data = compared({"load": {"high": -1, "low": 1}, "queue": {"high": 2, "low": 2}}).model_dump(mode="json")
+    data["limitations"] = ["only_declared_comparisons"]
+    for pair in data["comparisons"]:
+        if pair["scenario"] == "load":
+            pair["compared_with"] = {"assumption": pair["assumption"], "scenario": "queue"}
+    # A comparison across sets has no direction within one set.
+    data["comparisons"][3]["compared_with"] = {"assumption": "high", "scenario": "baseline"}
+    (tmp_path / "summary.json").write_text(json.dumps(data))
+    report = render_report(tmp_path)
+    assert "| load vs. queue | low | high | - | - |" in report
+    assert "Reversal: load merges more than queue under low and less under high." in report
+    directions = report.split("### Direction across assumption sets")[1].split("\n## ")[0]
+    assert "| queue" not in directions
+
+
+def test_directions_match_comparisons_declared_in_opposite_order(tmp_path: Path) -> None:
+    def report(medians: dict[str, dict[str, float | None]]) -> str:
+        data = compared(medians).model_dump(mode="json")
+        data["limitations"] = ["only_declared_comparisons"]
+        for pair in data["comparisons"]:
+            other = "queue" if pair["scenario"] == "load" else "load"
+            pair["compared_with"] = {"assumption": pair["assumption"], "scenario": other}
+        (tmp_path / "summary.json").write_text(json.dumps(data))
+        return render_report(tmp_path)
+
+    # The low set declares both orders, which is still one direction.
+    mirrored = report({"load": {"low": 1}, "queue": {"high": 1, "low": -1}})
+    assert "| load vs. queue | low | high | - | - |" in mirrored
+    assert "Reversal: load merges more than queue under low and less under high." in mirrored
+    assert "the other way round counts with its sign reversed" in mirrored
+    assert "Direction across assumption sets" not in report({"load": {"low": 1}, "queue": {"low": -1}})
+    # One set alone declares load vs. queue, both ways; the table shows only the pair that two sets share.
+    unshared = report({"load": {"low": 1}, "queue": {"low": -1}, "steady": {"high": 1, "low": 1}})
+    assert "| steady vs. load | high, low | - | - | - |" in unshared
+    assert "sign reversed" not in unshared
+    assert "No comparison in this table changes sign between assumption sets" in unshared
+
+
+@pytest.mark.parametrize(
+    "mutate,message",
+    [
+        (lambda pair: pair.update(compared_with={"assumption": "low", "scenario": "gone"}), "missing replication"),
+        (lambda pair: pair["other_measures"].update({"all_work.typo": pair["absolute"]}), "unknown compared measure"),
+        (lambda pair: pair.update(undefined_reasons={"all_work.merges": {"engine_truncated": 3}}), "undefined reasons"),
+    ],
+)
+def test_reject_inconsistent_saved_comparison(mutate: Callable[[dict[str, Any]], object], message: str) -> None:
+    data = fixture().model_dump(mode="json")
+    mutate(data["comparisons"][0])
+    with pytest.raises(ValidationError, match=message):
+        Summary.model_validate(data)
