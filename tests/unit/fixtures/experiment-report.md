@@ -15,7 +15,7 @@ Replication counts per assumption/scenario. An engine-truncated run contributes 
 
 ## Scenario comparison — SYNTHETIC
 
-Load-response metrics: run-level median [central 90% range], not pooled PR observations. Undefined runs are excluded explicitly; null is not zero. Review clocks and open work follow in their own tables.
+Load-response metrics: run-level median [central 90% range], not pooled PR observations. Undefined runs are excluded explicitly; null is not zero. Review clocks, open work and reviewer service follow in their own tables.
 
 | Assumption | Scenario | Population.metric | Median [5%, 95%]; defined/requested |
 | --- | --- | --- | --- |
@@ -62,6 +62,20 @@ Bypassed merges have no review start, so the clocks of reviewed merges leave the
 | low | load | all&#95;work | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) |
 | low | load | new&#95;ready | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) |
 
+### Work balance and reviewer service
+
+Both tables cover all work in the measurement window, including pull requests already open when it starts. In every run, open at the start plus arrivals, less merges and closures without merge, gives open at the end. The cells give the median [5%, 95%] over usable runs, which need not add up; the first section counts these runs. Work left open describes this window only; it does not show what happens later or what limits the flow.
+
+| Assumption | Scenario | Open at the start | Arrivals | Merges | Closed without merge | Open at the end |
+| --- | --- | --- | --- | --- | --- | --- |
+| low | load | null (not&#95;recorded) | null (not&#95;recorded) | 3 [1, 9] | null (not&#95;recorded) | null (not&#95;recorded) |
+
+All columns except utilization are in seconds. Queue wait adds up the time pull requests spend in the review queue during the window. Demanded service is the full assumed effort of every visit that enters the queue in the window, even if it does not finish there. Consumed service is the review done in the window, also for visits that entered earlier, so either can be larger. Service on repeat visits is the part of consumed service after a pull request's first visit. Utilization is consumed service divided by duty. Without duty it is undefined, but work still waits.
+
+| Assumption | Scenario | Queue wait | Duty | Utilization | Demanded service | Consumed service | Service on repeat visits |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| low | load | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) |
+
 ## Uncertainty and robustness — SYNTHETIC
 
 Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. Named assumption sets are not a probability distribution. All probabilities below are conditional on the model and the named assumption set. More merges is a direction, not a policy recommendation.
@@ -73,6 +87,14 @@ Monte Carlo estimation error is separate from run-to-run variation and assumptio
 Backlog threshold exceedance (strictly above the declared threshold):
 
 - low / load / all&#95;work&#46;backlog&#95;exceeded: 3/8; 0.375 [95% Wilson: 0.14, 0.69]
+
+### Merge difference per added arrival
+
+Each difference is the named run minus the run it is compared with. In each replication, the difference in all-work merges is divided by the difference in arrivals. This needs more arrivals in the window of the named run, and two runs that differ only in additive demand: same assumption set, duty and review bypass. Otherwise the pair is undefined. The value can be negative or above one, for example when work moves across the edges of the window. It is not a probability and does not count resolved issues. The cells give the median [5%, 95%] over the pairs defined for that column, so dividing the two differences need not give the last value.
+
+| Assumption | Scenario | Compared with | Merge difference | Arrival difference | Merge difference per added arrival | Undefined pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| low | load | low / baseline | null [null, null]; 0/10 defined | null (not&#95;recorded) | null (not&#95;recorded) | not&#95;recorded: 10 |
 
 ## Assumptions and data coverage — SYNTHETIC
 

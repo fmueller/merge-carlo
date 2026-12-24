@@ -228,9 +228,9 @@ runner enables it automatically using the run bounds, with configurable
 not learned service targets or safe thresholds.
 
 `result.metrics` and each runner side's `.metrics` contain `all_work` and
-`new_ready` dictionaries. A truncated run has no usable dictionary (`None`,
-explained by `engine_truncated`), even if it merged earlier work. No full
-transition trace is needed. Definitions are:
+`new_ready` dictionaries, and [`review_service`](#work-balance-and-reviewer-service).
+A truncated run has none of them (`None`, explained by `engine_truncated`), even if it
+merged earlier work. No full transition trace is needed. Definitions are:
 
 - All-work covers carry-in plus arrivals in `[start, end)`; work resolved
   before start is excluded. New-ready covers only arrivals in that window.
@@ -311,6 +311,47 @@ Without a sample, the reason is `no_completed_reviews`, `no_reviewed_merges` or
 `no_arrivals`. The clocks cover only completed first reviews or reviewed merges, so
 read them beside bypassed merges, abandonments and `wip_end`.
 
+### Work balance and reviewer service
+
+`review_service` holds four reviewer times in seconds. They cover all work in the
+window, including carry-in, and are saved once per run:
+
+- `duty_seconds` is the declared duty of all reviewers in the window.
+- `demanded_seconds` adds up the full effort of every visit that enters the review
+  queue in the window. A repeat visit counts again. A visit also counts if it does not
+  finish, or never starts because the pull request is abandoned. Bypassed reviews and
+  visits that were already queued when the window starts do not count. Above 1e300
+  seconds it is `None`, with the reason `exceeds_number_range`.
+- `consumed_seconds` is the service given in the window, also to visits that entered
+  the queue earlier. It can therefore be larger or smaller than demanded service.
+  Utilization is this value divided by duty.
+- `repeat_visit_seconds` is the part of consumed service given to the second and later
+  visits of a pull request.
+
+For example, one reviewer is on duty throughout a window from 50 to 140 seconds. A
+enters at 0 and needs 100 seconds; B enters at 60 and needs 120. Demanded service is
+120, and consumed service is 90. A run without duty consumes nothing and has no
+utilization, but its work still waits.
+
+The report shows these times beside the work balance. It describes one finite window.
+Open work that rises within it is not evidence of unlimited growth, and the tables do
+not identify what limits the flow.
+
+`merges_per_added_arrival` divides the all-work merge difference of a pair by its
+arrival difference, in each replication. Two extra merges for four extra arrivals give
+0.5. It can be negative or above one, for example when work moves across the edges of
+the window, or when added work delays other pull requests until they are abandoned. It
+is not a probability that an added pull request merges, and not a count of
+issues resolved. It has no value, with one of these reasons:
+
+- `engine_truncated` or `different_units`, when the merge difference has none.
+- `no_added_arrivals`, when the named run has no more arrivals in the window than the
+  run it is compared with, whatever else differs.
+- `unmatched_runs`, when the runs differ in more than additive demand: another
+  assumption set, duty, absences or review bypass, or replacement demand on either
+  side. Settings are compared as declared, so an absence or bypass that changes nothing
+  also counts as a difference.
+
 ### Run summaries
 
 `summarize_metrics` consumes one selected scalar per replication and returns its
@@ -323,7 +364,8 @@ reports use these summaries and add 95% Wilson intervals for run-level backlog
 exceedance and paired runs with more merges. Zero observed events do not imply
 certainty. Paired artifact deltas cover all-work merges, arrivals, open work at the
 end of the window, queue length,
-median first-review and ready-to-merge time, and utilization. A difference between
+median first-review and ready-to-merge time, utilization, and demanded and consumed
+review service. A difference between
 two run medians is not the change for any one pull request.
 
 Three kinds of uncertainty stay separate: random workflow variation under fixed

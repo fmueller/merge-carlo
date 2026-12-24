@@ -400,6 +400,8 @@ def run_fifo(
                             if bypass is not None and p.bypass_eligible and not p.bypass_audited:
                                 states[pr_id] = states[pr_id].transition(Event.REVIEW_BYPASSED, at=float(now))
                                 schedule(pr_id, now, coordination_seconds)
+                            elif meter is not None:
+                                meter.queued_visit(float(now), service_by_pr[pr_id])
             queue = sorted(
                 (p for p in states.values() if p.state is PullRequestState.QUEUED_FOR_REVIEW),
                 key=lambda p: (p.queue_entered_at, p.pr_id, p.revision),

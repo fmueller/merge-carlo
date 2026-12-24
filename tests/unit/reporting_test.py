@@ -98,6 +98,31 @@ def test_escape_all_markdown_syntax() -> None:
     assert markdown("word 012 @é") == "word 012 @é"
 
 
+def test_report_says_when_a_bundle_with_assumption_sets_did_not_save_overrides(tmp_path: Path) -> None:
+    data = fixture().model_dump(mode="json") | {"limitations": ["model_review_effort_replaced"]}
+    for overrides, shown in ((None, True), ([], False)):
+        (tmp_path / "summary.json").write_text(json.dumps(data | {"origin_assumptions": overrides}))
+        assert ("Overrides by origin: not&#95;recorded." in render_report(tmp_path)) is shown
+
+
+@pytest.mark.parametrize(
+    "entries,message",
+    [
+        ([{"effort_factor": -2}], "greater than 0"),
+        ([{"effort_factor": float("nan")}], "finite number"),
+        ([{"first_change_probability": 7}], "less than or equal to 1"),
+        ([{}], "must change a value"),
+        ([{"effort_factor": 2}, {"effort_factor": 3}], "one entry per simulated set and origin"),
+        ([{"effort_factor": 2, "assumption": "gone"}], "one entry per simulated set and origin"),
+    ],
+)
+def test_reject_inconsistent_saved_overrides(entries: list[dict[str, object]], message: str) -> None:
+    saved = [{"assumption": "low", "origin": "ai", **entry} for entry in entries]
+    data = fixture().model_dump(mode="json")
+    with pytest.raises(ValidationError, match=message):
+        Summary.model_validate(data | {"origin_assumptions": saved})
+
+
 def test_reproduction_requires_manual_reconstruction(tmp_path: Path) -> None:
     (tmp_path / "summary.json").write_text(fixture().model_dump_json())
     assert "Reconstruct an Experiment manually" in render_report(tmp_path)
@@ -413,6 +438,17 @@ def test_directions_match_comparisons_declared_in_opposite_order(tmp_path: Path)
         (lambda pair: pair.update(compared_with={"assumption": "low", "scenario": "gone"}), "missing replication"),
         (lambda pair: pair["other_measures"].update({"all_work.typo": pair["absolute"]}), "unknown compared measure"),
         (lambda pair: pair.update(undefined_reasons={"all_work.merges": {"engine_truncated": 3}}), "undefined reasons"),
+        (
+            lambda pair: pair.update(merges_per_added_arrival=fixture().model_dump(mode="json")["rows"][0]["summary"]),
+            "need a defined merge difference",
+        ),
+        (
+            lambda pair: pair.update(
+                merges_per_added_arrival=fixture().model_dump(mode="json")["rows"][0]["summary"],
+                absolute=fixture().model_dump(mode="json")["rows"][0]["summary"],
+            ),
+            "need a defined arrival difference",
+        ),
     ],
 )
 def test_reject_inconsistent_saved_comparison(mutate: Callable[[dict[str, Any]], object], message: str) -> None:

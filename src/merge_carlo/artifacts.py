@@ -19,9 +19,11 @@ from merge_carlo import __version__
 from merge_carlo.reporting import (
     COMPARED_MEASURES,
     MAX_SUMMARY_BYTES,
+    MERGES_PER_ADDED_ARRIVAL,
     MODEL_EFFORT_REPLACED,
     ONLY_DECLARED_COMPARISONS,
     Comparison,
+    OriginAssumptions,
     Probability,
     ReplicationCount,
     RunIdentity,
@@ -32,9 +34,17 @@ from merge_carlo.reporting import (
     write_report,
 )
 from merge_carlo.reporting import Evidence as Evidence
-from merge_carlo.simulation.arrivals import AdditiveAI
-from merge_carlo.simulation.metrics import HorizonShare, Metric, MetricDictionary, MetricSummary, summarize_metrics
-from merge_carlo.simulation.runner import Experiment, PairedRuns, RunName, run_experiment
+from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
+from merge_carlo.simulation.metrics import (
+    HorizonShare,
+    Metric,
+    MetricDictionary,
+    MetricSummary,
+    ReviewService,
+    RunMetrics,
+    summarize_metrics,
+)
+from merge_carlo.simulation.runner import Experiment, PairedRuns, RunName, Scenario, run_experiment
 
 # "When the model version changes" in docs/artifacts.md says when to raise this.
 MODEL_VERSION = "fifo-v0.1"
@@ -104,6 +114,21 @@ def _metrics(dictionary: MetricDictionary | None) -> dict[str, Metric]:
     return values
 
 
+def _run_metrics(metrics: RunMetrics | None) -> dict[str, Metric]:
+    """Name every saved measure of one run; a truncated run has none of them."""
+    values = {
+        f"{level}.{name}": sample
+        for level in ("all_work", "new_ready")
+        for name, sample in _metrics(None if metrics is None else getattr(metrics, level)).items()
+    }
+    for field in fields(ReviewService):
+        value = None if metrics is None else getattr(metrics.review_service, field.name)
+        values[f"review_service.{field.name}"] = (
+            value if isinstance(value, Metric) else Metric(value, "engine_truncated" if metrics is None else None)
+        )
+    return values
+
+
 def _paired_runs(experiment: Experiment) -> list[PairedRuns]:
     if experiment.comparisons:
         return sorted(experiment.comparisons)
@@ -140,6 +165,46 @@ def _relative(absolute: Metric, other: Metric) -> Metric:
     return Metric(absolute.value / other.value) if other.value else Metric(None, "zero_baseline")
 
 
+def _only_demand_added(experiment: Experiment, pair: PairedRuns) -> bool:
+    """Whether the sides share every assumption and input except additive demand."""
+    scenarios = {scenario.name: scenario for scenario in (Scenario("baseline"), *experiment.scenarios)}
+    run, other = (scenarios[side.scenario] for side in (pair.run, pair.compared_with))
+
+    def capacity(scenario: Scenario) -> tuple[object, ...]:
+        # A scenario may repeat the calendar it would use anyway.
+        return {**dict(experiment.calendars), **dict(scenario.calendars)}, dict(scenario.absences), scenario.bypass
+
+    return (
+        pair.run.assumption == pair.compared_with.assumption
+        and not any(isinstance(scenario.demand, ReplacementAI) for scenario in (run, other))
+        and capacity(run) == capacity(other)
+    )
+
+
+def _per_added_arrival(merges: Metric, arrivals: Metric, *, matched: bool) -> Metric:
+    if merges.value is None or arrivals.value is None:
+        return merges
+    if arrivals.value <= 0:
+        return Metric(None, "no_added_arrivals")
+    return Metric(merges.value / arrivals.value) if matched else Metric(None, "unmatched_runs")
+
+
+def _origin_assumptions(experiment: Experiment) -> list[OriginAssumptions]:
+    """List the values that differ from the shared ones; a neutral override changes nothing."""
+    found = []
+    for item in sorted(experiment.assumptions, key=lambda item: item.name):
+        shared = {
+            "effort_factor": 1,
+            "first_change_probability": item.loops.first_change_probability,
+            "repeat_change_probability": item.loops.repeat_change_probability,
+        }
+        for override in item.origin_overrides or ():
+            changed = {name: getattr(override, name) for name in shared if getattr(override, name) != shared[name]}
+            if changed:
+                found.append(OriginAssumptions(assumption=item.name, origin=override.origin, **changed))
+    return found
+
+
 def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
     """Return a size that summary.json cannot exceed, whatever the runs measure."""
 
@@ -163,13 +228,12 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
         SummaryRow.model_construct(
             assumption="",
             scenario="",
-            metric=f"{level}.{name}",
+            metric=metric_name,
             summary=stats,
-            event_probability=probability if name == "backlog_exceeded" else None,
+            event_probability=probability if metric_name.endswith(".backlog_exceeded") else None,
             undefined_reasons=reasons,
         )
-        for level in ("all_work", "new_ready")
-        for name in _metrics(None)
+        for metric_name in _run_metrics(None)
     ] + [
         ReplicationCount.model_construct(
             assumption="", scenario="", requested=count, usable=count, engine_truncated=count
@@ -183,7 +247,11 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
         relative=stats,
         more_merges=probability,
         other_measures=dict.fromkeys(COMPARED_MEASURES, stats),
-        undefined_reasons=dict.fromkeys(("all_work.merges", *COMPARED_MEASURES), reasons),
+        merges_per_added_arrival=stats,
+        undefined_reasons={
+            **dict.fromkeys(("all_work.merges", *COMPARED_MEASURES), reasons),
+            MERGES_PER_ADDED_ARRIVAL: {"engine_truncated": count, "no_added_arrivals": count, "unmatched_runs": count},
+        },
     )
     sets = [assumption.name for assumption in experiment.assumptions]
     scenarios = ["baseline", *(scenario.name for scenario in experiment.scenarios)]
@@ -194,6 +262,7 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
         + len(per_run) * (len(scenarios) * names(sets) + len(sets) * names(scenarios))
         + len(pairs) * size(comparison.model_dump(mode="json"))
         + names([name for side in sides for name in (side.assumption, side.scenario)])
+        + sum(size(item.model_dump(mode="json")) for item in _origin_assumptions(experiment))
         + size(evidence.model_dump(mode="json"))
         + 10_000  # the remaining keys and the limitation codes
     )
@@ -296,10 +365,8 @@ def _bundle(
             for scenario, counts in sides:
                 if counts.engine_truncated:
                     limitations.add("engine_truncated")
-                for level in ("all_work", "new_ready"):
-                    dictionary = getattr(counts.metrics, level) if counts.metrics is not None else None
-                    for name, sample in _metrics(dictionary).items():
-                        values[(row.assumption_id, scenario, f"{level}.{name}")].append(sample)
+                for name, sample in _run_metrics(counts.metrics).items():
+                    values[(row.assumption_id, scenario, name)].append(sample)
             limitations.update(limit.split(":", 1)[0] for limit in row.limitations)
             if row.trace is not None:
                 _line(
@@ -348,9 +415,17 @@ def _bundle(
                     _relative(delta, other)
                     for delta, other in zip(absolute, values[*other_key, "all_work.merges"], strict=True)
                 ]
-                paired.append((pair, deltas, relative))
+                matched = _only_demand_added(experiment, pair)
+                per_arrival = [
+                    _per_added_arrival(merges, arrivals, matched=matched)
+                    for merges, arrivals in zip(absolute, deltas["all_work.arrivals"], strict=True)
+                ]
+                paired.append((pair, deltas, relative, per_arrival))
                 defined = [delta.value for delta in absolute if delta.value is not None]
-                undefined = {measure: _reasons(samples) for measure, samples in deltas.items()}
+                undefined = {
+                    measure: _reasons(samples)
+                    for measure, samples in {**deltas, MERGES_PER_ADDED_ARRIVAL: per_arrival}.items()
+                }
                 comparisons.append(
                     Comparison(
                         assumption=pair.run.assumption,
@@ -360,11 +435,12 @@ def _bundle(
                         relative=summarize_metrics(relative),
                         more_merges=wilson(sum(value > 0 for value in defined), len(defined)),
                         other_measures={measure: summarize_metrics(deltas[measure]) for measure in COMPARED_MEASURES},
+                        merges_per_added_arrival=summarize_metrics(per_arrival),
                         undefined_reasons={measure: reasons for measure, reasons in undefined.items() if reasons},
                     )
                 )
             for replication in range(experiment.replications):
-                for pair, deltas, relative in paired:
+                for pair, deltas, relative, per_arrival in paired:
                     _line(
                         output,
                         {
@@ -379,6 +455,7 @@ def _bundle(
                             "other_measures": {
                                 measure: asdict(deltas[measure][replication]) for measure in COMPARED_MEASURES
                             },
+                            MERGES_PER_ADDED_ARRIVAL: asdict(per_arrival[replication]),
                         },
                     )
     summary = Summary(
@@ -399,6 +476,7 @@ def _bundle(
         ],
         rows=rows,
         comparisons=comparisons,
+        origin_assumptions=_origin_assumptions(experiment),
     )
     _write(stage / "summary.json", summary.model_dump(mode="json"))
     with (stage / "summary.csv").open("w", encoding="utf-8", newline="") as output:

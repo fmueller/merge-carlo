@@ -8,11 +8,13 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.metrics import Metric, MetricSummary, WorkUnit
 
 MAX_SUMMARY_BYTES = 16 * 1024 * 1024
 MODEL_EFFORT_REPLACED = "model_review_effort_replaced"
 ONLY_DECLARED_COMPARISONS = "only_declared_comparisons"
+MERGES_PER_ADDED_ARRIVAL = "merges_per_added_arrival"
 # Measures compared besides merges, and what a difference is in. Counts need the same work unit on both sides.
 COMPARED_MEASURES: dict[str, Literal["count", "seconds", "share"]] = {
     "all_work.arrivals": "count",
@@ -21,6 +23,8 @@ COMPARED_MEASURES: dict[str, Literal["count", "seconds", "share"]] = {
     "all_work.first_review_median": "seconds",
     "all_work.ready_to_merge_median": "seconds",
     "all_work.review_utilization": "share",
+    "review_service.demanded_seconds": "seconds",
+    "review_service.consumed_seconds": "seconds",
 }
 
 # Label, saved name without its `_median` or `_p95` ending, and the saved count of its sample.
@@ -144,6 +148,8 @@ class Comparison(Contract):
     relative: MetricSummary
     more_merges: Probability
     other_measures: dict[str, MetricSummary] = {}
+    # Merge difference over arrival difference. Older files lack it; the report then says `not_recorded`.
+    merges_per_added_arrival: MetricSummary | None = None
     undefined_reasons: dict[str, dict[str, int]] = {}
 
     @property
@@ -159,6 +165,13 @@ class Comparison(Contract):
         if self.other_measures.keys() - COMPARED_MEASURES.keys():
             raise ValueError("unknown compared measure")
         measures = {self.measure: self.absolute, **self.other_measures}
+        if self.merges_per_added_arrival is not None:
+            if self.merges_per_added_arrival.defined > self.absolute.defined:
+                raise ValueError("merges per added arrival need a defined merge difference")
+            arrivals = self.other_measures.get("all_work.arrivals")
+            if self.merges_per_added_arrival.defined > (arrivals.defined if arrivals else 0):
+                raise ValueError("merges per added arrival need a defined arrival difference")
+            measures[MERGES_PER_ADDED_ARRIVAL] = self.merges_per_added_arrival
         for measure, reasons in self.undefined_reasons.items():
             if measure not in measures or not _accounts(reasons, measures[measure]):
                 raise ValueError("undefined reasons must account for every excluded pair")
@@ -182,6 +195,31 @@ class ReplicationCount(Contract):
         return self
 
 
+class OriginAssumptions(Contract):
+    """Values one set gives pull requests of one origin; None keeps the value all origins share."""
+
+    assumption: str
+    origin: WorkOrigin
+    effort_factor: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    first_change_probability: float | None = Field(default=None, ge=0, le=1)
+    repeat_change_probability: float | None = Field(default=None, ge=0, le=1)
+
+    @property
+    def overridden(self) -> list[str]:
+        values = (
+            ("active effort per visit x", self.effort_factor),
+            ("first requested-change probability", self.first_change_probability),
+            ("repeat requested-change probability", self.repeat_change_probability),
+        )
+        return [f"{label} {_number(value)}" for label, value in values if value is not None]
+
+    @model_validator(mode="after")
+    def check_overridden(self) -> Self:
+        if not self.overridden:
+            raise ValueError("an override must change a value")
+        return self
+
+
 class Summary(Contract):
     evidence: Evidence
     requested_replications: int = Field(gt=0, strict=True)
@@ -190,6 +228,8 @@ class Summary(Contract):
     replication_counts: list[ReplicationCount]
     rows: list[SummaryRow]
     comparisons: list[Comparison]
+    # None in older files, which did not save whether a set overrides anything.
+    origin_assumptions: list[OriginAssumptions] | None = None
 
     @model_validator(mode="after")
     def check_replication_counts(self) -> Self:
@@ -215,6 +255,9 @@ class Summary(Contract):
                 raise ValueError("missing replication counts")
             if outcomes > usable[key]:
                 raise ValueError("defined outcomes exceed usable replications")
+        overridden = [(item.assumption, item.origin) for item in self.origin_assumptions or ()]
+        if len(set(overridden)) != len(overridden) or {name for name, _ in overridden} - {name for name, _ in usable}:
+            raise ValueError("overrides need one entry per simulated set and origin")
         units = {(count.assumption, count.scenario): count.unit for count in self.replication_counts}
         for pair in self.comparisons:
             first, second = pair.sides
@@ -237,7 +280,8 @@ class Summary(Contract):
         summaries.extend(
             stats
             for pair in self.comparisons
-            for stats in (pair.absolute, pair.relative, *pair.other_measures.values())
+            for stats in (pair.absolute, pair.relative, pair.merges_per_added_arrival, *pair.other_measures.values())
+            if stats is not None
         )
         for stats in summaries:
             if (
@@ -317,6 +361,10 @@ def _causes(reasons: dict[str, int], excluded: int) -> list[str]:
     return [f"{markdown(reason)}: {count}" for reason, count in sorted(reasons.items())]
 
 
+def _cell(stats: MetricSummary | None) -> str:
+    return f"null ({markdown('not_recorded')})" if stats is None else _interval(stats)
+
+
 def _clocks(summary: Summary) -> str:
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
     populations = [
@@ -329,9 +377,7 @@ def _clocks(summary: Summary) -> str:
 
     def cells(run: tuple[str, str], level: str, names: tuple[str, ...]) -> str:
         found = [rows.get((*run, f"{level}.{name}")) for name in names]
-        return " | ".join(
-            f"null ({markdown('not_recorded')})" if row is None else _interval(row.summary) for row in found
-        )
+        return " | ".join(_cell(None if row is None else row.summary) for row in found)
 
     def undefined(run: tuple[str, str], metric: str) -> str:
         total = summary.requested_replications
@@ -375,6 +421,59 @@ def _clocks(summary: Summary) -> str:
             + cells(run, level, ("reviewed_merges", "unreviewed_merges", "abandonments", "wip_end", "wip_time_average"))
             + " |"
             for run, level in populations
+        )
+    )
+
+
+def _workload(summary: Summary) -> str:
+    rows = {(row.assumption, row.scenario, row.metric): row.summary for row in summary.rows}
+    runs = dict.fromkeys((row.assumption, row.scenario) for row in summary.rows)
+    if not runs:
+        return ""
+
+    def table(columns: tuple[tuple[str, str], ...]) -> str:
+        return (
+            f"| Assumption | Scenario | {' | '.join(label for label, _ in columns)} |\n"
+            f"| --- | --- |{' --- |' * len(columns)}\n"
+            + "\n".join(
+                f"| {markdown(assumption)} | {markdown(scenario)} | "
+                + " | ".join(_cell(rows.get((assumption, scenario, metric))) for _, metric in columns)
+                + " |"
+                for assumption, scenario in runs
+            )
+        )
+
+    return (
+        "\n\n### Work balance and reviewer service\n\n"
+        "Both tables cover all work in the measurement window, including pull requests already open when it starts. "
+        "In every run, open at the start plus arrivals, less merges and closures without merge, gives open at the "
+        "end. The cells give the median [5%, 95%] over usable runs, which need not add up; the first section counts "
+        "these runs. Work left open describes this window only; it does not show what happens later or what limits "
+        "the flow.\n\n"
+        + table(
+            (
+                ("Open at the start", "all_work.wip_start"),
+                ("Arrivals", "all_work.arrivals"),
+                ("Merges", "all_work.merges"),
+                ("Closed without merge", "all_work.abandonments"),
+                ("Open at the end", "all_work.wip_end"),
+            )
+        )
+        + "\n\nAll columns except utilization are in seconds. Queue wait adds up the time pull requests spend in the "
+        "review queue during the window. Demanded service is the full assumed effort of every visit that enters the "
+        "queue in the window, even if it does not finish there. Consumed service is the review done in the window, "
+        "also for visits that entered earlier, so either can be larger. Service on repeat visits is the part of "
+        "consumed service after a pull request's first visit. Utilization is consumed service divided by duty. "
+        "Without duty it is undefined, but work still waits.\n\n"
+        + table(
+            (
+                ("Queue wait", "all_work.queue_wait_seconds"),
+                ("Duty", "review_service.duty_seconds"),
+                ("Utilization", "all_work.review_utilization"),
+                ("Demanded service", "review_service.demanded_seconds"),
+                ("Consumed service", "review_service.consumed_seconds"),
+                ("Service on repeat visits", "review_service.repeat_visit_seconds"),
+            )
         )
     )
 
@@ -425,6 +524,51 @@ def _comparisons(summary: Summary) -> str:
             f"{_undefined(pair, measure, stats.excluded)} |"
             for pair in summary.comparisons
             for measure, stats in pair.other_measures.items()
+        )
+    )
+
+
+def _added_arrivals(summary: Summary) -> str:
+    if not summary.comparisons:
+        return ""
+
+    def row(pair: Comparison) -> str:
+        (assumption, scenario), (other_assumption, other) = pair.sides
+        arrivals = pair.other_measures.get("all_work.arrivals")
+        ratio = pair.merges_per_added_arrival
+        excluded = pair.absolute.total if ratio is None else ratio.excluded
+        return (
+            f"| {markdown(assumption)} | {markdown(scenario)} | {markdown(other_assumption)} / {markdown(other)} | "
+            + " | ".join(_cell(None) if stats is None else _range(stats) for stats in (pair.absolute, arrivals, ratio))
+            + f" | {_undefined(pair, MERGES_PER_ADDED_ARRIVAL, excluded)} |"
+        )
+
+    return (
+        "\n\n### Merge difference per added arrival\n\n"
+        "Each difference is the named run minus the run it is compared with. In each replication, the difference in "
+        "all-work merges is divided by the difference in arrivals. This needs more arrivals in the window of the named "
+        "run, and two runs that differ only in additive demand: same assumption set, duty and review bypass. Otherwise "
+        "the pair is undefined. The value can be negative or above one, for example when work moves across the edges "
+        "of the window. It is not a probability and does not count resolved issues. The cells give the median "
+        "[5%, 95%] over the pairs defined for that column, so dividing the two differences need not give the last "
+        "value.\n\n"
+        "| Assumption | Scenario | Compared with | Merge difference | Arrival difference | "
+        "Merge difference per added arrival | Undefined pairs |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n" + "\n".join(row(pair) for pair in summary.comparisons)
+    )
+
+
+def _overrides(summary: Summary) -> str:
+    if summary.origin_assumptions is None and MODEL_EFFORT_REPLACED in summary.limitations:
+        return f"\n\nOverrides by origin: {markdown('not_recorded')}. See resolved-scenarios.json."
+    if not summary.origin_assumptions:
+        return ""
+    return (
+        "\n\nThese assumption sets change review effort or requested changes for pull requests of a declared origin. "
+        "The values are assumed, and have no effect in a run without pull requests of that origin:\n\n"
+        + "\n".join(
+            f"- {markdown(item.assumption)}, {markdown(item.origin)}: {', '.join(item.overridden)}"
+            for item in summary.origin_assumptions
         )
     )
 
@@ -540,16 +684,17 @@ def render_report(
         f"## Scenario comparison — {label}\n\n"
         "Load-response metrics: run-level median [central 90% range], not pooled PR observations. "
         "Undefined runs are excluded explicitly; null is not zero. "
-        "Review clocks and open work follow in their own tables.\n\n"
+        "Review clocks, open work and reviewer service follow in their own tables.\n\n"
         "| Assumption | Scenario | Population.metric | Median [5%, 95%]; defined/requested |\n"
         "| --- | --- | --- | --- |\n"
         + "\n".join(
             f"| {markdown(row.assumption)} | {markdown(row.scenario)} | "
             f"{markdown(row.metric)} | {_range(row.summary)} |"
             for row in summary.rows
-            if row.metric.split(".", 1)[-1] not in clocked
+            if row.metric.split(".", 1)[-1] not in clocked and not row.metric.startswith("review_service.")
         )
-        + _clocks(summary),
+        + _clocks(summary)
+        + _workload(summary),
         f"## Uncertainty and robustness — {label}\n\n"
         "Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. "
         "Named assumption sets are not a probability distribution. All probabilities below are conditional "
@@ -562,12 +707,14 @@ def render_report(
             for row in summary.rows
             if row.event_probability is not None
         )
+        + _added_arrivals(summary)
         + _directions(summary),
         f"## Assumptions and data coverage — {label}\n\n"
         f"Training cutoff: {markdown(summary.evidence.training_cutoff or 'not supplied')}. "
         "See model-card.json for provenance and resolved-scenarios.json for exact parameters, calendars, "
         "local timezone and UTC bounds. Effort is assumed active service, never observed elapsed delay.\n\n"
-        + "\n".join(f"- {markdown(limit)}" for limit in summary.limitations),
+        + "\n".join(f"- {markdown(limit)}" for limit in summary.limitations)
+        + _overrides(summary),
         f"## Interpretation — {label}\n\n"
         "The model covers CI-before-review, one-required-review, a central FIFO queue and declared duty. "
         "It does not emulate branch protection. Latencies are completion-conditioned; read them alongside "

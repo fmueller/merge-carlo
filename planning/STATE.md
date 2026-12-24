@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-24T12:06:11Z"
+updated_at: "2026-12-24T14:09:18Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -11,8 +11,8 @@ blockers:
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
     - 'T-103-bound-weekly-mutation-runtime: Needs the maintainer to choose the remedy (longer limit, split run, or a faster mutmut release), and acceptance needs a hosted run of the merged v0.2.0 code.'
-next_action: 'Start task T-074-compare-added-arrivals-with-changed-effort-per: Compare added arrivals with changed effort per visit'
-last_verification_result: pass for T-073-override-review-effort-and-rework-by-declared at 2026-12-24T11:55:41Z
+next_action: Resolve blocker on T-103-bound-weekly-mutation-runtime
+last_verification_result: pass for T-074-compare-added-arrivals-with-changed-effort-per at 2026-12-24T14:09:18Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -41,11 +41,11 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-073-override-review-effort-and-rework-by-declared at 2026-12-24T11:55:41Z
+- pass for T-074-compare-added-arrivals-with-changed-effort-per at 2026-12-24T14:09:18Z
 
 ## Next Action
 
-- Start task T-074-compare-added-arrivals-with-changed-effort-per: Compare added arrivals with changed effort per visit
+- Resolve blocker on T-103-bound-weekly-mutation-runtime
 
 ## Relevant Artifacts
 
@@ -57,8 +57,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 27
+- todo: 26
 - in_progress: 0
-- completed: 73
+- completed: 74
 - blocked: 4
 - cancelled: 0
