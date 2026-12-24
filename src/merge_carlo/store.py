@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import stat
@@ -21,6 +22,7 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     ValidationError,
@@ -74,6 +76,7 @@ class WorkspaceKey:
 
 
 Identifier = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
+DismissedState = Literal["approved", "changes_requested", "commented"]
 Count = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
 Timestamp = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezone(UTC))]
 Sha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")]
@@ -187,12 +190,23 @@ class _Review(_Projection):
     commit_id: Sha | None = None
 
 
+def _decimal(value: object) -> object:
+    return int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value) else value
+
+
+class _DismissedReview(_Projection):
+    # GitHub's event page documents this ID as a string, its endpoint schema as an integer.
+    review_id: Annotated[Identifier | None, BeforeValidator(_decimal)] = None
+    state: DismissedState | None = None
+
+
 class _Event(_Projection):
     id: Identifier
     event: Literal["ready_for_review", "converted_to_draft", "closed", "reopened", "merged", "review_dismissed"]
     created_at: Timestamp
     actor: _Actor | None = None
     commit_id: Sha | None = None
+    dismissed_review: _DismissedReview | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _CI(_Projection):
@@ -263,7 +277,9 @@ def project_observation(kind: Kind, raw: dict[str, object]) -> dict[str, object]
     try:
         return _MODELS[kind].model_validate(raw).model_dump(mode="json")
     except ValidationError:
-        raise StoreError("invalid projected observation") from None
+        pass
+    # Raised outside the handler, so the error does not reference the rejected input.
+    raise StoreError("invalid projected observation")
 
 
 # Only these source-owned identifiers are interpolated in SQL; every value is bound.

@@ -11,7 +11,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from merge_carlo.store import Count, Identifier, Kind, Manifest, Reason, Sha, Status
+from merge_carlo.store import Count, DismissedState, Identifier, Kind, Manifest, Reason, Sha, Status
 
 
 class InspectionError(ValueError):
@@ -92,12 +92,18 @@ class _StoredReview(_StoredModel):
     commit_id: Sha | None = None
 
 
+class _StoredDismissedReview(_StoredModel):
+    review_id: Identifier | None = None
+    state: DismissedState | None = None
+
+
 class _StoredEvent(_StoredModel):
     id: Identifier
     event: Literal["ready_for_review", "converted_to_draft", "closed", "reopened", "merged", "review_dismissed"]
     created_at: AwareDatetime
     actor: _StoredActor | None = None
     commit_id: Sha | None = None
+    dismissed_review: _StoredDismissedReview | None = None
 
 
 class _StoredCI(_StoredModel):

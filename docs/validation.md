@@ -68,7 +68,8 @@ and the reviewer names from your scenario file.
 The fitting interval is `[analysis start, cutoff)` and the validation interval is
 `[cutoff, analysis end)`, both taken from the collection. An event exactly at the
 cutoff belongs to validation. Collect datasets made with version 0.1.1 or earlier
-again first: they lack conversions to draft, which the command cannot detect.
+again first: they lack conversions to draft and the original decisions of dismissed
+reviews, which the command cannot detect.
 
 A dataset is usually collected after both intervals. The command rebuilds what
 source event times prove was known at the cutoff: creation, submission, merge,
@@ -80,14 +81,14 @@ or does not retain:
   an outcome seen after the cutoff. Readiness is therefore an observed
   `ready_for_review` event, the declared `created_at_proxy`, or unknown.
 - Coverage counts and evidence flags describe only the fitting interval.
-- A dismissed review keeps its submission time as a completed review. The dataset
-  does not retain its original decision, so it leaves requested-change prevalence.
+- An approval or change request dismissed before the cutoff keeps its submission time
+  as a completed review, but its withdrawn decision leaves requested-change prevalence.
+  One dismissed at or after the cutoff keeps its decision. See
+  [dismissed reviews](feature-builder.md#dismissed-reviews).
 
-Two later changes can still reach the fit, because a collection keeps only their
-result. A review dismissed after the cutoff leaves the prevalence and its decision
-count, which can change an evidence flag. An account deleted after the cutoff can
-leave a pull request without an author, or a review without a reviewer, which
-removes it from fitting, benchmark and arrivals.
+A later account deletion can still reach the fit, because a collection keeps only its
+result. It can leave a pull request without an author, or a review without a reviewer,
+which removes it from fitting, benchmark and arrivals.
 
 Replay arrivals carry only ID, author, declared origin and readiness time.
 Reopened pull requests and repeated draft cycles stay in the arrivals and the

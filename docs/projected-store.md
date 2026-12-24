@@ -47,19 +47,31 @@ SQL binds all values; interpolated table names come only from source constants.
 Only typed allowlisted fields survive projection: numeric immutable IDs, PR
 numbers, constrained states, UTC timestamps, actor pseudonyms/kinds, commit SHA
 identifiers, PR change counts, CI status/conclusion and readiness/origin fields
-with provenance basis. Missing optional fields remain null. Raw titles, bodies,
-descriptions, diffs, patches, commit messages, emails, logins, avatars, URLs and
-check output are not stored. Invalid retained fields reject the entire save with
-a static `StoreError`; they do not become missing observations. Config metadata
-rejects extra fields and hides input values in validation-error text.
+with provenance basis. A `review_dismissed` event also keeps the ID and the
+original state of the dismissed review, and nothing else about it. Missing
+optional fields remain null. Raw titles, bodies, descriptions, diffs, patches,
+commit messages, emails, logins, avatars, URLs and check output are not stored.
+Invalid retained fields reject the entire save with a static `StoreError`; they
+do not become missing observations. Config metadata rejects extra fields and
+hides input values in validation-error text.
 
 Lifecycle projections accept ready/draft, closed/reopened, merged, and
 review-dismissed events. The collector selects supported event records; an
-unsupported event cannot silently produce a complete empty history. CI inputs
-are check-run shaped. Collection persists one derived attribution feature per
-PR with readiness time, basis and policy; declared origin and resolution basis;
-and mechanistic-fit eligibility with an explicit exclusion reason. Unknown
-origin is never inferred from actor kind.
+unsupported event cannot silently produce a complete empty history. A dismissal
+may hold `dismissed_review` with `review_id` and `state`, which is `approved`,
+`changes_requested` or `commented`. GitHub's documentation gives the ID as a
+string in one place and an integer in another; it is stored as an integer. The
+dismissal message and commit are dropped. An event without the object is stored
+without the field, so the content hash of an older dataset does not change.
+Older versions of merge-carlo cannot read a dataset with the field. Any other
+state or ID is invalid, which the collector records as a `partial` lifecycle
+collection. That pull request is then not used for fitting, even if the
+dismissal is dated after the cutoff. `prepare-validation` rejects the dataset,
+and the live workflow script reports the repository as blocked. CI inputs are
+check-run shaped. Collection persists one derived attribution feature per PR
+with readiness time, basis and policy; declared origin and resolution basis; and
+mechanistic-fit eligibility with an explicit exclusion reason. Unknown origin is
+never inferred from actor kind.
 
 ## Atomicity and semantic hashes
 

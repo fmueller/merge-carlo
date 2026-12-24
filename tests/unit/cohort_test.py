@@ -3,6 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 from typing import cast
+from uuid import UUID
 
 import httpx
 import pytest
@@ -10,7 +11,8 @@ import pytest
 from merge_carlo.attribution import AttributionConfig, OriginDeclaration
 from merge_carlo.cohort import _batch, collect_cohort
 from merge_carlo.github import Collection, GitHubTransport, TransportLimits
-from merge_carlo.store import ProjectedStore, StoreError, WorkspaceKey
+from merge_carlo.inspection import read_dataset
+from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey, project_observation
 
 pytestmark = pytest.mark.unit
 START = datetime.fromisoformat("2026-01-01T00:00:00Z")
@@ -334,3 +336,64 @@ def test_github_draft_conversion_event_reaches_the_projected_lifecycle() -> None
     result = _batch("lifecycle_events", [Collection("2022-11-28", "complete", None, [raw])], NOW, 1)
     assert result.status == "complete"
     assert [row["event"] for row in result.records] == ["converted_to_draft"]
+
+
+@pytest.mark.parametrize(
+    ("dismissed", "stored"),
+    [
+        ({"review_id": 80, "state": "changes_requested"}, {"review_id": 80, "state": "changes_requested"}),
+        # GitHub's event page documents the ID as a string, its endpoint schema as an integer.
+        ({"review_id": "80", "state": "commented"}, {"review_id": 80, "state": "commented"}),
+        ({}, {"review_id": None, "state": None}),
+        (None, None),
+    ],
+)
+def test_a_dismissal_keeps_only_its_review_id_and_original_state(
+    tmp_path: Path, dismissed: dict[str, object] | None, stored: dict[str, object] | None
+) -> None:
+    raw: dict[str, object] = {"id": 1, "event": "review_dismissed", "created_at": "2026-01-06T00:00:00Z"}
+    if dismissed is not None:
+        raw["dismissed_review"] = {**dismissed, "dismissal_message": "PRIVATE", "dismissal_commit_id": "PRIVATE"}
+    batch = _batch("lifecycle_events", [Collection("2022-11-28", "complete", None, [raw])], NOW, 1)
+    assert batch.status == "complete"
+    path = tmp_path / "data.sqlite"
+    extraction = Manifest(
+        id=UUID(int=1),
+        repository_id=91,
+        api_version="2022-11-28",
+        analysis_start=START,
+        analysis_end=END,
+        retrieved_at=NOW,
+    )
+    with ProjectedStore(path, WorkspaceKey.create(tmp_path / "key")) as store:
+        store.save(extraction, [Batch("pull_requests", [pull(1)]), batch])
+        (event,) = rows(store.export(extraction.id), "lifecycle_events")
+    assert event.get("dismissed_review") == stored
+    assert ("dismissed_review" in event) == (stored is not None)
+    assert rows(read_dataset(path), "lifecycle_events")[0]["dismissed_review"] == stored
+    assert b"PRIVATE" not in path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "dismissed",
+    [
+        "PRIVATE",
+        {"review_id": 80, "state": "PRIVATE"},
+        {"review_id": "\u0668\u0660", "state": "approved"},
+        {"review_id": 0, "state": "approved"},
+    ],
+)
+def test_a_malformed_dismissal_makes_the_history_incomplete(dismissed: object) -> None:
+    raw: dict[str, object] = {
+        "id": 1,
+        "event": "review_dismissed",
+        "created_at": "2026-01-06T00:00:00Z",
+        "dismissed_review": dismissed,
+    }
+    batch = _batch("lifecycle_events", [Collection("2022-11-28", "complete", None, [raw])], NOW, 1)
+    assert (batch.status, batch.reason, batch.records) == ("partial", "invalid_payload", [])
+    with pytest.raises(StoreError) as error:
+        project_observation("lifecycle_events", raw)
+    assert str(error.value) == "invalid projected observation"
+    # The validation error holds the rejected input, even when its display is suppressed.
+    assert error.value.__context__ is None

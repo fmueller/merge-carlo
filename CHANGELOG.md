@@ -90,9 +90,12 @@ Notable user-facing changes are recorded here using
 - A calibration coverage record may no longer carry an email address or a line break
   as its repository, or an unknown lifecycle exclusion, because the model card
   repeats them.
-- Calibration now counts a dismissed review at its submission time instead of
-  skipping to a later review. Its original decision is unknown, so it leaves
-  requested-change prevalence.
+- Calibration now counts a dismissed review at its submission time instead of skipping
+  to a later review. `collect` records what the review decided, so a dismissal after the
+  training cutoff no longer changes the fitted model. A decision dismissed before the
+  cutoff leaves requested-change prevalence, and a dismissed review recorded as
+  comment-only does not count as a decision. Collect again to add this to an existing
+  dataset. See [dismissed reviews](docs/feature-builder.md#dismissed-reviews).
 - `collect` now records conversions to draft. GitHub's event name was not
   recognized, so they were dropped silently. Collect again to add them to an
   existing dataset.

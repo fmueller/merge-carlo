@@ -17,11 +17,10 @@ incomplete or repeated lifecycle histories do not enter arrival templates.
 
 A substantive review is the first submitted approval or changes-requested review
 after readiness by a declared-human non-author. Pending drafts are not
-submissions, and human comment-only submissions have a separate count. A
-dismissed review counts as substantive at its submission time without a decision,
-because the projected dataset does not retain which decision was dismissed. An
-incomplete review collection cannot establish a first review or fixed-horizon
-outcome. Requested-change prevalence is explicitly labeled, carries its mature
+submissions, and human comment-only submissions have a separate count.
+[Dismissed reviews](#dismissed-reviews) have their own rules. An incomplete
+review collection cannot establish a first review or fixed-horizon outcome.
+Requested-change prevalence is explicitly labeled, carries its mature
 within-horizon decision denominator, and is not a defect rate.
 
 Merge durations are emitted only for merges observed by the cutoff and are
@@ -32,7 +31,37 @@ the horizon endpoint and are known by the cutoff. Empty review collections lack
 an observation timestamp in v0.1.0, so they cannot certify a negative outcome.
 Size fields retain their observation time and are descriptive metadata only;
 snapshots first observed later are omitted entirely, including their author and
-derived origin attribution, unless the dataset is rebuilt as described next.
+derived origin attribution, unless the dataset is
+[rebuilt](#datasets-collected-after-the-cutoff).
+
+## Dismissed reviews
+
+GitHub replaces the state of a dismissed review with `DISMISSED`. The dismissal event
+says when that happened and what the review was before. `calibrate`,
+`prepare-validation`, the Python API and the live workflow script share these rules:
+
+- An approval or change request dismissed at or after the cutoff of a rebuilt history
+  counts as if it had not been dismissed.
+- One dismissed before the cutoff, or at the cutoff when the history was not rebuilt,
+  keeps its submission time as a substantive review, but not its decision. It was
+  already withdrawn, so it does not count in requested-change prevalence.
+- A review recorded as comment-only is never a substantive review, whenever it was
+  dismissed.
+- When a review has several dismissal events with its ID, only the first counts.
+- When the original state is not recorded, the review counts as substantive at its
+  submission time, without a decision, even if it was only a comment. This applies to
+  an event without the review ID or state, and to a review without a matching event in
+  its pull request. An event that matches no stored review has no effect.
+- An event with an unsupported state or ID makes the history of its pull request
+  incomplete; see [projected fields](projected-store.md#projection-and-schema-contract).
+
+A review dismissed while `collect` was running can still be stored with its decision,
+which then counts.
+
+Datasets collected with version 0.1.1 or earlier lack the review ID and state. They
+stay readable with an unchanged content hash, but a dismissal after the cutoff still
+removes the decision, and a dismissed comment counts as substantive. Collect again to
+avoid both.
 
 ## Datasets collected after the cutoff
 
@@ -40,7 +69,8 @@ When any pull request created before the cutoff, or any of its reviews, was
 observed after it, that snapshot cannot say what was known at the cutoff. The
 builder then rebuilds the whole dataset from events dated strictly before the
 cutoff, with the same code as
-[`prepare-validation`](validation.md#split-semantics). An event exactly at the
+[`prepare-validation`](validation.md#split-semantics). A dismissal at or after the
+cutoff is read only to restore the state it replaced. An event exactly at the
 cutoff is left out of a rebuilt view; a dataset whose pull requests and reviews
 were all observed by the cutoff is not rebuilt and still includes it.
 
@@ -67,9 +97,8 @@ reviews. `calibrate_model` raises a `ValueError` when no pull request is usable 
 either the history was rebuilt or this count is above zero.
 
 `FeatureSet.rebuilt_history` holds the readiness, origin and exclusion counts of
-the rebuilt view, or `None` when no rebuild was needed. The two later changes
-listed under [split semantics](validation.md#split-semantics), a dismissed review
-and a deleted account, can still reach the result.
+the rebuilt view, or `None` when no rebuild was needed. An account deleted later can
+still reach the result; see [split semantics](validation.md#split-semantics).
 
 ## CI observations
 
