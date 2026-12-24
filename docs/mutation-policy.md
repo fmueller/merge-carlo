@@ -5,8 +5,8 @@ mutation efficacy floor to 70%**, from the previous 80% decision. This temporary
 threshold accommodates the larger mutation population discovered by mutmut
 3.8.0 after the dependency upgrade. It is a deliberate policy change, not an
 improvement in measured test efficacy, and is not a standing policy for later
-releases. The v0.2.0 spec keeps the same floor and ten-mutant minimum for work on
-that version. Whether to change them is a separate maintainer decision.
+releases. On 2026-12-24 the maintainer kept the same floor and ten-mutant minimum for
+v0.2.0.
 
 `scripts/check-mutation-floor.sh` owns the default. Differential runs, the full
 local gate, and the weekly CI gate use that same guard. Its existing `--floor`

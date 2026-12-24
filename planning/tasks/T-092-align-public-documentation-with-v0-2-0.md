@@ -23,6 +23,9 @@ dependencies:
     - T-100-exclude-weeks-after-collection
     - T-101-stamp-pull-request-lists-before-fetching
     - T-104-clarify-review-clock-tables
+    - T-103-bound-weekly-mutation-runtime
+    - T-105-refuse-evidence-without-usable-training
+    - T-106-set-summary-size-cap
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
@@ -30,7 +33,7 @@ updated_at: "2026-12-23T20:29:44Z"
 
 ## Description
 
-Compare the README, CHANGELOG.md, AGENTS.md, CONTRIBUTING.md, `docs/` and `examples/` with everything v0.2.0 adds, and correct what is outdated. Every other v0.2.0 task comes first, except T-036, T-102 and T-103, which wait for upstream releases, a maintainer decision or the merge.
+Compare the README, CHANGELOG.md, AGENTS.md, CONTRIBUTING.md, `docs/` and `examples/` with everything v0.2.0 adds, and correct what is outdated. Every other v0.2.0 task comes first, except T-036 and T-102, which wait for upstream releases.
 
 ## Acceptance
 
