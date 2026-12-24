@@ -43,3 +43,5 @@ A user cannot follow the calibration documentation from a collected dataset to a
 ## Implementation Notes
 
 - T-088 made the bundle limit depend on name lengths and restated it in `docs/artifacts.md` for 10 and 30 characters.
+  Its end-to-end check found that replications matter too: with 10 and 30 characters, 790 and 719 pairs fit at 200
+  replications, but only 783 and 713 at 1,000. State the limits so that they hold, or name the replications.
