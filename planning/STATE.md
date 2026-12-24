@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-24T09:22:07Z"
+updated_at: "2026-12-24T09:47:22Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -11,7 +11,7 @@ blockers:
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
     - 'T-103-bound-weekly-mutation-runtime: Needs the maintainer to choose the remedy (longer limit, split run, or a faster mutmut release), and acceptance needs a hosted run of the merged v0.2.0 code.'
-next_action: Resolve blocker on T-103-bound-weekly-mutation-runtime
+next_action: 'Start task T-073-override-review-effort-and-rework-by-declared: Override review effort and rework by declared origin'
 last_verification_result: pass for T-072-report-review-clocks-and-open-work-separately at 2026-12-24T09:22:07Z
 relevant_artifacts: []
 continuation_notes:
@@ -45,7 +45,7 @@ continuation_notes:
 
 ## Next Action
 
-- Resolve blocker on T-103-bound-weekly-mutation-runtime
+- Start task T-073-override-review-effort-and-rework-by-declared: Override review effort and rework by declared origin
 
 ## Relevant Artifacts
 
@@ -57,7 +57,7 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 27
+- todo: 28
 - in_progress: 0
 - completed: 72
 - blocked: 4

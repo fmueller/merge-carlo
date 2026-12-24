@@ -22,6 +22,7 @@ dependencies:
     - T-099-name-reversals-for-measures-other-than-merges
     - T-100-exclude-weeks-after-collection
     - T-101-stamp-pull-request-lists-before-fetching
+    - T-104-clarify-review-clock-tables
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
@@ -29,7 +30,7 @@ updated_at: "2026-12-23T20:29:44Z"
 
 ## Description
 
-Compare the README, CHANGELOG.md, AGENTS.md, CONTRIBUTING.md, `docs/` and `examples/` with everything v0.2.0 adds, and correct what is outdated. Every other v0.2.0 task except T-036 comes first.
+Compare the README, CHANGELOG.md, AGENTS.md, CONTRIBUTING.md, `docs/` and `examples/` with everything v0.2.0 adds, and correct what is outdated. Every other v0.2.0 task comes first, except T-036, T-102 and T-103, which wait for upstream releases, a maintainer decision or the merge.
 
 ## Acceptance
 
