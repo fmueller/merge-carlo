@@ -1,13 +1,13 @@
 ---
 id: T-076-compare-merge-queue-scenarios-in-saved-reports
 title: Compare merge queue scenarios in saved reports
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#merge-queue
 dependencies:
     - T-093-handle-bisect-flaky-builds-and-abandonment-in-the
     - T-088-save-which-run-each-scenario-is-compared-with
-updated_at: "2026-12-23T19:07:53Z"
+updated_at: "2026-12-24T23:00:03Z"
 ---
 
 # T-076-compare-merge-queue-scenarios-in-saved-reports Compare merge queue scenarios in saved reports
@@ -68,3 +68,26 @@ Make queue policies configurable in scenario files and report the queue metrics 
   halves of a restarted group count as `bisect`, that several departures can cause one restart, and that a passed group
   which restarts keeps its outcome `passed`. The end-to-end check of T-093 confirmed on 25,500 runs that the log supports
   this count, and that a breakdown by ejection reason is not always possible.
+- Outcome: `merge_queue` in a scenario file declares the whole policy. `docs/configuration.md#add-a-merge-queue` explains
+  it, `examples/merge-queue.yaml` is the shipped example, and `docs/limitations.md#merge-queue-measures` defines every
+  measure with its sample, window rule and undefined reason.
+- Readings the spec leaves open:
+  - Queue measures are saved once per run over all work, not again for newly ready work.
+  - Enqueue-to-merge time starts at the enqueue of the entry that merged, not at the first enqueue of the pull request.
+  - The wait to group start covers every entry whose group starts in the window, also those that never merge.
+  - Builds and groups count where they start; merges and ejections where they happen. Builds per merge divides all builds
+    by all merges in the window. Checks per merge covers only merged pull requests, over their whole life.
+  - The group size is that of a group's first build, saved as its 5%, median and 95% per run.
+  - Queue length includes building and passed entries, unlike the review queue, which leaves out work in review.
+  - A run without a queue saves all queue rows with the reason `no_merge_queue`, following the artifact rule.
+  - Only enqueue-to-merge median, builds per merge and checks per merge are compared in pairs.
+  - A basis defaults to `assumed` and may be declared only for a value the scenario sets. It goes to `model-card.json`.
+  - A requested trace of a queue run includes the queue's entries and builds.
+- The default comparison of a queue with added demand is still the baseline. The example declares the like-for-like pairs.
+- An independent count that walks through every second agreed with all measures on 4,000 random runs.
+- Differential mutation testing took about 80 minutes and is incomplete. Killed: `simulation.metrics` 632 of 652,
+  `experiment` 823 of 898, `configuration` 129 of 167, queue policy validation 71 of 75, and 44 of 49 mutants on the
+  changed lines of `_bundle`, `write_experiment` and `_summary_size_bound`. `simulation.runner` was stopped with 391
+  killed, 40 survived and 124 not run. Not run: `simulation.engine`, the rest of `simulation.merge_queue`, and
+  `_comparisons`, `_added_arrivals`, `_clocks`, `_workload`, `_directions` and `render_report` in `reporting`.
+- 2026-12-24T23:00:03Z: verification pass

@@ -5,8 +5,9 @@ Schemas for assumption and scenario YAML. The destination must be empty or
 absent; publication is staged so a failure does not leave a partial schema set.
 Repeated exports from the same application version are byte-identical.
 
-The matching data-only examples are [`examples/assumptions.yaml`](../examples/assumptions.yaml)
-and [`examples/scenarios.yaml`](../examples/scenarios.yaml). Configuration is
+The matching data-only examples are [`examples/assumptions.yaml`](../examples/assumptions.yaml),
+[`examples/scenarios.yaml`](../examples/scenarios.yaml) and
+[`examples/merge-queue.yaml`](../examples/merge-queue.yaml). Configuration is
 limited to one megabyte, loaded with PyYAML's safe loader, and validated by
 strict Pydantic models. Unknown keys, Python object tags, invalid schema
 versions, non-finite numbers, and values outside their declared domains are
@@ -140,7 +141,8 @@ adds an assumed fraction of a sampled baseline week; replacement AI demand
 reassigns an assumed fraction of known-human arrivals without changing unknown
 or non-AI automation origins. Scenarios may also replace named duty calendars,
 declare reviewer absences, or configure hypothetical review bypass. These are
-inputs to the model, not measured team behavior or policy recommendations.
+inputs to the model, not measured team behavior or policy recommendations. A scenario can
+also [add a merge queue](#add-a-merge-queue).
 Additive demand fractions are finite and bounded at `1000`; the runner also
 accounts for their amplified proposal counts in its estimated-work limit before
 constructing a schedule.
@@ -184,7 +186,9 @@ exits with code 2 before anything runs or is written.
 
 Besides merges, each comparison saves paired deltas for arrivals, open work at the
 end of the window, time-average queue length, the medians of first-review and
-ready-to-merge time, review utilization, and demanded and consumed review service.
+ready-to-merge time, review utilization, demanded and consumed review service,
+verification attempts per merge, and with a merge queue the median time from enqueue to
+merge and the builds per merge.
 The report shows them when the file has a list, and always shows the arrival
 difference beside the merge difference per added arrival. A pair is undefined, with a
 reason, when either run has no usable value. Runs that count different units, such as
@@ -238,6 +242,89 @@ The report shows the [work balance, reviewer service and merge difference per ad
 arrival](limitations.md#work-balance-and-reviewer-service). That last value exists
 only for pairs that differ in additive demand alone, here the first and the fourth.
 
+## Add a merge queue
+
+A scenario can put a [merge queue](limitations.md#merge-queue) between approval and merge.
+[`examples/merge-queue.yaml`](../examples/merge-queue.yaml) covers a queue with group size
+one, larger groups, parallel builds, both isolation rules, and a queue combined with added
+demand, shorter duty, an absence and review bypass. All of its numbers are invented:
+
+```bash
+merge-carlo simulate --model models/repository/model.json \
+  --scenarios examples/merge-queue.yaml --out out/merge-queue
+```
+
+This part of it shows the pattern:
+
+```yaml
+scenarios:
+  - name: queue-size-1
+    merge_queue: &one
+      build_seconds: [900]
+      member_failure_probability: 0.05
+      merge_conflict_probability: 0.02
+      basis:
+        build_seconds: synthetic
+        member_failure_probability: synthetic
+        merge_conflict_probability: synthetic
+  - name: queue-size-4
+    merge_queue: &four {<<: *one, max_group_size: 4}
+  - name: added-demand
+    demand: &demand {kind: additive_ai, fraction: 0.25}
+  - name: added-demand-queue
+    demand: *demand
+    merge_queue: *four
+comparisons:
+  - run: {assumption: base, scenario: queue-size-1}
+    compared_with: {assumption: base, scenario: baseline}
+  - run: {assumption: base, scenario: queue-size-4}
+    compared_with: {assumption: base, scenario: queue-size-1}
+  - run: {assumption: base, scenario: added-demand-queue}
+    compared_with: {assumption: base, scenario: added-demand}
+```
+
+`merge_queue` declares the whole policy of its scenario. A scenario without it, and the
+baseline, merge without a queue. `<<: *one` is plain YAML: it copies the values of another
+queue, and the keys beside it replace some of them. It copies `basis` too, and a new `basis`
+replaces the whole copied one, so declare it again when a new value has another source.
+
+| Key | Allowed | Default |
+| --- | --- | --- |
+| `build_seconds` | List of build times of zero or more seconds, all equally likely. One value is constant. | required |
+| `max_group_size` | Whole number from 1 | 1 |
+| `min_group_size` | Whole number from 1 to `max_group_size` | 1 |
+| `max_wait_seconds` | Zero or more seconds | 0 |
+| `max_concurrent_builds` | Whole number from 1 | 1 |
+| `member_failure_probability`, `merge_conflict_probability`, `flake_probability` | 0 to 1 | 0 |
+| `isolation` | `oracle_isolation` or `bisect` | `oracle_isolation` |
+| `max_build_attempts` | Whole number from 1; counts the first build and its flaky retries | 3 |
+| `max_queue_attempts`, `max_builds` | Whole number from 1; safety limits per pull request | 100 |
+| `basis` | For any key above that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic` | `assumed` |
+
+`basis` records where a value comes from and changes no result. `model-card.json` lists the
+basis of every queue value and whether you declared the value.
+
+Before you compare queues:
+
+- **Compare like with like.** By default each scenario is compared with the baseline, so a
+  queue with added demand would mix both changes. Declare a comparison with the same demand,
+  duty, absence and bypass without a queue, as above.
+- **Keep the failure and conflict probabilities equal.** Scenarios then share the same
+  failing changes, whatever their group size, concurrency or isolation. With flaky builds,
+  different groups can still lead to different failures.
+- **Use a constant build time, or many replications.** When build times vary, runs with
+  different group sizes mostly draw different ones, so a single paired run can favor either
+  size by chance. In a check with invented build times of 300 or 900 seconds, groups of five
+  were faster than groups of four on average, but slower in 8.5% of the runs.
+- **Set a wait with a minimum group size.** `min_group_size` has no effect with the default
+  `max_wait_seconds` of zero, because a smaller group then starts at once.
+- **Read `oracle_isolation` as an optimistic bound.** It finds every failing member at once.
+- **Do not read a queue's added time or builds as a net loss.** Trunk breakage, which a queue
+  exists to prevent, is not modeled with or without one. The report repeats this beside the
+  numbers.
+
+[Merge queue measures](limitations.md#merge-queue-measures) defines what the report shows.
+
 ## Persisted execution
 
 The scenario document may include an `execution` section for the persisted
@@ -285,7 +372,7 @@ are independent.
    version](artifacts.md#when-the-model-version-changes) changes.
 2. Version 1 stays when you add an optional key or a new allowed value, such as
    another `kind`. Leaving the key out must mean exactly what the file meant before.
-   `comparisons` and `origin_overrides` are such keys.
+   `comparisons`, `origin_overrides` and `merge_queue` are such keys.
 3. Removing or renaming a key, making one required, or changing a default, unit or
    meaning needs the next version. The loader then accepts both versions and reads
    an older file with its old meaning. It never guesses the version from the keys.

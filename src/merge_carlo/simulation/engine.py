@@ -16,7 +16,7 @@ from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import LifecycleEvent as Event
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.merge_queue import MergeQueue, MergeQueueLog, MergeQueuePolicy, QueueOutcome
-from merge_carlo.simulation.metrics import Measurement, MetricWindow, RunMetrics
+from merge_carlo.simulation.metrics import Measurement, MetricWindow, RunMetrics, merge_queue_metrics
 from merge_carlo.simulation.randomness import random_stream
 
 
@@ -470,6 +470,7 @@ def run_fifo(
         if engine_truncated:
             break
         previous = now
+    queue_log = trunk_queue.log() if trunk_queue is not None else None
     return FIFOResult(
         tuple(states[key] for key in sorted(states)),
         tuple(
@@ -501,8 +502,11 @@ def run_fifo(
                     for start, end in intervals
                 )
             ),
+            merge_queue_metrics(queue_log, merge_queue, meter.window)
+            if merge_queue is not None and queue_log is not None
+            else None,
         )
         if meter is not None and not engine_truncated
         else None,
-        trunk_queue.log() if trunk_queue is not None else None,
+        queue_log,
     )

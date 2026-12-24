@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import asdict, replace
 from fractions import Fraction
 from typing import Any, cast
 
@@ -60,6 +60,7 @@ def simulate(
     until: float = 5000,
     response: float = 0,
     abandonment: Abandonment | None = None,
+    measured_from: float | None = None,
 ) -> Any:
     """Bypass review without delays, so each pull request enters the queue when it is ready."""
     return run_fifo(
@@ -70,6 +71,7 @@ def simulate(
         loops=RevisionLoops(author_response_seconds=response),
         bypass=ReviewBypass(1, 0),
         abandonment=abandonment,
+        measurement=None if measured_from is None else MetricWindow(measured_from, until, 1000, 0),
         merge_queue=policy,
     )
 
@@ -204,6 +206,139 @@ def test_a_build_ending_at_the_horizon_is_censored(until: float, outcomes: list[
     assert result.merge_queue.builds[-1].outcome is None
 
 
+def measures(result: Any) -> dict[str, float | None]:
+    """Return the queue measures of a run, without their reasons."""
+    return {
+        name: value["value"] if isinstance(value, dict) else value
+        for name, value in asdict(result.metrics.merge_queue).items()
+    }
+
+
+def test_measures_count_what_happens_in_the_window(fire: Callable[..., None]) -> None:
+    """A and B build together, C behind them, and A fails. The window is [500, 3000).
+
+    B and C build again from 600 and merge at 1200. D and F start then: F leaves for a conflict, and D
+    merges at 1800. E and G start at 2700 and are still building at the end.
+    """
+    fire(("a", 1, 1, "queue-failure"), ("f", 1, 1, "queue-conflict"))
+    policy = MergeQueuePolicy(
+        (600,),
+        max_group_size=2,
+        max_concurrent_builds=2,
+        member_failure_probability=0.1,
+        merge_conflict_probability=0.1,
+    )
+    ready: dict[str, float] = {"a": 0, "b": 0, "c": 200, "d": 1000, "f": 1100, "e": 2700, "g": 2700}
+    result = simulate(policy, ready, until=3000, response=9000, measured_from=500)
+    assert result.metrics.all_work.merges == 3
+    assert measures(result) == {
+        # B 1200, C 1000 and D 800, although B and C entered before the window.
+        "enqueue_to_merge_median": 1000,
+        "enqueue_to_merge_p95": pytest.approx(1180),
+        # D 200, F 100, E and G 0. A, B and C started before the window.
+        "started_entries": 4,
+        "enqueue_to_start_median": 50,
+        "enqueue_to_start_p95": pytest.approx(185),
+        "builds": 4,
+        "builds_per_merge": pytest.approx(4 / 3),
+        "new_group_builds": 2,
+        "bisect_builds": 0,
+        "flaky_retry_builds": 0,
+        "member_left_builds": 1,
+        "earlier_ejection_builds": 1,
+        # D alone, then E with G.
+        "group_size_p05": pytest.approx(1.05),
+        "group_size_median": 1.5,
+        "group_size_p95": pytest.approx(1.95),
+        "member_failure_ejections": 1,
+        "merge_conflict_ejections": 1,
+        "retry_exhausted_ejections": 0,
+        "abandoned_ejections": 0,
+        "superseded_ejections": 0,
+        # B, C, D and F from 1100 to 1200.
+        "length_peak": 4,
+        # A 100, B 700, C 700, D 800, F 100, E 300, G 300.
+        "length_time_average": 3000 / 2500,
+        # 100 each for the two builds from before the window, 600 for B, C and D, 300 for E with G.
+        "build_concurrency_utilization": 2300 / (2 * 2500),
+        "censored_entries": 2,
+    }
+
+
+def test_a_returning_pull_request_is_a_new_entry_with_its_own_clock(fire: Callable[..., None]) -> None:
+    fire(("a", 1, 1, "queue-failure"))
+    policy = MergeQueuePolicy((600,), member_failure_probability=0.1)
+    result = simulate(policy, {"a": 0, "b": 0}, response=300, measured_from=0)
+    # A fails at 600, returns at 900 and merges at 1800; B merges at 1200.
+    found = measures(result)
+    assert (found["enqueue_to_merge_median"], result.metrics.all_work.ready_to_merge_median.value) == (1050, 1500)
+    assert (found["started_entries"], found["builds_per_merge"], found["length_peak"]) == (3, 1.5, 2)
+    assert result.metrics.all_work.verification_attempts_per_merge == Metric(1.5)
+    # From 1200 to 1800, A builds its second revision and is still queued at the end, so only B counts as merged.
+    unfinished = simulate(policy, {"a": 0, "b": 0}, response=300, until=1800, measured_from=1200)
+    found = measures(unfinished)
+    assert (found["started_entries"], found["enqueue_to_start_median"]) == (1, 300)
+    assert (found["length_peak"], found["censored_entries"]) == (1, 1)
+    assert unfinished.metrics.all_work.verification_attempts_per_merge == Metric(1)
+    assert unfinished.metrics.new_ready.verification_attempts_per_merge == Metric(None, "no_merges")
+
+
+@pytest.mark.parametrize(
+    "keys,change,expected",
+    [
+        # A with B fails, then A passes alone and B fails alone.
+        (
+            [("b", 1, 1, "queue-failure")],
+            {"max_group_size": 2, "isolation": "bisect"},
+            {"bisect_builds": 2, "new_group_builds": 1, "member_failure_ejections": 1, "builds": 3},
+        ),
+        # The first build of both flakes and the second passes.
+        (
+            [("a", 1, 1, 1, "queue-flake")],
+            {"max_group_size": 2},
+            {"flaky_retry_builds": 1, "new_group_builds": 1, "builds": 2, "length_peak": 2},
+        ),
+        # A returns at the moment it leaves, behind B, and is never in the queue twice.
+        (
+            [("a", 1, 1, 1, "queue-flake")],
+            {"max_build_attempts": 1},
+            {"retry_exhausted_ejections": 1, "new_group_builds": 3, "builds": 3, "length_peak": 2},
+        ),
+        # A would merge at its deadline and leaves instead; B restarts.
+        (
+            [("a", "abandonment-occurrence")],
+            {"max_concurrent_builds": 2},
+            {"abandoned_ejections": 1, "new_group_builds": 2, "earlier_ejection_builds": 1, "builds": 3},
+        ),
+    ],
+)
+def test_measures_tell_build_causes_and_ejection_reasons_apart(
+    keys: list[tuple[str | int, ...]], change: dict[str, Any], expected: dict[str, float], fire: Callable[..., None]
+) -> None:
+    fire(*keys)
+    policy = MergeQueuePolicy((600,), **{"member_failure_probability": 0.1, "flake_probability": 0.1, **change})
+    result = simulate(policy, {"a": 0, "b": 0}, response=9000, abandonment=Abandonment(0.1, (600,)), measured_from=0)
+    found = measures(result)
+    counted = {name: value for name, value in found.items() if name.endswith(("builds", "ejections")) and value}
+    assert {**counted, "length_peak": found["length_peak"]} == {"length_peak": 2, **expected}
+
+
+def test_an_empty_queue_has_zero_counts_but_no_times() -> None:
+    queue_metrics = simulate(MergeQueuePolicy((600,)), {}, measured_from=0).metrics.merge_queue
+    undefined = {name: value["reason"] for name, value in asdict(queue_metrics).items() if isinstance(value, dict)}
+    assert undefined == {
+        "enqueue_to_merge_median": "no_merges",
+        "enqueue_to_merge_p95": "no_merges",
+        "enqueue_to_start_median": "no_started_entries",
+        "enqueue_to_start_p95": "no_started_entries",
+        "builds_per_merge": "no_merges",
+        "group_size_p05": "no_started_groups",
+        "group_size_median": "no_started_groups",
+        "group_size_p95": "no_started_groups",
+    }
+    assert {value for name, value in asdict(queue_metrics).items() if name not in undefined} == {0}
+
+
 def queue(policy: MergeQueuePolicy, **entries: int) -> MergeQueue:
     merge_queue = MergeQueue(policy, root_seed=0, replication=0)
     for item_id, at in entries.items():
@@ -259,22 +394,23 @@ def test_withdrawing_an_item_that_is_not_queued_changes_nothing() -> None:
     "change,message",
     [
         ({"isolation": "guess"}, "isolation must be 'oracle_isolation' or 'bisect'"),
-        ({"flake_probability": 1.1}, "probabilities"),
-        ({"max_build_attempts": 0}, "positive integers"),
-        ({"build_seconds": ()}, "build durations"),
-        ({"build_seconds": (600, -1)}, "build durations"),
-        ({"build_seconds": (float("inf"),)}, "build durations"),
-        ({"max_wait_seconds": -1}, "wait"),
-        ({"max_wait_seconds": float("nan")}, "wait"),
-        ({"member_failure_probability": 1.1}, "probabilities"),
-        ({"member_failure_probability": float("nan")}, "probabilities"),
-        ({"merge_conflict_probability": 1.1}, "probabilities"),
-        ({"max_group_size": 0}, "positive integers"),
-        ({"min_group_size": 1.5}, "positive integers"),
-        ({"max_concurrent_builds": True}, "positive integers"),
-        ({"max_queue_attempts": 0}, "positive integers"),
-        ({"max_builds": 0}, "positive integers"),
-        ({"min_group_size": 2}, "minimum group size"),
+        ({"build_seconds": 600}, "build_seconds must be a nonempty tuple of finite, nonnegative seconds"),
+        ({"build_seconds": ()}, "build_seconds must be a nonempty tuple"),
+        ({"build_seconds": (600, -1)}, "build_seconds must be a nonempty tuple"),
+        ({"build_seconds": (float("inf"),)}, "build_seconds must be a nonempty tuple"),
+        ({"max_wait_seconds": -1}, "max_wait_seconds must be finite and nonnegative"),
+        ({"max_wait_seconds": float("nan")}, "max_wait_seconds must be finite"),
+        ({"flake_probability": 1.1}, "flake_probability must be between zero and one"),
+        ({"member_failure_probability": 1.1}, "member_failure_probability must be between"),
+        ({"member_failure_probability": float("nan")}, "member_failure_probability must be between"),
+        ({"merge_conflict_probability": 1.1}, "merge_conflict_probability must be between"),
+        ({"max_group_size": 0}, "max_group_size must be a positive integer"),
+        ({"min_group_size": 1.5}, "min_group_size must be a positive integer"),
+        ({"max_concurrent_builds": True}, "max_concurrent_builds must be a positive integer"),
+        ({"max_build_attempts": 0}, "max_build_attempts must be a positive integer"),
+        ({"max_queue_attempts": 0}, "max_queue_attempts must be a positive integer"),
+        ({"max_builds": 0}, "max_builds must be a positive integer"),
+        ({"min_group_size": 2}, "min_group_size must not exceed max_group_size"),
     ],
 )
 def test_policy_rejects_invalid_settings(change: dict[str, Any], message: str) -> None:
@@ -954,6 +1090,12 @@ def test_queue_invariants(
         running = [b for b in log.builds if b.started_at <= at and (b.ended_at is None or b.ended_at > at)]
         assert len(running) <= policy.max_concurrent_builds
     assert all(1 <= len(build.members) <= policy.max_group_size for build in log.builds)
+    # What was queued at the start or entered later has left or is still there.
+    measured = measures(result)
+    ejected = sum(value or 0 for name, value in measured.items() if name.endswith("_ejections"))
+    seen = [v for v in log.visits if v.left_at is None or v.left_at >= 500]
+    assert work.merges + ejected + (measured["censored_entries"] or 0) == len(seen)
+    assert 0 <= (measured["build_concurrency_utilization"] or 0) <= 1
 
 
 @pytest.mark.property
@@ -995,4 +1137,6 @@ def test_a_queue_that_costs_nothing_keeps_the_history_without_a_queue(ready: lis
     plain = reviewed_run(ready, None, seed, until=4000)
     queued = reviewed_run(ready, MergeQueuePolicy((0,)), seed, until=4000)
     assert plain.merge_queue is None and queued.merge_queue is not None
-    assert replace(queued, merge_queue=None) == plain
+    assert plain.metrics is not None and queued.metrics is not None
+    assert plain.metrics.merge_queue is None
+    assert replace(queued, merge_queue=None, metrics=replace(queued.metrics, merge_queue=None)) == plain

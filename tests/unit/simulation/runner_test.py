@@ -11,6 +11,7 @@ from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateA
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, OriginOverride, ReviewBypass, RevisionLoops
+from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     Experiment,
@@ -443,3 +444,22 @@ def test_service_distribution_samples_the_declared_kind() -> None:
     # The central 68% of a lognormal lies within a factor exp(0.5) = 1.65 of its median.
     assert 900 < spread[200] < 1100
     assert 1.4 < spread[336] / spread[200] < 1.9
+
+
+def test_a_queue_that_costs_nothing_shares_every_draw_with_the_run_without_it() -> None:
+    config = replace(
+        experiment(3),
+        assumptions=(
+            AssumptionSet(
+                "random",
+                10,
+                RevisionLoops(1, 1, 0.3, 0.3, 0.2),
+                service_distribution=ServiceDistribution("lognormal", (10, 0.5)),
+            ),
+        ),
+        scenarios=(Scenario("queue", merge_queue=MergeQueuePolicy((0,))),),
+    )
+    for row in run_experiment(config):
+        assert row.baseline.metrics is not None and row.scenario.metrics is not None
+        assert row.scenario.metrics.merge_queue is not None
+        assert replace(row.scenario.metrics, merge_queue=None) == row.baseline.metrics

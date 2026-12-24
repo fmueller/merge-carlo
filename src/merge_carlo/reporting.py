@@ -3,6 +3,7 @@
 import math
 import os
 import tempfile
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Literal, Self
 
@@ -14,6 +15,7 @@ from merge_carlo.simulation.metrics import Metric, MetricSummary, WorkUnit
 MAX_SUMMARY_BYTES = 16 * 1024 * 1024
 MODEL_EFFORT_REPLACED = "model_review_effort_replaced"
 ONLY_DECLARED_COMPARISONS = "only_declared_comparisons"
+TRUNK_BREAKAGE_NOT_MODELED = "trunk_breakage_not_modeled"
 MERGES_PER_ADDED_ARRIVAL = "merges_per_added_arrival"
 # Measures compared besides merges, and what a difference is in. Counts need the same work unit on both sides.
 COMPARED_MEASURES: dict[str, Literal["count", "seconds", "share"]] = {
@@ -25,6 +27,9 @@ COMPARED_MEASURES: dict[str, Literal["count", "seconds", "share"]] = {
     "all_work.review_utilization": "share",
     "review_service.demanded_seconds": "seconds",
     "review_service.consumed_seconds": "seconds",
+    "all_work.verification_attempts_per_merge": "count",
+    "merge_queue.enqueue_to_merge_median": "seconds",
+    "merge_queue.builds_per_merge": "count",
 }
 
 # Label, saved name without its `_median` or `_p95` ending, and the saved count of its sample.
@@ -220,6 +225,16 @@ class OriginAssumptions(Contract):
         return self
 
 
+class MergeQueueSettings(Contract):
+    """What the report says about one scenario's queue; resolved-scenarios.json holds the whole policy."""
+
+    scenario: str
+    isolation: Literal["oracle_isolation", "bisect"]
+    max_group_size: int = Field(ge=1, strict=True)
+    max_concurrent_builds: int = Field(ge=1, strict=True)
+    build_durations_vary: bool
+
+
 class Summary(Contract):
     evidence: Evidence
     requested_replications: int = Field(gt=0, strict=True)
@@ -230,6 +245,8 @@ class Summary(Contract):
     comparisons: list[Comparison]
     # None in older files, which did not save whether a set overrides anything.
     origin_assumptions: list[OriginAssumptions] | None = None
+    # Empty in older files, whose runs had no queue.
+    merge_queues: list[MergeQueueSettings] = []
 
     @model_validator(mode="after")
     def check_replication_counts(self) -> Self:
@@ -258,6 +275,9 @@ class Summary(Contract):
         overridden = [(item.assumption, item.origin) for item in self.origin_assumptions or ()]
         if len(set(overridden)) != len(overridden) or {name for name, _ in overridden} - {name for name, _ in usable}:
             raise ValueError("overrides need one entry per simulated set and origin")
+        queued = [item.scenario for item in self.merge_queues]
+        if len(set(queued)) != len(queued) or set(queued) - {scenario for _, scenario in usable}:
+            raise ValueError("queue settings need one entry per simulated scenario")
         units = {(count.assumption, count.scenario): count.unit for count in self.replication_counts}
         for pair in self.comparisons:
             first, second = pair.sides
@@ -365,6 +385,21 @@ def _cell(stats: MetricSummary | None) -> str:
     return f"null ({markdown('not_recorded')})" if stats is None else _interval(stats)
 
 
+def _trunk_breakage(summary: Summary) -> str:
+    """Return the limitation that belongs beside every comparison of runs with and without a queue."""
+    if not summary.merge_queues:
+        return ""
+    return (
+        "Trunk breakage is not modeled, with or without a merge queue. Preventing it is the main reason to use a "
+        "queue, so these numbers leave out its main benefit and are not a net result.\n\n"
+    )
+
+
+def _review_queue(summary: Summary, measures: str) -> str:
+    """Tell the older queue measures apart from the merge queue, in reports that have both."""
+    return f"{measures} cover the review queue, not the merge queue. " if summary.merge_queues else ""
+
+
 def _clocks(summary: Summary) -> str:
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
     populations = [
@@ -390,7 +425,8 @@ def _clocks(summary: Summary) -> str:
 
     return (
         "\n\n### Review clocks and open work\n\n"
-        "Each run has its own median and p95 over pull requests. The cells give the median [5%, 95%] of these run "
+        + _trunk_breakage(summary)
+        + "Each run has its own median and p95 over pull requests. The cells give the median [5%, 95%] of these run "
         "values. Clocks marked (count) are counts; all others are in seconds. Active review is simulated reviewer "
         "service, based on assumed effort; the other times are elapsed time. The first two clocks "
         "cover first reviews decided in the window; a decision approves or requests changes. Reviewed merges are "
@@ -402,8 +438,15 @@ def _clocks(summary: Summary) -> str:
         "checks and after requested changes. Fixes for checks that fail before the first review come before the "
         "first review start. Open work is every ready pull request until merge or closure. An arrival sees the open "
         "work just before any event at its time. all&#95;work includes pull requests already open when the window "
-        "starts; new&#95;ready covers only those that became ready in it, so its arrivals do not see older ones.\n\n"
-        "| Assumption | Scenario | Population | Clock | Median | p95 | Sample size per run | Undefined runs |\n"
+        "starts; new&#95;ready covers only those that became ready in it, so its arrivals do not see older ones."
+        + (
+            " With a merge queue, the time after the first review start also includes the time in that queue, and "
+            "author response also covers fixes after an ejection for a failure or conflict. The queue waits in this "
+            "table are waits for a reviewer."
+            if summary.merge_queues
+            else ""
+        )
+        + "\n\n| Assumption | Scenario | Population | Clock | Median | p95 | Sample size per run | Undefined runs |\n"
         "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
         + "\n".join(
             f"| {label(run, level)} | {clock} | {cells(run, level, (f'{name}_median', f'{name}_p95', sample))} | "
@@ -425,6 +468,21 @@ def _clocks(summary: Summary) -> str:
     )
 
 
+def _run_table(
+    runs: Iterable[tuple[str, str]], columns: tuple[tuple[str, str], ...], cell: Callable[[tuple[str, str, str]], str]
+) -> str:
+    return (
+        f"| Assumption | Scenario | {' | '.join(label for label, _ in columns)} |\n"
+        f"| --- | --- |{' --- |' * len(columns)}\n"
+        + "\n".join(
+            f"| {markdown(assumption)} | {markdown(scenario)} | "
+            + " | ".join(cell((assumption, scenario, metric)) for _, metric in columns)
+            + " |"
+            for assumption, scenario in runs
+        )
+    )
+
+
 def _workload(summary: Summary) -> str:
     rows = {(row.assumption, row.scenario, row.metric): row.summary for row in summary.rows}
     runs = dict.fromkeys((row.assumption, row.scenario) for row in summary.rows)
@@ -432,20 +490,12 @@ def _workload(summary: Summary) -> str:
         return ""
 
     def table(columns: tuple[tuple[str, str], ...]) -> str:
-        return (
-            f"| Assumption | Scenario | {' | '.join(label for label, _ in columns)} |\n"
-            f"| --- | --- |{' --- |' * len(columns)}\n"
-            + "\n".join(
-                f"| {markdown(assumption)} | {markdown(scenario)} | "
-                + " | ".join(_cell(rows.get((assumption, scenario, metric))) for _, metric in columns)
-                + " |"
-                for assumption, scenario in runs
-            )
-        )
+        return _run_table(runs, columns, lambda key: _cell(rows.get(key)))
 
     return (
         "\n\n### Work balance and reviewer service\n\n"
-        "Both tables cover all work in the measurement window, including pull requests already open when it starts. "
+        + _trunk_breakage(summary)
+        + "Both tables cover all work in the measurement window, including pull requests already open when it starts. "
         "In every run, open at the start plus arrivals, less merges and closures without merge, gives open at the "
         "end. The cells give the median [5%, 95%] over usable runs, which need not add up; the first section counts "
         "these runs. Work left open describes this window only; it does not show what happens later or what limits "
@@ -474,6 +524,132 @@ def _workload(summary: Summary) -> str:
                 ("Consumed service", "review_service.consumed_seconds"),
                 ("Service on repeat visits", "review_service.repeat_visit_seconds"),
             )
+        )
+    )
+
+
+def _merge_queue(summary: Summary) -> str:
+    """Show the queue measures of the runs that have a queue; empty when none has one."""
+    if not summary.merge_queues:
+        return ""
+    rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    queued = {item.scenario for item in summary.merge_queues}
+    runs = dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario in queued)
+
+    def cell(key: tuple[str, str, str]) -> str:
+        row = rows.get(key)
+        if row is None:
+            return _cell(None)
+        if not row.summary.excluded:
+            return _interval(row.summary)
+        causes = ", ".join(_causes(row.undefined_reasons, row.summary.excluded))
+        return f"{_interval(row.summary)}; undefined in {row.summary.excluded} of {row.summary.total} ({causes})"
+
+    def table(*columns: tuple[str, str]) -> str:
+        return _run_table(runs, columns, cell)
+
+    return (
+        "\n\n### Merge queue\n\n" + _trunk_breakage(summary) + "Only runs with a merge queue have these measures. "
+        "An entry is one stay in the queue, so a pull request that returns after an ejection counts again. The cells "
+        "give the median [5%, 95%] over the runs where a value is defined, and say how many runs have none.\n\n"
+        "| Scenario | Isolation | Maximum group size | Maximum concurrent builds | Build durations |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            f"| {markdown(item.scenario)} | {_isolation(item.isolation)} | {item.max_group_size} | "
+            f"{item.max_concurrent_builds} | {'vary' if item.build_durations_vary else 'constant'} |"
+            for item in summary.merge_queues
+        )
+        + "\n\nTimes are in seconds. Enqueue to merge covers entries that merge in the window; ready-to-merge time "
+        "above also includes everything before the last enqueue. Enqueue to group start covers entries whose group "
+        "starts in the window, whatever happens to them later. An entry ejected for a conflict counts, because it "
+        "leaves when its group starts. Entries left at the end have no time to merge, and "
+        "those still waiting no time to start, so a growing queue can show short times.\n\n"
+        + table(
+            ("Enqueue to merge, median", "merge_queue.enqueue_to_merge_median"),
+            ("Enqueue to merge, p95", "merge_queue.enqueue_to_merge_p95"),
+            ("Merged entries", "all_work.merges"),
+            ("Enqueue to group start, median", "merge_queue.enqueue_to_start_median"),
+            ("Enqueue to group start, p95", "merge_queue.enqueue_to_start_p95"),
+            ("Entries whose group started", "merge_queue.started_entries"),
+        )
+        + "\n\nQueue length counts all entries: waiting, building, or passed behind an earlier group. "
+        "Build-concurrency utilization is the share of the declared build slots in use. It is not runner utilization, "
+        "because runner capacity is not modeled.\n\n"
+        + table(
+            ("Queue length, time average", "merge_queue.length_time_average"),
+            ("Queue length, peak", "merge_queue.length_peak"),
+            ("Build-concurrency utilization", "merge_queue.build_concurrency_utilization"),
+            ("Entries left at the end", "merge_queue.censored_entries"),
+        )
+        + "\n\nBuilds count if they start in the window. In every run, the five causes add up to all builds. An "
+        "earlier ejection is any departure without a merge from an earlier group; if the restarted group then "
+        "bisects, its halves count under bisect. Builds per merge divides all builds, also those for entries that "
+        "never merge, by the merges in the window; builds for entries left at the end raise it too. Checks per merge "
+        "is the mean number of verification attempts of the pull requests merged in the window; group builds are not "
+        "included.\n\n"
+        + table(
+            ("Builds", "merge_queue.builds"),
+            ("New group", "merge_queue.new_group_builds"),
+            ("Bisect", "merge_queue.bisect_builds"),
+            ("Flaky retry", "merge_queue.flaky_retry_builds"),
+            ("Member left", "merge_queue.member_left_builds"),
+            ("Earlier ejection", "merge_queue.earlier_ejection_builds"),
+            ("Builds per merge", "merge_queue.builds_per_merge"),
+            ("Checks per merge", "all_work.verification_attempts_per_merge"),
+        )
+        + "\n\nGroup size counts the members of a group's first build, without those that left for a conflict. "
+        "A group whose entries all left for a conflict has no build and does not count. "
+        "Each run has its own 5%, median and 95% over the groups that start in the window.\n\n"
+        + table(
+            ("Groups started", "merge_queue.new_group_builds"),
+            ("Group size, 5%", "merge_queue.group_size_p05"),
+            ("Group size, median", "merge_queue.group_size_median"),
+            ("Group size, 95%", "merge_queue.group_size_p95"),
+        )
+        + "\n\nEvery entry that leaves in the window either merges or is ejected for one of these reasons. "
+        "Superseded is always zero, because no queued pull request gets a new revision in this model. Failures, "
+        "conflicts and exhausted retries are also always zero in a scenario that leaves their probability at zero, "
+        "the default; resolved-scenarios.json has the values.\n\n"
+        + table(
+            ("Merged", "all_work.merges"),
+            ("Member failure", "merge_queue.member_failure_ejections"),
+            ("Merge conflict", "merge_queue.merge_conflict_ejections"),
+            ("Retries exhausted", "merge_queue.retry_exhausted_ejections"),
+            ("Abandoned", "merge_queue.abandoned_ejections"),
+            ("Superseded", "merge_queue.superseded_ejections"),
+        )
+    )
+
+
+def _isolation(rule: str) -> str:
+    return markdown(rule) + (" (optimistic bound)" if rule == "oracle_isolation" else "")
+
+
+def _queue_comparisons(summary: Summary) -> str:
+    """Say what a reader of the paired deltas must know about the queues."""
+    if not summary.merge_queues:
+        return ""
+
+    def named(items: list[MergeQueueSettings]) -> str:
+        return ", ".join(markdown(item.scenario) for item in items)
+
+    rules = {
+        rule: [item for item in summary.merge_queues if item.isolation == rule]
+        for rule in ("oracle_isolation", "bisect")
+    }
+    varying = [item for item in summary.merge_queues if item.build_durations_vary]
+    return (
+        _trunk_breakage(summary)
+        + "Isolation of failing members: "
+        + "; ".join(f"{_isolation(rule)} in {named(items)}" for rule, items in rules.items() if items)
+        + ". Both rules know whether a red build flaked or has a failing member. A real queue cannot tell, so both can "
+        "understate time and builds. With flaky builds, runs that group entries differently can also see different "
+        "failures.\n\n"
+        + (
+            f"Build durations vary in {named(varying)}. Runs with different group sizes mostly draw different "
+            "durations, so one paired run can favor either size by chance. Compare them over many replications.\n\n"
+            if varying
+            else ""
         )
     )
 
@@ -515,7 +691,9 @@ def _comparisons(summary: Summary) -> str:
             f"{_undefined(pair, pair.measure, pair.absolute.excluded)} |"
             for pair in summary.comparisons
         )
-        + "\n\nPaired deltas of other measures. A difference between two medians is not the change for any one "
+        + "\n\nPaired deltas of other measures. "
+        + _review_queue(summary, "The all&#95;work queue measures")
+        + "A difference between two medians is not the change for any one "
         "pull request, because each run completes its own set of them.\n\n"
         "| Assumption | Scenario | Compared with | Measure | Paired delta | Undefined pairs |\n"
         "| --- | --- | --- | --- | --- | --- |\n"
@@ -524,6 +702,7 @@ def _comparisons(summary: Summary) -> str:
             f"{_undefined(pair, measure, stats.excluded)} |"
             for pair in summary.comparisons
             for measure, stats in pair.other_measures.items()
+            if summary.merge_queues or not measure.startswith("merge_queue.")
         )
     )
 
@@ -545,13 +724,14 @@ def _added_arrivals(summary: Summary) -> str:
 
     return (
         "\n\n### Merge difference per added arrival\n\n"
-        "Each difference is the named run minus the run it is compared with. In each replication, the difference in "
+        + _trunk_breakage(summary)
+        + "Each difference is the named run minus the run it is compared with. In each replication, the difference in "
         "all-work merges is divided by the difference in arrivals. This needs more arrivals in the window of the named "
-        "run, and two runs that differ only in additive demand: same assumption set, duty and review bypass. Otherwise "
-        "the pair is undefined. The value can be negative or above one, for example when work moves across the edges "
-        "of the window. It is not a probability and does not count resolved issues. The cells give the median "
-        "[5%, 95%] over the pairs defined for that column, so dividing the two differences need not give the last "
-        "value.\n\n"
+        "run, and two runs that differ only in additive demand: same assumption set, duty, review bypass and "
+        "merge queue. Otherwise the pair is undefined. The value can be negative or above one, for example when work "
+        "moves across the edges of the window. It is not a probability and does not count resolved issues. The cells "
+        "give the median [5%, 95%] over the pairs defined for that column, so dividing the two differences need not "
+        "give the last value.\n\n"
         "| Assumption | Scenario | Compared with | Merge difference | Arrival difference | "
         "Merge difference per added arrival | Undefined pairs |\n"
         "| --- | --- | --- | --- | --- | --- | --- |\n" + "\n".join(row(pair) for pair in summary.comparisons)
@@ -617,7 +797,8 @@ def _directions(summary: Summary) -> str:
     ]
     return (
         "\n\n### Direction across assumption sets\n\n"
-        "Direction is the sign of the median paired merge delta above. It covers merge counts only, "
+        + _trunk_breakage(summary)
+        + "Direction is the sign of the median paired merge delta above. It covers merge counts only, "
         "and a small median can change sign by chance."
         + (
             " A comparison declared the other way round counts with its sign reversed."
@@ -682,25 +863,32 @@ def render_report(
             else ""
         ),
         f"## Scenario comparison — {label}\n\n"
-        "Load-response metrics: run-level median [central 90% range], not pooled PR observations. "
+        + _trunk_breakage(summary)
+        + "Load-response metrics: run-level median [central 90% range], not pooled PR observations. "
         "Undefined runs are excluded explicitly; null is not zero. "
-        "Review clocks, open work and reviewer service follow in their own tables.\n\n"
+        + _review_queue(summary, "Here, queue and backlog measures")
+        + "Review clocks, open work and reviewer service follow in their own tables.\n\n"
         "| Assumption | Scenario | Population.metric | Median [5%, 95%]; defined/requested |\n"
         "| --- | --- | --- | --- |\n"
         + "\n".join(
             f"| {markdown(row.assumption)} | {markdown(row.scenario)} | "
             f"{markdown(row.metric)} | {_range(row.summary)} |"
             for row in summary.rows
-            if row.metric.split(".", 1)[-1] not in clocked and not row.metric.startswith("review_service.")
+            if row.metric.split(".", 1)[-1] not in clocked
+            and not row.metric.startswith(("review_service.", "merge_queue."))
         )
         + _clocks(summary)
-        + _workload(summary),
+        + _workload(summary)
+        + _merge_queue(summary),
         f"## Uncertainty and robustness — {label}\n\n"
         "Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. "
         "Named assumption sets are not a probability distribution. All probabilities below are conditional "
         "on the model and the named assumption set. More merges is a direction, not a policy recommendation.\n\n"
+        + _queue_comparisons(summary)
         + _comparisons(summary)
-        + "\n\nBacklog threshold exceedance (strictly above the declared threshold):\n\n"
+        + "\n\n"
+        + _review_queue(summary, "The backlog thresholds below")
+        + "Backlog threshold exceedance (strictly above the declared threshold):\n\n"
         + "\n".join(
             f"- {markdown(row.assumption)} / {markdown(row.scenario)} / {markdown(row.metric)}: "
             f"{_probability(row.event_probability)}"
@@ -717,7 +905,13 @@ def render_report(
         + _overrides(summary),
         f"## Interpretation — {label}\n\n"
         "The model covers CI-before-review, one-required-review, a central FIFO queue and declared duty. "
-        "It does not emulate branch protection. Latencies are completion-conditioned; read them alongside "
+        "It does not emulate branch protection. "
+        + (
+            "The FIFO queue is the review queue; some scenarios add a merge queue. Validation replays never use one. "
+            if summary.merge_queues
+            else ""
+        )
+        + "Latencies are completion-conditioned; read them alongside "
         "unresolved work and fixed-horizon shares. Warm-up from empty does not guarantee steady state. "
         "Truncated runs are excluded, never converted to favorable zero outcomes. "
         "Assumption-sensitive differences call for measuring active effort and availability, not selecting a winner. "

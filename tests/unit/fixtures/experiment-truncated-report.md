@@ -41,6 +41,7 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | baseline | all&#95;work&#46;reviewed&#95;merges | 2 [2, 2]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;unresolved&#95;share | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;unreviewed&#95;merges | 0 [0, 0]; 2/2 defined |
+| fragile | baseline | all&#95;work&#46;verification&#95;attempts&#95;per&#95;merge | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;wip&#95;end | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;wip&#95;start | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;wip&#95;time&#95;average | 0.000289352 [0.000289352, 0.000289352]; 2/2 defined |
@@ -65,6 +66,7 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | baseline | new&#95;ready&#46;reviewed&#95;merges | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;unresolved&#95;share | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;unreviewed&#95;merges | 0 [0, 0]; 2/2 defined |
+| fragile | baseline | new&#95;ready&#46;verification&#95;attempts&#95;per&#95;merge | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;wip&#95;end | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;wip&#95;start | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;wip&#95;time&#95;average | 0.000173611 [0.000173611, 0.000173611]; 2/2 defined |
@@ -89,6 +91,7 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | bypass | all&#95;work&#46;reviewed&#95;merges | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;unresolved&#95;share | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;unreviewed&#95;merges | 1 [1, 1]; 2/2 defined |
+| fragile | bypass | all&#95;work&#46;verification&#95;attempts&#95;per&#95;merge | 1 [1, 1]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;wip&#95;end | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;wip&#95;start | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;wip&#95;time&#95;average | 0 [0, 0]; 2/2 defined |
@@ -113,6 +116,7 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | bypass | new&#95;ready&#46;reviewed&#95;merges | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;unresolved&#95;share | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;unreviewed&#95;merges | 1 [1, 1]; 2/2 defined |
+| fragile | bypass | new&#95;ready&#46;verification&#95;attempts&#95;per&#95;merge | 1 [1, 1]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;wip&#95;end | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;wip&#95;start | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;wip&#95;time&#95;average | 0 [0, 0]; 2/2 defined |
@@ -137,6 +141,7 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | load | all&#95;work&#46;reviewed&#95;merges | 4 [4, 4]; 1/2 defined |
 | fragile | load | all&#95;work&#46;unresolved&#95;share | 0 [0, 0]; 1/2 defined |
 | fragile | load | all&#95;work&#46;unreviewed&#95;merges | 0 [0, 0]; 1/2 defined |
+| fragile | load | all&#95;work&#46;verification&#95;attempts&#95;per&#95;merge | 1 [1, 1]; 1/2 defined |
 | fragile | load | all&#95;work&#46;wip&#95;end | 0 [0, 0]; 1/2 defined |
 | fragile | load | all&#95;work&#46;wip&#95;start | 2 [2, 2]; 1/2 defined |
 | fragile | load | all&#95;work&#46;wip&#95;time&#95;average | 0.00104167 [0.00104167, 0.00104167]; 1/2 defined |
@@ -161,6 +166,7 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | load | new&#95;ready&#46;reviewed&#95;merges | 2 [2, 2]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;unresolved&#95;share | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;unreviewed&#95;merges | 0 [0, 0]; 1/2 defined |
+| fragile | load | new&#95;ready&#46;verification&#95;attempts&#95;per&#95;merge | 1 [1, 1]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;wip&#95;end | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;wip&#95;start | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;wip&#95;time&#95;average | 0.000694444 [0.000694444, 0.000694444]; 1/2 defined |
@@ -299,7 +305,7 @@ Backlog threshold exceedance (strictly above the declared threshold):
 
 ### Merge difference per added arrival
 
-Each difference is the named run minus the run it is compared with. In each replication, the difference in all-work merges is divided by the difference in arrivals. This needs more arrivals in the window of the named run, and two runs that differ only in additive demand: same assumption set, duty and review bypass. Otherwise the pair is undefined. The value can be negative or above one, for example when work moves across the edges of the window. It is not a probability and does not count resolved issues. The cells give the median [5%, 95%] over the pairs defined for that column, so dividing the two differences need not give the last value.
+Each difference is the named run minus the run it is compared with. In each replication, the difference in all-work merges is divided by the difference in arrivals. This needs more arrivals in the window of the named run, and two runs that differ only in additive demand: same assumption set, duty, review bypass and merge queue. Otherwise the pair is undefined. The value can be negative or above one, for example when work moves across the edges of the window. It is not a probability and does not count resolved issues. The cells give the median [5%, 95%] over the pairs defined for that column, so dividing the two differences need not give the last value.
 
 | Assumption | Scenario | Compared with | Merge difference | Arrival difference | Merge difference per added arrival | Undefined pairs |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -64,25 +64,29 @@ class MergeQueuePolicy:
     def __post_init__(self) -> None:
         if self.isolation not in ("oracle_isolation", "bisect"):
             raise ValueError("isolation must be 'oracle_isolation' or 'bisect'")
-        if not self.build_seconds or any(not math.isfinite(t) or t < 0 for t in self.build_seconds):
-            raise ValueError("build durations must be nonempty, finite and nonnegative")
-        if not math.isfinite(self.max_wait_seconds) or self.max_wait_seconds < 0:
-            raise ValueError("minimum-size wait must be finite and nonnegative")
-        for probability in (self.member_failure_probability, self.merge_conflict_probability, self.flake_probability):
-            if not 0 <= probability <= 1:
-                raise ValueError("queue probabilities must be between zero and one")
-        for limit in (
-            self.max_group_size,
-            self.min_group_size,
-            self.max_concurrent_builds,
-            self.max_build_attempts,
-            self.max_queue_attempts,
-            self.max_builds,
+        if (
+            not isinstance(self.build_seconds, tuple)
+            or not self.build_seconds
+            or any(not math.isfinite(t) or t < 0 for t in self.build_seconds)
         ):
-            if type(limit) is not int or limit < 1:
-                raise ValueError("queue sizes and limits must be positive integers")
+            raise ValueError("build_seconds must be a nonempty tuple of finite, nonnegative seconds")
+        if not math.isfinite(self.max_wait_seconds) or self.max_wait_seconds < 0:
+            raise ValueError("max_wait_seconds must be finite and nonnegative")
+        for name in ("member_failure_probability", "merge_conflict_probability", "flake_probability"):
+            if not 0 <= getattr(self, name) <= 1:
+                raise ValueError(f"{name} must be between zero and one")
+        for name in (
+            "max_group_size",
+            "min_group_size",
+            "max_concurrent_builds",
+            "max_build_attempts",
+            "max_queue_attempts",
+            "max_builds",
+        ):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 1:
+                raise ValueError(f"{name} must be a positive integer")
         if self.min_group_size > self.max_group_size:
-            raise ValueError("minimum group size must not exceed the maximum")
+            raise ValueError("min_group_size must not exceed max_group_size")
 
 
 @dataclass(frozen=True, slots=True)

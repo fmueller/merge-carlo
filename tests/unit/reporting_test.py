@@ -11,6 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 from merge_carlo.reporting import (
     Comparison,
     Evidence,
+    MergeQueueSettings,
     Probability,
     ReplicationCount,
     Summary,
@@ -379,7 +380,15 @@ def test_report_names_reversals_between_assumption_sets(tmp_path: Path) -> None:
     assert report.count("Reversal: ") == 1
     assert "Truncated runs are missing" not in report
 
-    path.write_text(compared({"steady": {"high": 1, "low": 3}}).model_dump_json())
+    steady = compared({"steady": {"high": 1, "low": 3}})
+    settings = MergeQueueSettings(
+        scenario="steady", isolation="bisect", max_group_size=2, max_concurrent_builds=1, build_durations_vary=False
+    )
+    path.write_text(steady.model_copy(update={"merge_queues": [settings]}).model_dump_json())
+    directions = render_report(tmp_path).split("### Direction across assumption sets")[1].split("\n## ")[0]
+    assert "Trunk breakage is not modeled" in directions
+
+    path.write_text(steady.model_dump_json())
     assert (
         "No scenario's median merge delta changes sign between assumption sets where it is defined."
         in render_report(tmp_path)
@@ -466,3 +475,63 @@ def test_reject_row_reasons_that_do_not_account_for_undefined_runs(reasons: dict
     data["rows"][0]["undefined_reasons"] = reasons
     with pytest.raises(ValidationError, match="undefined reasons must account"):
         Summary.model_validate(data)
+
+
+def test_report_shows_each_queue_measure_under_its_label(tmp_path: Path) -> None:
+    columns = {
+        "Enqueue to merge, median": "merge_queue.enqueue_to_merge_median",
+        "Enqueue to merge, p95": "merge_queue.enqueue_to_merge_p95",
+        "Merged entries": "all_work.merges",
+        "Enqueue to group start, median": "merge_queue.enqueue_to_start_median",
+        "Enqueue to group start, p95": "merge_queue.enqueue_to_start_p95",
+        "Entries whose group started": "merge_queue.started_entries",
+        "Queue length, time average": "merge_queue.length_time_average",
+        "Queue length, peak": "merge_queue.length_peak",
+        "Build-concurrency utilization": "merge_queue.build_concurrency_utilization",
+        "Entries left at the end": "merge_queue.censored_entries",
+        "Builds": "merge_queue.builds",
+        "New group": "merge_queue.new_group_builds",
+        "Bisect": "merge_queue.bisect_builds",
+        "Flaky retry": "merge_queue.flaky_retry_builds",
+        "Member left": "merge_queue.member_left_builds",
+        "Earlier ejection": "merge_queue.earlier_ejection_builds",
+        "Builds per merge": "merge_queue.builds_per_merge",
+        "Checks per merge": "all_work.verification_attempts_per_merge",
+        "Groups started": "merge_queue.new_group_builds",
+        "Group size, 5%": "merge_queue.group_size_p05",
+        "Group size, median": "merge_queue.group_size_median",
+        "Group size, 95%": "merge_queue.group_size_p95",
+        "Merged": "all_work.merges",
+        "Member failure": "merge_queue.member_failure_ejections",
+        "Merge conflict": "merge_queue.merge_conflict_ejections",
+        "Retries exhausted": "merge_queue.retry_exhausted_ejections",
+        "Abandoned": "merge_queue.abandoned_ejections",
+        "Superseded": "merge_queue.superseded_ejections",
+    }
+    values = {metric: 100 + index for index, metric in enumerate(dict.fromkeys(columns.values()))}
+    data = fixture().model_dump(mode="json")
+    data["rows"] = [
+        SummaryRow(
+            assumption="low", scenario="load", metric=metric, summary=MetricSummary(10, 8, 2, *[Metric(value)] * 3)
+        ).model_dump(mode="json")
+        for metric, value in values.items()
+    ]
+    settings = {"isolation": "bisect", "max_group_size": 2, "max_concurrent_builds": 1, "build_durations_vary": False}
+    (tmp_path / "summary.json").write_text(json.dumps(data | {"merge_queues": [{"scenario": "load", **settings}]}))
+    section = render_report(tmp_path).split("### Merge queue\n")[1].split("\n## ")[0].splitlines()
+    shown: dict[str, str] = {}
+    for header, row in zip(section, section[2:], strict=False):
+        if header.startswith("| Assumption |"):
+            shown |= dict(zip(header.split(" | ")[2:], row.split(" | ")[2:], strict=True))
+    assert {label.removesuffix(" |"): cell.split(" [")[0] for label, cell in shown.items()} == {
+        label: str(values[metric]) for label, metric in columns.items()
+    }
+
+
+@pytest.mark.parametrize("scenarios", [["gone"], ["load", "load"]])
+def test_reject_queue_settings_without_one_simulated_scenario(scenarios: list[str]) -> None:
+    settings = {"isolation": "bisect", "max_group_size": 2, "max_concurrent_builds": 1, "build_durations_vary": False}
+    data = fixture().model_dump(mode="json")
+    Summary.model_validate(data | {"merge_queues": [{"scenario": "load", **settings}]})
+    with pytest.raises(ValidationError, match="queue settings need one entry per simulated scenario"):
+        Summary.model_validate(data | {"merge_queues": [{"scenario": name, **settings} for name in scenarios]})

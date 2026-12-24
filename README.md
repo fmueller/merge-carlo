@@ -155,7 +155,9 @@ direction reverses between them; see
 [named assumption sets](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#simulate-named-assumption-sets).
 They also let a scenario file
 [choose which runs are compared](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#compare-chosen-runs),
-for example to [separate added demand from changed review effort](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#cross-added-demand-with-changed-effort).
+for example to [separate added demand from changed review effort](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#cross-added-demand-with-changed-effort),
+and simulate a [merge queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-a-merge-queue)
+between approval and merge.
 
 Export the assumption and scenario schemas before authoring configuration:
 

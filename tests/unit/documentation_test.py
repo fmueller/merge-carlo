@@ -37,7 +37,7 @@ from merge_carlo.validation import (
     ValidationInput,
     ValidationThresholds,
 )
-from tests.unit.experiment_test import model
+from tests.unit.experiment_test import model, write_model
 
 ROOT = Path(__file__).resolve().parents[2]
 if not (ROOT / "docs").is_dir():
@@ -136,6 +136,44 @@ def test_documented_cross_of_demand_and_effort_gives_the_pairs_it_names() -> Non
     effort = {item.name: (item.service_distribution, item.effort_multiplier) for item in experiment.assumptions}
     assert effort["current-effort"][0] == effort["reduced-effort"][0]
     assert (effort["current-effort"][1], effort["reduced-effort"][1]) == (1, 0.8)
+
+
+@pytest.mark.unit
+def test_documented_merge_queue_scenarios_run_as_shipped(tmp_path: Path) -> None:
+    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split("## Add a merge queue")[1]
+    command, excerpt = (section.split(f"```{kind}\n")[1].split("```")[0] for kind in ("bash", "yaml"))
+    text = (ROOT / "examples" / "merge-queue.yaml").read_text(encoding="utf-8")
+    shipped = yaml.safe_load(text)
+    for key, items in yaml.safe_load(excerpt).items():
+        assert all(item in shipped[key] for item in items)
+
+    write_model(tmp_path / "model.json")
+    (tmp_path / "queue.yaml").write_text(text.replace("replications: 200", "replications: 1"), encoding="utf-8")
+    args = shlex.split(command.replace("\\\n", " "))[1:]
+    paths = {
+        "models/repository/model.json": str(tmp_path / "model.json"),
+        "examples/merge-queue.yaml": str(tmp_path / "queue.yaml"),
+        "out/merge-queue": str(tmp_path / "out"),
+    }
+    result = CliRunner().invoke(app, _replace_cli_paths(args, paths))
+    assert result.exit_code == 0, result.output
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    # Each comparison changes only the queue, whose parts are all covered.
+    scenarios = {item["name"]: item for item in shipped["scenarios"]} | {"baseline": {}}
+    for pair in summary["comparisons"]:
+        run, other = (
+            {key: value for key, value in scenarios[name].items() if key not in ("name", "merge_queue")}
+            for name in (pair["scenario"], pair["compared_with"]["scenario"])
+        )
+        assert run == other
+    assert {(q["max_group_size"], q["max_concurrent_builds"], q["isolation"]) for q in summary["merge_queues"]} == {
+        (1, 1, "oracle_isolation"),
+        (4, 1, "oracle_isolation"),
+        (4, 2, "oracle_isolation"),
+        (4, 1, "bisect"),
+    }
+    combined = {key for item in shipped["scenarios"] if "merge_queue" in item for key in item}
+    assert combined == {"name", "merge_queue", "demand", "calendars", "absences", "bypass"}
 
 
 @pytest.mark.unit

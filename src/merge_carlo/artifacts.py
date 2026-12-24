@@ -7,6 +7,7 @@ import platform
 import shutil
 import tempfile
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
 from importlib.metadata import version
 from itertools import groupby
@@ -22,7 +23,9 @@ from merge_carlo.reporting import (
     MERGES_PER_ADDED_ARRIVAL,
     MODEL_EFFORT_REPLACED,
     ONLY_DECLARED_COMPARISONS,
+    TRUNK_BREAKAGE_NOT_MODELED,
     Comparison,
+    MergeQueueSettings,
     OriginAssumptions,
     Probability,
     ReplicationCount,
@@ -37,6 +40,7 @@ from merge_carlo.reporting import Evidence as Evidence
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.metrics import (
     HorizonShare,
+    MergeQueueMetrics,
     Metric,
     MetricDictionary,
     MetricSummary,
@@ -121,11 +125,15 @@ def _run_metrics(metrics: RunMetrics | None) -> dict[str, Metric]:
         for level in ("all_work", "new_ready")
         for name, sample in _metrics(None if metrics is None else getattr(metrics, level)).items()
     }
-    for field in fields(ReviewService):
-        value = None if metrics is None else getattr(metrics.review_service, field.name)
-        values[f"review_service.{field.name}"] = (
-            value if isinstance(value, Metric) else Metric(value, "engine_truncated" if metrics is None else None)
-        )
+    truncated = "engine_truncated" if metrics is None else None
+    for group, contract, missing in (
+        ("review_service", ReviewService, truncated),
+        ("merge_queue", MergeQueueMetrics, truncated or "no_merge_queue"),
+    ):
+        measured = None if metrics is None else getattr(metrics, group)
+        for field in fields(contract):
+            value = Metric(None, missing) if measured is None else getattr(measured, field.name)
+            values[f"{group}.{field.name}"] = value if isinstance(value, Metric) else Metric(value)
     return values
 
 
@@ -148,8 +156,10 @@ def _differences(run: list[Metric], other: list[Metric], *, comparable: bool) ->
     deltas = []
     for first, second in zip(run, other, strict=True):
         if first.value is None or second.value is None:
-            truncated = "engine_truncated" in (first.reason, second.reason)
-            deltas.append(Metric(None, "engine_truncated" if truncated else first.reason or second.reason))
+            # Truncation and a missing queue rule out the pair, whatever the other run lacks.
+            reasons = (first.reason, second.reason)
+            common = next((reason for reason in ("engine_truncated", "no_merge_queue") if reason in reasons), None)
+            deltas.append(Metric(None, common or first.reason or second.reason))
         else:
             deltas.append(Metric(first.value - second.value))
     return deltas
@@ -178,6 +188,7 @@ def _only_demand_added(experiment: Experiment, pair: PairedRuns) -> bool:
         pair.run.assumption == pair.compared_with.assumption
         and not any(isinstance(scenario.demand, ReplacementAI) for scenario in (run, other))
         and capacity(run) == capacity(other)
+        and run.merge_queue == other.merge_queue
     )
 
 
@@ -203,6 +214,20 @@ def _origin_assumptions(experiment: Experiment) -> list[OriginAssumptions]:
             if changed:
                 found.append(OriginAssumptions(assumption=item.name, origin=override.origin, **changed))
     return found
+
+
+def _merge_queues(experiment: Experiment) -> list[MergeQueueSettings]:
+    return [
+        MergeQueueSettings(
+            scenario=scenario.name,
+            isolation=policy.isolation,
+            max_group_size=policy.max_group_size,
+            max_concurrent_builds=policy.max_concurrent_builds,
+            build_durations_vary=len(set(policy.build_seconds)) > 1,
+        )
+        for scenario in sorted(experiment.scenarios, key=lambda scenario: scenario.name)
+        if (policy := scenario.merge_queue) is not None
+    ]
 
 
 def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
@@ -262,7 +287,10 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
         + len(per_run) * (len(scenarios) * names(sets) + len(sets) * names(scenarios))
         + len(pairs) * size(comparison.model_dump(mode="json"))
         + names([name for side in sides for name in (side.assumption, side.scenario)])
-        + sum(size(item.model_dump(mode="json")) for item in _origin_assumptions(experiment))
+        + sum(
+            size(item.model_dump(mode="json"))
+            for item in (*_origin_assumptions(experiment), *_merge_queues(experiment))
+        )
         + size(evidence.model_dump(mode="json"))
         + 10_000  # the remaining keys and the limitation codes
     )
@@ -274,6 +302,7 @@ def _bundle(
     stage: Path,
     lineage: ArtifactLineage | None = None,
     assumption_provenance: dict[str, object] | None = None,
+    merge_queue_provenance: Mapping[str, object] | None = None,
 ) -> None:
     resolved = TypeAdapter(Experiment).dump_python(experiment, mode="json")
     for assumption in resolved["assumptions"]:
@@ -281,6 +310,9 @@ def _bundle(
         for name in ("service_distribution", "effort_multiplier", "origin_overrides"):
             if assumption[name] is None:
                 del assumption[name]
+    for scenario in resolved["scenarios"]:
+        if scenario["merge_queue"] is None:
+            del scenario["merge_queue"]
     if not experiment.comparisons:
         del resolved["comparisons"]
     configuration = {
@@ -328,11 +360,16 @@ def _bundle(
         card["source_lineage"] = lineage.as_dict()
     if assumption_provenance is not None:
         card["assumption_provenance"] = assumption_provenance
+    if merge_queue_provenance:
+        card["merge_queue_provenance"] = merge_queue_provenance
     _write(stage / "model-card.json", card)
     values: dict[tuple[str, str, str], list[Metric]] = defaultdict(list)
     limitations: set[str] = set() if assumption_provenance is None else {MODEL_EFFORT_REPLACED}
     if experiment.comparisons:
         limitations.add(ONLY_DECLARED_COMPARISONS)
+    merge_queues = _merge_queues(experiment)
+    if merge_queues:
+        limitations.add(TRUNK_BREAKAGE_NOT_MODELED)
     run = run_experiment(experiment)
     previous_baseline: tuple[str, int] | None = None
     with (
@@ -376,13 +413,14 @@ def _bundle(
                         "diagnostics": TypeAdapter(type(row.trace)).dump_python(
                             row.trace,
                             mode="json",
-                            # The v1 trace contract has neither the completion evidence for held-out
-                            # replay nor a merge queue, which no saved experiment can declare.
+                            # The v1 trace contract lacks the completion evidence for held-out replay. A run
+                            # without a merge queue leaves out the queue's log.
                             exclude={
-                                "__all__": {
+                                side: {
                                     "pull_requests": {"__all__": {"first_review_completed_at"}},
-                                    "merge_queue": True,
+                                    **({"merge_queue": True} if result.merge_queue is None else {}),
                                 }
+                                for side, result in enumerate(row.trace)
                             },
                         ),
                     },
@@ -483,6 +521,7 @@ def _bundle(
         rows=rows,
         comparisons=comparisons,
         origin_assumptions=_origin_assumptions(experiment),
+        merge_queues=merge_queues,
     )
     _write(stage / "summary.json", summary.model_dump(mode="json"))
     with (stage / "summary.csv").open("w", encoding="utf-8", newline="") as output:
@@ -581,6 +620,7 @@ def write_experiment(
     overwrite: bool = False,
     lineage: ArtifactLineage | None = None,
     assumption_provenance: dict[str, object] | None = None,
+    merge_queue_provenance: Mapping[str, object] | None = None,
 ) -> None:
     """Publish only a complete bundle; explicit overwrite stages before moving old data.
 
@@ -600,7 +640,7 @@ def write_experiment(
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
     try:
-        _bundle(experiment, evidence, stage, lineage, assumption_provenance)
+        _bundle(experiment, evidence, stage, lineage, assumption_provenance, merge_queue_provenance)
         publish_directory(stage, out)
     finally:
         if stage.exists():

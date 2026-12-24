@@ -1,15 +1,18 @@
-"""Measurement-window accounting without event traces or pooled PR summaries."""
+"""Measurement-window accounting without pooled PR summaries; only the merge queue is measured from its log."""
 
 import math
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Literal
 
 import numpy as np
 
 from merge_carlo.simulation.domain import PullRequest
 from merge_carlo.simulation.domain import PullRequestState as State
+from merge_carlo.simulation.merge_queue import MergeQueueLog, MergeQueuePolicy, QueueOutcome, QueueVisit
 
 # What one arrival or merge counts. Differences between counts need the same unit on both sides.
 type WorkUnit = Literal["pull_request", "batch"]
@@ -96,6 +99,8 @@ class MetricDictionary:
     wip_time_average: float
     arrival_wip_median: Metric
     arrival_wip_p95: Metric
+    # Mean number of checks of the merged PRs, including checks before the window.
+    verification_attempts_per_merge: Metric
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,10 +116,48 @@ class ReviewService:
 
 
 @dataclass(frozen=True, slots=True)
+class MergeQueueMetrics:
+    """The merge queue in the window over all work; "Merge queue measures" in docs/limitations.md defines each field."""
+
+    # Merges in the window, from the enqueue time of the entry that merged.
+    enqueue_to_merge_median: Metric
+    enqueue_to_merge_p95: Metric
+    # Entries whose group starts in the window: the sample of enqueue_to_start_*.
+    started_entries: int
+    enqueue_to_start_median: Metric
+    enqueue_to_start_p95: Metric
+    # Builds that start in the window. The five causes add up to all of them.
+    builds: int
+    builds_per_merge: Metric
+    new_group_builds: int
+    bisect_builds: int
+    flaky_retry_builds: int
+    member_left_builds: int
+    earlier_ejection_builds: int
+    # Members of the first build of each group: one sample per new_group build.
+    group_size_p05: Metric
+    group_size_median: Metric
+    group_size_p95: Metric
+    member_failure_ejections: int
+    merge_conflict_ejections: int
+    retry_exhausted_ejections: int
+    abandoned_ejections: int
+    superseded_ejections: int
+    # Every entry in the queue: waiting, building, or passed behind an earlier group.
+    length_peak: int
+    length_time_average: float
+    # Share of the declared build slots in use, not of runner capacity.
+    build_concurrency_utilization: float
+    censored_entries: int
+
+
+@dataclass(frozen=True, slots=True)
 class RunMetrics:
     all_work: MetricDictionary
     new_ready: MetricDictionary
     review_service: ReviewService
+    # None without a merge queue.
+    merge_queue: MergeQueueMetrics | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +197,70 @@ def summarize_metrics(metrics: Iterable[Metric]) -> MetricSummary:
     )
 
 
+def merge_queue_metrics(log: MergeQueueLog, policy: MergeQueuePolicy, window: MetricWindow) -> MergeQueueMetrics:
+    """Measure a complete run; its window ends at the horizon, where entries without an outcome are censored."""
+
+    def inside(at: float) -> bool:
+        return window.start <= at < window.end
+
+    def clipped(spans: Iterable[tuple[float, float | None]]) -> list[tuple[float, float]]:
+        """Return the part of each span in the window; a span without an end lasts until the horizon."""
+        parts = ((max(start, window.start), window.end if end is None else end) for start, end in spans)
+        return [(start, end) for start, end in parts if start < end]
+
+    left = [(v, v.left_at) for v in log.visits if v.left_at is not None and inside(v.left_at)]
+    merge_delays = [at - v.enqueued_at for v, at in left if v.outcome is QueueOutcome.MERGED]
+    outcomes = Counter(v.outcome for v, _ in left)
+    first_builds = [build for build in log.builds if build.cause == "new_group"]
+    group_starts = {member: build.started_at for build in first_builds for member in build.members}
+
+    def group_start(visit: QueueVisit) -> float | None:
+        # An entry with a conflict leaves when its group starts, so no build includes it.
+        if visit.outcome is QueueOutcome.MERGE_CONFLICT:
+            return visit.left_at
+        return group_starts.get((visit.item_id, visit.revision, visit.attempt))
+
+    waits = [at - v.enqueued_at for v in log.visits if (at := group_start(v)) is not None and inside(at)]
+    causes = Counter(build.cause for build in log.builds if inside(build.started_at))
+    sizes = [float(len(build.members)) for build in first_builds if inside(build.started_at)]
+    stays = clipped((v.enqueued_at, v.left_at) for v in log.visits)
+    entered, departed = sorted(start for start, _ in stays), sorted(end for _, end in stays)
+    # Exact, so that rounding cannot push the share of the slots above one.
+    building = sum(
+        Fraction(end) - Fraction(start) for start, end in clipped((b.started_at, b.ended_at) for b in log.builds)
+    )
+    slots = policy.max_concurrent_builds * (Fraction(window.end) - Fraction(window.start))
+    merge_median, merge_p95 = _median_p95(merge_delays, "no_merges")
+    start_median, start_p95 = _median_p95(waits, "no_started_entries")
+    return MergeQueueMetrics(
+        enqueue_to_merge_median=merge_median,
+        enqueue_to_merge_p95=merge_p95,
+        started_entries=len(waits),
+        enqueue_to_start_median=start_median,
+        enqueue_to_start_p95=start_p95,
+        builds=causes.total(),
+        builds_per_merge=Metric(causes.total() / len(merge_delays)) if merge_delays else Metric(None, "no_merges"),
+        new_group_builds=causes["new_group"],
+        bisect_builds=causes["bisect"],
+        flaky_retry_builds=causes["flaky_retry"],
+        member_left_builds=causes["member_left"],
+        earlier_ejection_builds=causes["earlier_ejection"],
+        group_size_p05=_quantile(sizes, 0.05, "no_started_groups"),
+        group_size_median=_quantile(sizes, 0.5, "no_started_groups"),
+        group_size_p95=_quantile(sizes, 0.95, "no_started_groups"),
+        member_failure_ejections=outcomes[QueueOutcome.MEMBER_FAILURE],
+        merge_conflict_ejections=outcomes[QueueOutcome.MERGE_CONFLICT],
+        retry_exhausted_ejections=outcomes[QueueOutcome.RETRY_EXHAUSTED],
+        abandoned_ejections=outcomes[QueueOutcome.ABANDONED],
+        superseded_ejections=outcomes[QueueOutcome.SUPERSEDED],
+        # Settled after every event at one time: an entry that leaves makes room for one that enters.
+        length_peak=max((bisect_right(entered, at) - bisect_right(departed, at) for at in entered), default=0),
+        length_time_average=math.fsum(end - start for start, end in stays) / (window.end - window.start),
+        build_concurrency_utilization=float(building / slots),
+        censored_entries=sum(v.outcome is None for v in log.visits),
+    )
+
+
 class Measurement:
     """Internal engine accumulator: interval integrals and first completions."""
 
@@ -190,7 +297,9 @@ class Measurement:
             if p.ready_at >= self.window.start:
                 self.changes[1] += 1
 
-    def finish(self, proposals: tuple[PullRequest, ...], duty_seconds: float) -> RunMetrics:
+    def finish(
+        self, proposals: tuple[PullRequest, ...], duty_seconds: float, merge_queue: MergeQueueMetrics | None
+    ) -> RunMetrics:
         window = self.window
 
         def dictionary(level: int) -> MetricDictionary:
@@ -295,6 +404,9 @@ class Measurement:
                 *clock([p.author_response_seconds for p, _, _ in reviewed]),
                 math.fsum(end - max(start, window.start) for start, end in spans) / (window.end - window.start),
                 *_median_p95(seen, "no_arrivals"),
+                Metric(sum(p.verification_count for p in merged) / len(merged))
+                if merged
+                else Metric(None, "no_merges"),
             )
 
         return RunMetrics(
@@ -308,4 +420,5 @@ class Measurement:
                 self.service[0],
                 self.repeat_service,
             ),
+            merge_queue,
         )
