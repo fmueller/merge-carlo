@@ -1,11 +1,11 @@
 ---
 id: T-103-bound-weekly-mutation-runtime
 title: Keep the weekly mutation run inside its time limit
-status: blocked
+status: todo
 priority: medium
 spec_ref: specs/v0.2.0.md#mutation-discovery
 dependencies: []
-updated_at: "2026-12-24T07:05:43Z"
+updated_at: "2026-12-24T14:15:28Z"
 ---
 
 # T-103-bound-weekly-mutation-runtime Keep the weekly mutation run inside its time limit
@@ -18,14 +18,15 @@ T-033 measured about 110 minutes of active time on a two-core orb. It left the w
 
 ## Acceptance
 
-- A hosted run of the merged v0.2.0 code finishes with a recorded margin below the job timeout.
-- The remedy keeps every module and mutant in the full gate. Raising the timeout, splitting the run, or a faster mutmut release (T-102) are options for the maintainer to choose from.
-- `docs/mutation-policy.md` records the hosted runtime, the mutant count, and the limit.
+- The `Mutation tests` job timeout is 180 minutes, as the maintainer decided on 2026-12-24. Every module and mutant stays in the full gate.
+- `docs/mutation-policy.md` states the new limit, the estimate behind it, and that no hosted run of the merged code has confirmed it yet.
 
 ## Verification Notes
 
+- The first weekly run after the merge confirms the margin. Do not start one for this task.
 - Read the duration of the "Run mutation tests" step from several hosted runs, because it varied by a factor of two for the same mutants.
 
 ## Implementation Notes
 
 - 2026-12-24T07:05:43Z: Needs the maintainer to choose the remedy (longer limit, split run, or a faster mutmut release), and acceptance needs a hosted run of the merged v0.2.0 code.
+- 2026-12-24T14:15:28Z: The maintainer chose a 180-minute limit on 2026-12-24.

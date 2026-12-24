@@ -1,0 +1,34 @@
+---
+id: T-106-set-summary-size-cap
+title: Set the summary size cap for the final measures
+status: todo
+priority: low
+spec_ref: specs/v0.2.0.md#capacity-and-throughput-comparisons
+dependencies:
+    - T-074-compare-added-arrivals-with-changed-effort-per
+    - T-076-compare-merge-queue-scenarios-in-saved-reports
+    - T-081-compare-trunk-based-integration-scenarios-in-saved
+    - T-083-describe-quality-signals-by-evidence-tier
+    - T-091-integrate-batches-through-the-merge-queue-gate
+    - T-093-handle-bisect-flaky-builds-and-abandonment-in-the
+updated_at: "2026-12-24T14:15:28Z"
+---
+
+# T-106-set-summary-size-cap Set the summary size cap for the final measures
+
+## Description
+
+`report` reads a `summary.json` of at most 16 MiB, and `simulate` refuses a run whose summary could be larger. v0.1.1 accepted a baseline and 1,000 scenarios. The measures added in v0.2.0 lowered that to a few hundred pairs of assumption set and scenario. On 2026-12-24 the maintainer accepted the lower limit for now and asked for one final cap once every v0.2.0 measure exists.
+
+## Acceptance
+
+- The cap allows a baseline and 1,000 scenarios with one assumption set, 10-character names and 1,000 replications, or the task reports measured evidence why that is not reasonable and leaves the number to the maintainer.
+- The time and memory to read a summary at the new cap are measured and documented.
+- `simulate` still refuses, before it starts, every run whose summary `report` could not read.
+- `docs/artifacts.md` and `CHANGELOG.md` state the final limits.
+
+## Verification Notes
+
+- With the measures of T-072, a real summary of 354 pairs took 12,576,886 bytes, 75% of the cap.
+
+## Implementation Notes

@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-24T14:09:18Z"
+updated_at: "2026-12-24T14:15:28Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,8 +10,7 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
-    - 'T-103-bound-weekly-mutation-runtime: Needs the maintainer to choose the remedy (longer limit, split run, or a faster mutmut release), and acceptance needs a hosted run of the merged v0.2.0 code.'
-next_action: Resolve blocker on T-103-bound-weekly-mutation-runtime
+next_action: 'Start task T-075-simulate-a-merge-queue-between-approval-and-merge: Simulate a merge queue between approval and merge'
 last_verification_result: pass for T-074-compare-added-arrivals-with-changed-effort-per at 2026-12-24T14:09:18Z
 relevant_artifacts: []
 continuation_notes:
@@ -37,7 +36,6 @@ continuation_notes:
 - T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.
 - T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.
 - T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.
-- T-103-bound-weekly-mutation-runtime: Needs the maintainer to choose the remedy (longer limit, split run, or a faster mutmut release), and acceptance needs a hosted run of the merged v0.2.0 code.
 
 ## Last Verification
 
@@ -45,7 +43,7 @@ continuation_notes:
 
 ## Next Action
 
-- Resolve blocker on T-103-bound-weekly-mutation-runtime
+- Start task T-075-simulate-a-merge-queue-between-approval-and-merge: Simulate a merge queue between approval and merge
 
 ## Relevant Artifacts
 
@@ -57,8 +55,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 26
+- todo: 29
 - in_progress: 0
 - completed: 74
-- blocked: 4
+- blocked: 3
 - cancelled: 0
