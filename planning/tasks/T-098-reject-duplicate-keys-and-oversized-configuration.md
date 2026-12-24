@@ -20,6 +20,8 @@ Make scenario and assumption files fail early when they would lose data or hang 
 - A repeated key in a scenario or assumption file is rejected and named. Today the last value wins silently, so a second top-level `assumptions:` block drops every set of the first.
 - `max_review_visits` and `max_verification_attempts` have a documented upper bound in the configuration contract and the exported schema.
 - Reusing one long list through YAML aliases cannot multiply memory far beyond the file's size.
+- An effort product that overflows names the origin whose factor caused it, not only the set.
+- A number in the form `1e2` is either accepted or rejected with a message that says how to write it.
 - Each rejection exits 2 with a specific message and writes nothing. The shipped examples still load.
 - Tests fail when any of these existing limits in `Experiment` is removed: replications, total arrivals, trace indexes, reviewers, and assumption sets.
 
@@ -37,3 +39,5 @@ Make scenario and assumption files fail early when they would lose data or hang 
 - The end-to-end check of T-088 hit the repeated key by appending the example of `docs/configuration.md`, "Compare chosen
   runs", to `examples/scenarios.yaml`. The second `scenarios:` block drops the shipped scenarios, and the error then
   names a scenario that is visible in the file.
+- The end-to-end check of T-073 found the last two input problems. It also showed that a second `origin_overrides` block in
+  one set silently drops the first, so cover repeated keys inside a set and inside an override.

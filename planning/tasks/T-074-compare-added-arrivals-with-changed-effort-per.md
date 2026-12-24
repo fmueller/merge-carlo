@@ -25,6 +25,7 @@ Report paired sensitivity to additive demand, active effort and their combinatio
 - End open work reconciles with start plus arrivals less merges and closures.
 - Demanded service counts the full sampled requirement of visits entering the queue in the window, separately from consumed service.
 - The merge difference per added arrival shows both counts, may be negative or above one, and is undefined with a reason for no added arrivals or unmatched runs.
+- The report names each assumption set that overrides effort or rework by origin, and what it overrides. Bundles that did not save this still render.
 - Reports render from saved artifacts and make no unbounded-growth or causal claim.
 
 ## Verification Notes
@@ -48,3 +49,5 @@ Report paired sensitivity to additive demand, active effort and their combinatio
 - T-073 added `origin_overrides`. `docs/configuration.md#override-assumptions-by-declared-origin` holds the neutral,
   effort-only, extra-rounds-only and combined sets, pinned by `tests/unit/documentation_test.py`. They need declared
   `comparisons` to be compared with each other, and an `ai` override has no effect without AI-origin work.
+- The end-to-end check of T-073 found that `report.md` never mentions overrides: a set with nine times the human effort
+  gives a report that differs from the plain one only in its numbers.
