@@ -36,29 +36,35 @@ derived origin attribution, unless the dataset is rebuilt as described next.
 
 ## Datasets collected after the cutoff
 
-When any pull request created before the cutoff was observed after it, its
-snapshot cannot say what was known at the cutoff. The builder then rebuilds the
-whole dataset from events dated strictly before the cutoff, with the same code as
+When any pull request created before the cutoff, or any of its reviews, was
+observed after it, that snapshot cannot say what was known at the cutoff. The
+builder then rebuilds the whole dataset from events dated strictly before the
+cutoff, with the same code as
 [`prepare-validation`](validation.md#split-semantics). An event exactly at the
-cutoff is left out of a rebuilt view; a dataset whose pull-request snapshots all
-predate the cutoff is not rebuilt and still includes it.
+cutoff is left out of a rebuilt view; a dataset whose pull requests and reviews
+were all observed by the cutoff is not rebuilt and still includes it.
+
+`collect` fetches the pull-request list first and the reviews afterwards, so a
+cutoff close to the collection time can fall between the two. The rebuilt view
+then keeps every review submitted before the cutoff.
 
 Size, head commit and draft state have no dated history. They are unavailable
 for every pull request in a rebuilt view, including those observed in time, and
 so are CI observations, which need a head commit. Readiness comes from a dated
 `ready_for_review` event or the declared `created_at_proxy`; under `strict`, a
 pull request opened ready has unknown readiness. A pull request last observed
-before the cutoff proves outcomes only up to that observation, and weeks after
-the collected interval are never certified. A pull request closed before the
-analysis interval began and not reopened before the cutoff is left out: the
-collector kept it only because of a later reopening, which was not known at the
-cutoff. One reopened before the cutoff stays in the counts as a `reopened`
-exclusion.
+before the cutoff proves outcomes only up to that observation, even when its
+reviews were observed later, and weeks after the collected interval are never
+certified. A pull request closed before the analysis interval began and not
+reopened before the cutoff is left out: the collector kept it only because of a
+later reopening, which was not known at the cutoff. One reopened before the
+cutoff stays in the counts as a `reopened` exclusion.
 
 A dataset with no pull request created before the cutoff has nothing to rebuild.
 `FeatureSet.observed_after_cutoff` counts the pull requests observed after the
-cutoff, including undated ones created at or after it. `calibrate_model` raises a
-`ValueError` when there are any and none is usable.
+cutoff, including undated ones created at or after it. It does not count late
+reviews. `calibrate_model` raises a `ValueError` when no pull request is usable and
+either the history was rebuilt or this count is above zero.
 
 `FeatureSet.rebuilt_history` holds the readiness, origin and exclusion counts of
 the rebuilt view, or `None` when no rebuild was needed. The two later changes

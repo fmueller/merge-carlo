@@ -246,13 +246,40 @@ def test_late_snapshots_are_rebuilt_from_dated_history_only() -> None:
     assert [row.pr_id for row in build(data).pull_requests] == [1]
 
 
+def test_one_late_review_rebuilds_history_and_keeps_reviews_from_before_the_cutoff() -> None:
+    data = fixture()
+    pulls, reviews, events = data["pull_requests"], data["reviews"], data["lifecycle_events"]
+    assert isinstance(pulls, list) and isinstance(reviews, list) and isinstance(events, list)
+    for pull in pulls:
+        pull["observed_at"] = "2026-01-14T23:59:00Z"
+    events.append({"id": 43, "pr_id": 2, "event": "ready_for_review", "created_at": "2026-01-12T09:00:00Z"})
+    # Only PR 2's reviews were fetched after the cutoff, two of them submitted after its own snapshot.
+    late = {**reviews.pop(), "observed_at": "2026-01-15T00:01:00Z"}
+    reviews.append(late)
+    for review_id, at in ((21, "2026-01-14T23:59:59Z"), (22, "2026-01-15T00:00:00Z")):
+        reviews.append({**late, "id": review_id, "state": "COMMENTED", "submitted_at": at})
+
+    result = build(data)
+
+    first, second = result.pull_requests
+    assert first.first_substantive_review_elapsed == timedelta(hours=4)
+    assert second.first_substantive_review_elapsed == timedelta(days=2, hours=3)
+    assert (second.first_observed_decision, second.comment_only_reviews) == ("approved", 1)
+    assert (second.fixed_horizon_eligible, second.reviewed_within_horizon) == (True, False)
+    assert result.rebuilt_history is not None and result.observed_after_cutoff == 0
+    assert first.size_snapshot is None
+
+
 def test_a_pull_request_created_at_the_cutoff_needs_no_rebuild() -> None:
     data = fixture()
     pulls, features = data["pull_requests"], data["derived_features"]
-    events, statuses = data["lifecycle_events"], data["collection_status"]
-    assert isinstance(pulls, list) and isinstance(features, list)
+    events, statuses, reviews = data["lifecycle_events"], data["collection_status"], data["reviews"]
+    assert isinstance(pulls, list) and isinstance(features, list) and isinstance(reviews, list)
     assert isinstance(events, list) and isinstance(statuses, list)
     at = "2026-01-15T00:00:00Z"
+    # A review observed exactly at the cutoff is known; PR 3's late one belongs to later work.
+    reviews[-1]["observed_at"] = at
+    reviews.append({**reviews[-1], "id": 23, "pr_id": 3, "submitted_at": at, "observed_at": "2026-01-16T00:00:00Z"})
     pulls.append({**pulls[1], "id": 3, "created_at": at, "updated_at": at, "observed_at": "2026-01-16T00:00:00Z"})
     features.append({**features[1], "id": 3, "pr_id": 3, "ready_at": at})
     events.append({"id": 44, "pr_id": 3, "event": "ready_for_review", "created_at": at})
@@ -285,18 +312,20 @@ def test_week_template_offsets_use_the_declared_timezone_not_the_host_timezone(
     ]
 
 
-@pytest.mark.parametrize("late_evidence", ["pull", "reviews"])
-def test_fixed_horizon_negatives_require_evidence_through_horizon(late_evidence: str) -> None:
+@pytest.mark.parametrize("evidence", ["early pull", "early reviews", "no reviews"])
+def test_fixed_horizon_negatives_require_evidence_through_horizon(evidence: str) -> None:
     data = fixture()
     pulls = data["pull_requests"]
     reviews = data["reviews"]
     assert isinstance(pulls, list)
     assert isinstance(reviews, list)
-    if late_evidence == "pull":
+    if evidence == "early pull":
         pulls[1]["observed_at"] = "2026-01-13T00:00:00Z"
+    elif evidence == "no reviews":
+        reviews.pop()
     else:
         reviews[-1]["submitted_at"] = "2026-01-13T00:00:00Z"
-        reviews[-1]["observed_at"] = "2026-01-16T00:00:00Z"
+        reviews[-1]["observed_at"] = "2026-01-13T12:00:00Z"
 
     second = build(data).pull_requests[1]
 

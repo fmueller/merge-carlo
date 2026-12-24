@@ -55,10 +55,11 @@ Notable user-facing changes are recorded here using
 
 - Calibrating a dataset collected after the training cutoff now uses its dated
   history from before the cutoff instead of finding no pull requests, and states
-  this in its outputs. It fails without writing a model when any pull request was
-  observed after the cutoff and none is usable, including when all were created at
-  or after the cutoff. This holds for the command, the Python API and the live
-  workflow script. See
+  this in its outputs. It fails without writing a model when none of its pull
+  requests is usable, including when all were created at or after the cutoff. This
+  holds for the command, the Python API and the live workflow script. A cutoff that
+  falls while `collect` is running is handled the same way, so reviews submitted
+  before it are no longer dropped. See
   [datasets collected after the cutoff](docs/feature-builder.md#datasets-collected-after-the-cutoff).
 - A calibration coverage record may no longer carry an email address or a line break
   as its repository, or an unknown lifecycle exclusion, because the model card

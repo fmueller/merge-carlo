@@ -337,8 +337,8 @@ def calibrate_model(
         if not features.pull_requests:
             excluded = ", ".join(f"{reason} {count}" for reason, count in rebuilt.lifecycle_exclusion.items() if count)
             raise ValueError(
-                "the dataset was collected after the training cutoff, and its dated history from before the cutoff "
-                "holds no usable pull request with known readiness and author under the "
+                "the dataset was collected at least partly after the training cutoff, and its dated history from "
+                "before the cutoff holds no usable pull request with known readiness and author under the "
                 f"{features.readiness_policy} readiness policy ({sum(rebuilt.origin.values())} in the rebuilt history; "
                 f"lifecycle exclusions: {excluded or 'none'})"
             )
@@ -478,8 +478,8 @@ def render_model_card(result: CalibrationResult) -> str:
         *(
             (
                 "- History: rebuilt from events dated before the training cutoff, because the dataset was collected "
-                "after it; the readiness, origin and exclusion counts above describe that view, and size, head "
-                "commit and draft state are unavailable",
+                "at least partly after it; the readiness, origin and exclusion counts above describe that view, and "
+                "size, head commit and draft state are unavailable",
             )
             if result.calibration.history_rebuilt_at_cutoff
             else ()
