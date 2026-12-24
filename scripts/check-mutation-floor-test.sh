@@ -85,6 +85,8 @@ assert_rejects below-floor "$below_floor" "below the mutation efficacy floor"
 assert_reports raw-counts-at-floor "$at_floor" "7/10"
 assert_reports raw-score-at-floor "$at_floor" "70.0%"
 assert_reports rejected-floor-visible "$below_floor" "BELOW FLOOR 70%"
+assert_reports passing-report-states-its-limit "$at_floor" "Decorated functions"
+assert_reports failing-report-states-its-limit "$below_floor" "Decorated functions"
 assert_rejects explicit-stricter-floor "$at_floor" "BELOW FLOOR 80%" --floor 80
 assert_accepts below-floor-with-lower-floor "$below_floor" --floor 60
 assert_accepts mangled-methods-full "$mangled_methods"

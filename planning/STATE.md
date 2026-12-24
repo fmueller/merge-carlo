@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-24T02:46:36Z"
+updated_at: "2026-12-24T07:02:59Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,7 +10,7 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
 next_action: Resolve blocker on T-036-reopen-completed-work
-last_verification_result: pass for T-096-keep-reviews-observed-after-the-cutoff at 2026-12-24T02:46:20Z
+last_verification_result: pass for T-033-dataclass-mutation-coverage at 2026-12-24T07:02:59Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -37,7 +37,7 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-096-keep-reviews-observed-after-the-cutoff at 2026-12-24T02:46:20Z
+- pass for T-033-dataclass-mutation-coverage at 2026-12-24T07:02:59Z
 
 ## Next Action
 
@@ -53,8 +53,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 29
+- todo: 30
 - in_progress: 0
-- completed: 70
+- completed: 71
 - blocked: 2
 - cancelled: 0

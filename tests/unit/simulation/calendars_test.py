@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
@@ -50,6 +51,20 @@ def test_local_to_utc_returns_a_canonical_utc_datetime() -> None:
 
 
 @pytest.mark.unit
+def test_intervals_are_normalized_to_utc_not_the_host_timezone(pin_host_timezone: Callable[[str], None]) -> None:
+    pin_host_timezone("Europe/Berlin")
+    absence = LocalAbsence(
+        datetime.fromisoformat("2026-06-01T09:00+02:00"), datetime.fromisoformat("2026-06-01T10:00+02:00")
+    )
+
+    interval = absence.materialize("America/New_York")
+
+    assert interval == UTCInterval(utc("2026-06-01T07:00"), utc("2026-06-01T08:00"))
+    assert interval.start.tzinfo is UTC
+    assert interval.end.tzinfo is UTC
+
+
+@pytest.mark.unit
 def test_absences_split_trim_and_remove_duty_with_half_open_edges() -> None:
     calendar = DutyCalendar(
         "UTC",
@@ -94,6 +109,23 @@ def test_overnight_carry_in_clipping_and_overlapping_windows_are_unioned() -> No
 
 
 @pytest.mark.unit
+def test_overnight_window_ends_on_the_following_day() -> None:
+    calendar = DutyCalendar("UTC", (WeeklyWindow("late", 0, time(22), time(3)),))
+    assert calendar.materialize(UTCInterval(utc("2026-06-01"), utc("2026-06-08"))) == (
+        UTCInterval(utc("2026-06-01T22:00"), utc("2026-06-02T03:00")),
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("outside", [(time(6), time(7)), (time(20), time(21))])
+def test_window_outside_the_span_does_not_hide_a_later_declared_window(outside: tuple[time, time]) -> None:
+    calendar = DutyCalendar("UTC", (WeeklyWindow("outside", 0, *outside), WeeklyWindow("inside", 0, time(9), time(17))))
+    assert calendar.materialize(UTCInterval(utc("2026-06-01T08:00"), utc("2026-06-01T18:00"))) == (
+        UTCInterval(utc("2026-06-01T09:00"), utc("2026-06-01T17:00")),
+    )
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(("day", "error"), [("2026-03-29", "nonexistent"), ("2026-10-25", "ambiguous")])
 def test_rejects_dst_boundaries_in_windows_absences_and_run_bounds(day: str, error: str) -> None:
     local = datetime.fromisoformat(f"{day}T02:30")
@@ -115,6 +147,24 @@ def test_subday_fall_back_span_rejects_possibly_overlapping_ambiguous_windows(st
     span = UTCInterval(utc("2026-10-25T00:45"), utc("2026-10-25T01:15"))
     with pytest.raises(ValueError, match="ambiguous local boundary .* in Europe/Berlin"):
         calendar.materialize(span)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("window", "span", "error"),
+    [
+        # Each span overlaps the window under only one reading of its 02:30 or 02:00 boundary.
+        ((time(2, 30), time(4)), ("2026-03-29T00:00", "2026-03-29T01:00"), "nonexistent"),
+        ((time(1), time(2, 30)), ("2026-03-29T00:45", "2026-03-29T03:00"), "nonexistent"),
+        ((time(2), time(2, 30)), ("2026-10-25T00:15", "2026-10-25T00:45"), "ambiguous"),
+    ],
+)
+def test_span_overlapping_one_reading_of_a_dst_boundary_is_rejected(
+    window: tuple[time, time], span: tuple[str, str], error: str
+) -> None:
+    calendar = DutyCalendar("Europe/Berlin", (WeeklyWindow("shift", 6, *window),))
+    with pytest.raises(ValueError, match=error):
+        calendar.materialize(UTCInterval(utc(span[0]), utc(span[1])))
 
 
 @pytest.mark.unit
@@ -172,6 +222,8 @@ def test_invalid_contracts_fail_clearly() -> None:
         DutyCalendar("UTC", (WeeklyWindow("same", 0, time(9), time(17)),) * 2)
     with pytest.raises(ValueError, match="after"):
         LocalAbsence(datetime(2026, 1, 2), datetime(2026, 1, 1))
+    with pytest.raises(ValueError, match="after"):
+        LocalAbsence(datetime(2026, 1, 1), datetime(2026, 1, 1))
     with pytest.raises(ValueError, match="UTC"):
         UTCInterval(datetime(2026, 1, 1), datetime(2026, 1, 2))
     with pytest.raises(ValueError, match="after"):

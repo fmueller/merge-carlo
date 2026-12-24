@@ -2,7 +2,10 @@ import json
 import re
 import shlex
 from datetime import UTC, datetime
+from importlib import import_module
+from importlib.metadata import version
 from pathlib import Path
+from pkgutil import iter_modules
 from uuid import uuid4
 
 import httpx
@@ -11,6 +14,7 @@ import yaml
 from pydantic import TypeAdapter
 from typer.testing import CliRunner
 
+from merge_carlo import simulation
 from merge_carlo.calibration import (
     CalibrationCoverage,
 )
@@ -86,14 +90,27 @@ def test_mutation_discovery_limitations_are_explicit() -> None:
     policy = (ROOT / "docs" / "mutation-policy.md").read_text(encoding="utf-8")
     limitations = (ROOT / "docs" / "limitations.md").read_text(encoding="utf-8")
 
-    heading = "## Discovery limitations in v0.1.0"
+    heading = "## Discovery limitations"
     assert heading in policy
     section = policy.split(heading, 1)[1].split("\n## ", 1)[0]
     for undiscovered in ("check_probability", "check_summaries", "@app.command", "@app.callback", "@property"):
         assert undiscovered in section
     assert "boxed/mutmut#387" in section
+    # A new release can change what is skipped; recheck the section before naming it there.
+    assert f"mutmut {version('mutmut')} still skips" in section
     assert "not mutation-covered" in section
     assert "mutation-policy.md" in limitations
+    modules = [import_module(f"{simulation.__name__}.{info.name}") for info in iter_modules(simulation.__path__)]
+    omitted = {
+        f"{owner.__name__}.{name}"
+        for module in modules
+        for owner in vars(module).values()
+        if isinstance(owner, type) and owner.__module__ == module.__name__
+        for name, value in vars(owner).items()
+        if isinstance(value, property)
+    }
+    assert "PullRequest.terminal" in omitted
+    assert {name for name in omitted if f"`{name}`" not in section} == set()
 
 
 @pytest.mark.unit

@@ -5,7 +5,8 @@ mutation efficacy floor to 70%**, from the previous 80% decision. This temporary
 threshold accommodates the larger mutation population discovered by mutmut
 3.8.0 after the dependency upgrade. It is a deliberate policy change, not an
 improvement in measured test efficacy, and is not a standing policy for later
-releases.
+releases. The v0.2.0 spec keeps the same floor and ten-mutant minimum for work on
+that version. Whether to change them is a separate maintainer decision.
 
 `scripts/check-mutation-floor.sh` owns the default. Differential runs, the full
 local gate, and the weekly CI gate use that same guard. Its existing `--floor`
@@ -58,46 +59,53 @@ T-035 removes T-005's numerical-floor blocker, and T-034 resolves the separate
 differential accounting problem described above; T-005's completed verification
 records both changes and the actual rerun.
 T-030 (release mutation validation) records its historical evidence under
-"Release mutation gate (T-030)" below. T-033 (dataclass mutation discovery)
-remains deferred to v0.2.0. The v0.1.0 lock now uses mutmut 3.8.0, which
-discovers decorated class bodies; dedicated coverage and efficacy work remains
-owned by T-033. T-063 removed T-033's obsolete release-availability blocker via
-`taskrail unblock`, returning it to todo without claiming its acceptance work.
-An in-memory probe of the current calendar and domain source with locked 3.8.0
-found 293 and 367 mutants, including 135 in `DutyCalendar.materialize` and 151
-in `PullRequest.transition`. It executed no mutants and establishes no efficacy
-or runtime result. None of this discovery work was implemented by T-035.
+"Release mutation gate (T-030)" below. T-033 then executed the mutants of the
+dataclass methods; see "Dataclass methods and full gate (T-033)".
 
-## Discovery limitations in v0.1.0
+## Discovery limitations
 
-The recorded v0.1.0 baseline used pinned mutmut 3.7.0 and did not generate
-mutants for every function. A per-module score describes only the functions
-mutmut instruments; code it skips is not mutation-covered, whatever that
-module's percentage. Skipped functions never enter the denominator, so nothing
-is excluded after the fact, and production code is not restructured to suit the
-tool. Mutmut 3.8.0 now discovers decorated class bodies, while other decorated
-functions and methods remain subject to the limitations below.
+A per-module score describes only the functions mutmut mutates. Code it skips is
+not mutation-covered, whatever that module's percentage, and the floor report
+says so below its scores. Skipped functions never enter the denominator, so
+nothing is excluded after the fact, and production code is not restructured to
+suit the tool.
 
-- Decorated functions and methods are skipped, except a lone `@staticmethod` or
-  `@classmethod`. Upstream main still skips them (boxed/mutmut#387 is open).
-  In v0.1.0 this leaves out:
+The lock uses mutmut 3.10.0, bounded below 4 in `pyproject.toml`. It mutates
+methods of decorated classes, including `slots=True` dataclasses. The recorded
+v0.1.0 baseline used mutmut 3.7.0, which skipped every decorated class body.
+Scores from the two versions describe different code and must not be compared as
+if they covered the same functions.
+
+mutmut 3.10.0 still skips:
+
+- Decorated functions and methods, except a lone `@staticmethod` or
+  `@classmethod` (boxed/mutmut#387). Upstream has merged a fix but not released
+  it; T-102 tracks the upgrade. This leaves out:
+  - every `@property` in the simulation modules:
+    `UTCInterval.seconds`, `RunBounds.warmup_seconds`,
+    `PullRequest.last_transition_at`, `PullRequest.terminal`,
+    `PullRequest.censored`, `PullRequest.verification_valid`,
+    `PullRequest.approval_valid`, `ReplicationSummary.comparison_incomplete`,
+    `ReplicationSummary.policy_ranking_enabled`,
+    `ProposalSchedule.cohort_mix`, `ServiceDistribution.reference_seconds`,
+    `ExperimentRun.summaries`, and `ExperimentRun.comparison_incomplete`;
+  - other `@property` methods, such as `Comparison.sides` and
+    `ProjectedStore.schema_version`;
   - Pydantic `@model_validator` and `@field_validator` methods, including the
     artifact validators `Probability.check_probability`,
     `Summary.check_summaries` (T-040), `ReplicationCount.check_total` and
-    `Summary.check_replication_counts` (T-037) in `merge_carlo.reporting`, and the
-    validators in `configuration`, `calibration`, `inspection`, `store`, and
+    `Summary.check_replication_counts` (T-037) in `merge_carlo.reporting`, and
+    the validators in `configuration`, `calibration`, `inspection`, `store`, and
     `validation`;
   - the Typer `@app.callback` and every `@app.command` body in
-    `merge_carlo.cli`: `schema`, `demo`, `collect`, `inspect`, `validate`,
-    `simulate`, and `report`
-    (T-041);
-  - `@property` methods such as `UTCInterval.seconds` and
-    `PullRequest.terminal`.
-- Mutmut 3.7.0 skipped methods of decorated classes, including every
-  `@dataclass` body; that historical discovery gap motivated T-033. Mutmut
-  3.8.0 now discovers those class bodies, but T-033 remains deferred for
-  dedicated coverage and efficacy work, and decorated functions such as
-  `@property` methods remain omitted.
+    `merge_carlo.cli` (T-041);
+  - the `_private_diagnostics` context manager in `merge_carlo.github`.
+- Arguments of `len` and `isinstance` calls, and parameter defaults that are not
+  a plain name, number, or string.
+- Module- and class-level code. The lifecycle table `PullRequest._TRANSITIONS`,
+  resource limits, and dataclass field defaults produce no mutants. Behavioral
+  tests cover the table: `tests/unit/simulation/domain_test.py` checks every
+  allowed and every rejected state and event pair.
 
 The scoped alternative for T-040 and T-041 is behavioral testing, not a
 mutation score:
@@ -122,6 +130,129 @@ of wall time, and the guard reported both modules above the 80% floor.
 
 Neither score covers the validators or command bodies listed above.
 
+## Dataclass methods and full gate (T-033)
+
+T-033 ran the mutants of the dataclass methods on 2026-12-24 with mutmut 3.10.0.
+They execute inside frozen `slots=True` dataclasses. Every module clears the 70%
+floor.
+
+### Mutants found and executed
+
+| Module | 3.7.0 mutants | 3.10.0 mutants | Dataclass methods now mutated |
+| --- | --- | --- | --- |
+| `simulation.calendars` | 61 | 293 | `DutyCalendar.materialize` 135, `LocalAbsence.materialize` 24, four `__post_init__` 73 |
+| `simulation.domain` | 0 | 367 | `PullRequest.transition` 151, `__post_init__` 108, seven helpers 108 |
+
+The same applies to the configuration dataclasses in `arrivals`, `engine`,
+`metrics`, and `runner`. The 3.7.0 counts come from the v0.1.0 source.
+
+### Per-module result
+
+Counts are killed-or-timeout over all mutants. All 12,855 mutants ran.
+
+| Module | Killed/total |
+| --- | --- |
+| `merge_carlo.artifacts` | 842/1078 (78.1%) |
+| `merge_carlo.attribution` | 166/188 (88.3%) |
+| `merge_carlo.benchmark` | 208/243 (85.6%) |
+| `merge_carlo.calibration` | 699/780 (89.6%) |
+| `merge_carlo.cli` | 80/98 (81.6%) |
+| `merge_carlo.cohort` | 299/336 (89.0%) |
+| `merge_carlo.configuration` | 125/163 (76.7%) |
+| `merge_carlo.demo` | 221/225 (98.2%) |
+| `merge_carlo.experiment` | 747/822 (90.9%) |
+| `merge_carlo.features` | 1110/1241 (89.4%) |
+| `merge_carlo.github` | 462/551 (83.8%) |
+| `merge_carlo.holdout` | 921/1013 (90.9%) |
+| `merge_carlo.inspection` | 707/850 (83.2%) |
+| `merge_carlo.reporting` | 502/598 (83.9%) |
+| `merge_carlo.simulation.arrivals` | 180/190 (94.7%) |
+| `merge_carlo.simulation.bypass` | 59/61 (96.7%) |
+| `merge_carlo.simulation.calendars` | 274/293 (93.5%) |
+| `merge_carlo.simulation.capacity` | 41/44 (93.2%) |
+| `merge_carlo.simulation.domain` | 289/367 (78.7%) |
+| `merge_carlo.simulation.engine` | 703/735 (95.6%) |
+| `merge_carlo.simulation.metrics` | 305/321 (95.0%) |
+| `merge_carlo.simulation.randomness` | 34/39 (87.2%) |
+| `merge_carlo.simulation.runner` | 457/515 (88.7%) |
+| `merge_carlo.store` | 374/449 (83.3%) |
+| `merge_carlo.validation` | 1364/1655 (82.4%) |
+
+The full gate ran first and passed. Three rows include later reruns. `domain` and
+`runner` scored 286/367 and 446/515 in the full gate and were rerun with
+`mise run test:mutate` after further tests were added. For `store`, the full
+gate counted `ProjectedStore.export` 87 and 88 as timeouts because the machine was
+suspended while they ran. Both survive when rerun, so the table counts them as
+survivors.
+
+Before T-033 added tests, a differential run scored `calendars` 263/293 (89.8%)
+and `domain` 272/367 (74.1%). The weekly run of 2026-12-21 scored `runner` 327/446
+(73.3%) on an older source.
+
+### Behavior the survivors exposed
+
+The new tests in `tests/unit/simulation/` cover these gaps:
+
+- A bypassed pull request that gets a new revision loses the bypass, and saved
+  traces do not keep the old verified or approved revision.
+- A review needs both a current verification and a queue entry.
+- An overnight window ends on the next day, and a window outside the span does not
+  hide a later one.
+- A span that touches a nonexistent or ambiguous local boundary under only one of
+  its two readings is still rejected.
+- Active effort follows the declared distribution, accepts a single sample, and
+  rejects unusable parameters.
+- An experiment accepts root seed zero, rejects a boolean fixed horizon, and
+  enforces its limits on templates, calendars per scenario, run length, and
+  estimated work.
+- Interval times are normalized to UTC, whatever the host timezone.
+
+### Remaining survivors in calendars, domain, and runner
+
+All of them stay in the denominator. These cannot be told apart by any state the
+code can reach:
+
+| Mutants | Change | Why it is equivalent |
+| --- | --- | --- |
+| `DutyCalendar.materialize` 25, 48 | `astimezone(UTC)` becomes `astimezone(None)` | Only the instants are compared. The one exception is a time within the host's UTC offset of the year 1 or 9999 limit, where the mutant can overflow. |
+| `DutyCalendar.materialize` 40 | `window.end < window.start` becomes `<=` | `WeeklyWindow` rejects equal times. |
+| `DutyCalendar.materialize` 75 | `start < end` becomes `<=` | Windows that do not overlap the span are skipped earlier, so equality cannot occur. |
+| `DutyCalendar.materialize` 118, 119 | an absence that only touches an interval is processed | Subtracting it returns the same interval. |
+| `PullRequest.transition` 16, 18, 19, 20 | the merge guard uses `or`, or its message changes | The constructor already rejects every state that would reach the guard. |
+| `PullRequest.transition` 70 | a revision does not clear `queue_entered_at` | It is already empty outside the review queue. |
+| `PullRequest.transition` 128 | requested changes do not clear `approved_revision` | It is already empty during a review reached through transitions. |
+| `PullRequest.transition` 151 | the final `AssertionError` loses its message | Every lifecycle event is handled before it. |
+| `ServiceDistribution.__post_init__` 48 | `valid = None` | It is only read through `not`. |
+| `ServiceDistribution.sample` 14, 15 | a constant takes the empirical branch | Choosing from one value returns that value. |
+| `ExperimentRun.__init__` 2 | `_exhausted = None` | It is only read through `not`. |
+
+The rest are not listed as equivalent. Most change only the text of an error
+message, which the tests match by a stable fragment or not at all. The others shift
+a validation boundary in `Experiment` or `ServiceDistribution`, usually by one, or
+change the workload estimate. No test is added to pin them.
+
+### Runtime
+
+| Run | Workers | Time |
+| --- | --- | --- |
+| Full gate, two-core orb | 2 (default) | 6,606 s active |
+| Differential, `calendars` and `domain`, same orb | 2 (default) | 1,502 s |
+| Differential, `domain` and `runner`, same orb | 2 (default) | 1,267 s |
+| Hosted weekly runs of `main`, 2026-11-30 to 2026-12-21 | mutmut default | 2,095 s to 4,420 s |
+
+The orb was suspended once during the full gate. Its wall time was 11,075 s, and the
+table subtracts the 4,469 s of suspension. The runs shared the machine with some
+other checks, so the times are upper bounds. The first differential run was
+affected most.
+
+The local time exceeds the weekly workflow's 90-minute limit, but the hosted runner
+is a different machine. The four hosted runs had 10,417 or 10,427 mutants. In
+proportion, the 12,855 mutants here would take about 43 to 91 minutes there, so a
+slow run could pass the limit. Both ends of that range come from runs with mutmut
+3.8.1. The two runs with 3.10.0 took 2,969 s and 4,060 s, which gives about 61 and
+83 minutes. No hosted run has confirmed the estimate, and the limit is unchanged.
+T-103 tracks it.
+
 ## Release mutation gate (T-030)
 
 The release gate is the full `mise run test:mutate:gate`: every discovered module,
@@ -129,8 +260,8 @@ the current default 70% floor, and no module or survivor excluded. The engine
 (`merge_carlo.simulation.engine`), scenario runner
 (`merge_carlo.simulation.runner`), and metric (`merge_carlo.simulation.metrics`)
 modules are the logic-heavy modules this gate must hold on; their scores cover
-only discovered functions, so the dataclass and `@property` limitations above
-still apply.
+only discovered functions. This historical run used mutmut 3.7.0, which also
+skipped dataclass methods.
 
 ### Per-module result
 

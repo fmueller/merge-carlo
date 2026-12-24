@@ -35,10 +35,9 @@ next step. The release mutation gate result is recorded in the mutation policy;
 a passing floor is test-efficacy evidence for discovered functions only, not a
 release readiness or model validity claim. Mutation scores cover only the
 functions mutmut instruments. Decorated validators, CLI command bodies, and
-`@property` methods remain omitted. Historical mutmut 3.7.0 scores also omit
-dataclass methods. Locked 3.8.0 discovers decorated class bodies, but discovery
-alone does not establish execution or efficacy (T-033 remains open under v0.2.0;
-see the [mutation policy](mutation-policy.md)). The
+`@property` methods remain omitted. Current scores include dataclass methods;
+the historical mutmut 3.7.0 scores do not, so the two cannot be compared (see the
+[mutation policy](mutation-policy.md)). The
 [performance benchmark](performance.md) records one synthetic workload on one
 machine and supports no universal runtime, memory, or scalability claim. Summary
 statistics retain per-replication metric scalars, so memory grows with the

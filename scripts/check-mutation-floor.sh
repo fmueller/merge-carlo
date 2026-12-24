@@ -141,6 +141,10 @@ printf '%s\n' "$results" | awk -v floor="$floor" -v min_mutants="$min_mutants" -
       }
     }
 
+    # A score says nothing about code mutmut never mutated, so the report says so.
+    print "  Scores cover only functions with mutants. Decorated functions (@property, validators, CLI commands)"
+    print "  and module- or class-level code are not mutated; see docs/mutation-policy.md."
+
     if (failed) {
       print "check-mutation-floor: missing execution or a module is below the mutation efficacy floor" > "/dev/stderr"
       exit 1
