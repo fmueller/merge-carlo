@@ -42,6 +42,11 @@ Notable user-facing changes are recorded here using
   comparison, it also gives the merge difference per added arrival, or the reason why
   there is none. See
   [added demand and changed effort](docs/configuration.md#cross-added-demand-with-changed-effort).
+- Simulate a merge queue between approval and merge from Python, with batched groups,
+  speculative parallel builds, member failures and merge conflicts. Scenario files and
+  reports do not support it yet, and it cannot be combined with abandonment. The model
+  leaves out trunk breakage, so it does not show the main benefit of a queue. See
+  [merge queue](docs/limitations.md#merge-queue).
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
   same model bundle as the Python API, prints the evidence status and flags, and
   replaces an existing bundle only with `--overwrite`. Coverage, active review

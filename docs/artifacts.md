@@ -227,9 +227,9 @@ strict readers reject fields they do not know.
 the same model, inputs and seed would give any pull request a different history:
 another event, time, reviewer or draw. Do not change it for a new measurement of
 the same history, or for an optional input that reproduces the old history when it
-is absent or neutral. Assumption sets, `effort_multiplier` and `origin_overrides` are
-such inputs, so the version stays `fifo-v0.1`. It is set once, as `MODEL_VERSION` in
-`src/merge_carlo/artifacts.py`.
+is absent or neutral. Assumption sets, `effort_multiplier`, `origin_overrides` and a
+merge queue policy are such inputs, so the version stays `fifo-v0.1`. It is set once, as
+`MODEL_VERSION` in `src/merge_carlo/artifacts.py`.
 
 After a change, saved bundles keep the version they were written with and `report`
 still renders them. `simulate` rejects a model from another version, so calibrate

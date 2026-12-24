@@ -51,6 +51,7 @@ class LifecycleEvent(StrEnum):
     REVIEW_APPROVED = "review_approved"
     CHANGES_REQUESTED = "changes_requested"
     REVIEW_BYPASSED = "review_bypassed"
+    EJECTED = "ejected"
     MERGE_COMPLETED = "merge_completed"
     CLOSED = "closed"
     ABANDONED = "abandoned"
@@ -102,7 +103,8 @@ class PullRequest:
     abandonment_deadline: float | None = None
     _last_transition_at: float | None = None
     first_review_completed_at: float | None = None
-    # Elapsed time by stage. Checks count until the first review; author response covers failed checks and reviews.
+    # Elapsed time by stage. Checks count until the first review; author response covers failed checks,
+    # requested changes and merge queue ejections.
     initial_verification_seconds: float = 0.0
     first_queue_wait_seconds: float = 0.0
     repeat_queue_wait_seconds: float = 0.0
@@ -134,6 +136,7 @@ class PullRequest:
         },
         PullRequestState.APPROVED_WAITING_MERGE: {
             LifecycleEvent.MERGE_COMPLETED: PullRequestState.MERGED,
+            LifecycleEvent.EJECTED: PullRequestState.AUTHOR_RESPONSE,
             LifecycleEvent.REVISION_SUBMITTED: PullRequestState.VERIFYING,
             **_TERMINAL_TRANSITIONS,
         },
@@ -192,13 +195,15 @@ class PullRequest:
             raise ValueError("recorded bypass requires eligibility and no audit")
         if self.review_bypassed and not self.verification_valid:
             raise ValueError("recorded bypass requires current verification")
+        # An ejected pull request keeps its approval or bypass until the author submits a new revision.
         if self.review_bypassed and self.state not in {
+            PullRequestState.AUTHOR_RESPONSE,
             PullRequestState.APPROVED_WAITING_MERGE,
             PullRequestState.MERGED,
             PullRequestState.CLOSED_WITHOUT_MERGE,
             PullRequestState.UNRESOLVED,
         }:
-            raise ValueError("recorded bypass requires an approved or terminal state")
+            raise ValueError("recorded bypass requires an approved, ejected or terminal state")
         if self.state is PullRequestState.APPROVED_WAITING_MERGE and not (
             self.verification_valid and (self.approval_valid or self.review_bypassed)
         ):
@@ -293,7 +298,7 @@ class PullRequest:
                 queue_entered_at=at,
                 _last_transition_at=at,
             )
-        if event is LifecycleEvent.VERIFICATION_FAILED:
+        if event in {LifecycleEvent.VERIFICATION_FAILED, LifecycleEvent.EJECTED}:
             return replace(self, state=target, _last_transition_at=at)
         if event is LifecycleEvent.REVISION_SUBMITTED:
             return replace(

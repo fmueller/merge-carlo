@@ -376,8 +376,14 @@ def _bundle(
                         "diagnostics": TypeAdapter(type(row.trace)).dump_python(
                             row.trace,
                             mode="json",
-                            # Completion evidence is internal to held-out replay, not the v1 trace contract.
-                            exclude={"__all__": {"pull_requests": {"__all__": {"first_review_completed_at"}}}},
+                            # The v1 trace contract has neither the completion evidence for held-out
+                            # replay nor a merge queue, which no saved experiment can declare.
+                            exclude={
+                                "__all__": {
+                                    "pull_requests": {"__all__": {"first_review_completed_at"}},
+                                    "merge_queue": True,
+                                }
+                            },
                         ),
                     },
                 )
