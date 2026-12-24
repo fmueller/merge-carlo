@@ -13,7 +13,7 @@ updated_at: "2026-12-24T09:47:12Z"
 
 ## Description
 
-The end-to-end check of T-072 found the numbers in "Review clocks and open work" correct, but four places where a reader of `report.md` could misunderstand them. Change the report text only, not the measures, their saved names or their values.
+The end-to-end check of T-072 found the numbers in "Review clocks and open work" correct, but four places where a reader of `report.md` could misunderstand them. The end-to-end check of T-074 added two more in the tables that follow. Change what the report shows, not the measures, their saved names or their values.
 
 ## Acceptance
 
@@ -21,11 +21,14 @@ The end-to-end check of T-072 found the numbers in "Review clocks and open work"
 - The report says that a clock covers only runs where it is defined, while its sample size covers every run that was not truncated. A row can therefore show a median beside a sample size of zero.
 - The report says that zero repeat queue wait means no repeat visit, and zero author response means no fix was needed.
 - The introduction is a short list instead of one 225-word paragraph, and the two "ready to first review start" clocks have labels that name their different populations.
+- In "Work balance and reviewer service", a cell whose value is undefined in some usable runs shows how many runs it covers and the reason. Today it shows a median, or a bare `null`, as if it covered all of them.
+- The text above "Merge difference per added arrival" names every difference that makes a pair undefined, including replacement demand, and says that an absence or bypass that changes nothing still counts.
 - Reports from v0.1.1 bundles still render.
 
 ## Verification Notes
 
 - Read the rendered report of the shipped example and of a run with rare arrivals.
+- Undefined demand: 20 replications with `active_service: {kind: lognormal, median_seconds: 1.0e+298, sigma: 1.6}` leave it undefined in some usable runs, with the reason `exceeds_number_range`.
 
 ## Implementation Notes
 

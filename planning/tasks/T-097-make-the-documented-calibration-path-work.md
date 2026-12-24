@@ -30,6 +30,8 @@ A user cannot follow the calibration documentation from a collected dataset to a
 - The docs state that `calibrate` also fits pull requests that became ready before the analysis start, while `prepare-validation` fits only its fitting interval, and that late collections under `strict` readiness need a dated ready event or `created_at_proxy`.
 - The documented bundle limit holds for the name lengths it mentions.
 - The name of each example scenario matches what it does.
+- The sections of `docs/configuration.md` that cross demand with effort and override assumptions by origin link to the steps that produce the model they need, and give the `simulate` command.
+- Those sections say that few repeat visits happen in the shipped example, which has one duty day a week, so extra review rounds can show a median change of zero there.
 
 ## Verification Notes
 
@@ -46,3 +48,7 @@ A user cannot follow the calibration documentation from a collected dataset to a
   Its end-to-end check found that replications matter too: with 10 and 30 characters, 790 and 719 pairs fit at 200
   replications, but only 783 and 713 at 1,000. State the limits so that they hold, or name the replications.
 - T-072 roughly doubled the saved rows: 354 and 326 pairs now fit at 200 replications. The docs say about 350 and 325.
+- T-074 lowered this to 334 and 308 pairs at 200 replications, and 331 and 305 at 1,000. The docs say about 330 and 300.
+  T-106 sets the final cap.
+- The end-to-end check of T-074 found the two gaps in `docs/configuration.md`. It also saw `extended-duty` report 3 hours
+  of duty beside 8 for the baseline.
