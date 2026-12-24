@@ -97,9 +97,9 @@ class Dataset:
             }
         )
 
-    def event(self, pr_id: int, name: str, at: str) -> None:
+    def event(self, pr_id: int, name: str, at: str, **fields: object) -> None:
         self.data["lifecycle_events"].append(
-            {"id": len(self.data["lifecycle_events"]) + 1, "pr_id": pr_id, "event": name, "created_at": at}
+            {"id": len(self.data["lifecycle_events"]) + 1, "pr_id": pr_id, "event": name, "created_at": at, **fields}
         )
 
     def prepare(
@@ -219,6 +219,8 @@ def test_history_after_the_cutoff_cannot_change_the_fitted_model(tmp_path: Path,
     for pr_id in (1, 2, 3):
         pulls[pr_id].update(updated_at="2026-02-20T00:00:00Z", additions=500, head={"sha": "b" * 40})
         after.review(pr_id, "2026-02-03T00:00:00Z", "CHANGES_REQUESTED")
+    after.data["reviews"][0]["state"] = "DISMISSED"
+    after.event(1, "review_dismissed", CUTOFF, dismissed_review={"review_id": 1, "state": "approved"})
     after.review(2, CUTOFF)
     after.event(2, "ready_for_review", CUTOFF)
     after.event(3, "reopened", "2026-02-10T00:00:00Z")
@@ -245,6 +247,7 @@ def test_history_after_the_cutoff_cannot_change_the_fitted_model(tmp_path: Path,
     )
     calibration = json.loads((tmp_path / "before/model/calibration.json").read_text())
     assert calibration["usable_pull_requests"] == usable
+    assert calibration["substantive_decisions"] == (1 if policy == "created_at_proxy" else 0)
     # Neither counts nor bounds describe the holdout, which would move the evidence flags.
     assert sum(calibration["coverage"]["origin_counts"].values()) == 3
     assert calibration["coverage"]["readiness_basis_counts"]["supported_reconstruction"] == 0
@@ -300,11 +303,13 @@ def test_observed_outcomes_use_the_replay_population_and_horizons(tmp_path: Path
     # Review one second past 48 hours; merge one second past seven days.
     value.pull(21, "2026-02-09T00:00:00Z", merged_at="2026-02-16T00:00:01Z")
     value.review(21, "2026-02-11T00:00:01Z")
-    # Only an own, an undeclared, a comment-only and a post-merge review.
+    # Only an own, an undeclared, a dismissed comment-only and a post-merge review.
     value.pull(22, "2026-02-10T00:00:00Z", merged_at="2026-02-11T00:00:00Z", user={"id": "human-1", "type": "User"})
     value.review(22, "2026-02-10T01:00:00Z")
     value.review(22, "2026-02-10T02:00:00Z", user="bot")
-    value.review(22, "2026-02-10T03:00:00Z", "COMMENTED", "human-2")
+    value.review(22, "2026-02-10T03:00:00Z", "DISMISSED", "human-2")
+    comment = {"review_id": len(value.data["reviews"]), "state": "commented"}
+    value.event(22, "review_dismissed", "2026-02-10T04:00:00Z", dismissed_review=comment)
     value.review(22, "2026-02-12T00:00:00Z", user="human-2")
     # Too late for either cohort; its merge falls on the excluded end.
     value.pull(23, "2026-02-28T00:00:01Z", merged_at=END)
@@ -315,6 +320,9 @@ def test_observed_outcomes_use_the_replay_population_and_horizons(tmp_path: Path
     value.pull(25, "2026-01-07T00:00:00Z")
     value.event(25, "closed", "2026-01-20T00:00:00Z")
     value.event(25, "reopened", "2026-02-20T00:00:00Z")
+    value.review(25, "2026-01-08T00:00:00Z", "DISMISSED")
+    comment = {"review_id": len(value.data["reviews"]), "state": "commented"}
+    value.event(25, "review_dismissed", "2026-02-20T00:00:00Z", dismissed_review=comment)
     value.prepare(tmp_path / "out")
 
     data = evidence(tmp_path / "out")

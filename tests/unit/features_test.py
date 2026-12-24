@@ -382,13 +382,72 @@ def test_invalid_feature_boundary_inputs(cutoff: datetime, horizon: timedelta, t
         )
 
 
-def test_dismissed_first_review_keeps_its_time_but_no_decision() -> None:
+BEFORE, AFTER = "2026-01-14T23:59:59Z", "2026-01-16T00:00:00Z"
+AT_CUTOFF = "2026-01-15T00:00:00Z"
+UNDECIDED = (4, None, 1)
+
+
+def dismissal(at: str, state: str | None, review_id: int = 13, pr_id: int = 1) -> dict[str, object]:
+    return {
+        "id": 50,
+        "pr_id": pr_id,
+        "event": "review_dismissed",
+        "created_at": at,
+        "dismissed_review": {"review_id": review_id, "state": state},
+    }
+
+
+@pytest.mark.parametrize(
+    ("collected_late", "dismissals", "expected"),
+    [
+        pytest.param(False, [dismissal(AT_CUTOFF, "approved")], UNDECIDED, id="early collection, at the cutoff"),
+        pytest.param(False, [dismissal(BEFORE, "commented")], (None, None, 2), id="early collection, comment"),
+        pytest.param(True, [dismissal(BEFORE, "changes_requested")], UNDECIDED, id="before"),
+        pytest.param(True, [dismissal(BEFORE, "commented")], (None, None, 2), id="comment before"),
+        pytest.param(True, [dismissal(AT_CUTOFF, "changes_requested")], (4, "changes_requested", 1), id="at"),
+        pytest.param(True, [dismissal(AFTER, "approved")], (4, "approved", 1), id="after"),
+        pytest.param(True, [dismissal(AFTER, "commented")], (None, None, 2), id="comment after"),
+        pytest.param(
+            True,
+            [{"id": 50, "pr_id": 1, "event": "review_dismissed", "created_at": AFTER}],
+            UNDECIDED,
+            id="event without the fields",
+        ),
+        pytest.param(True, [dismissal(AFTER, None)], UNDECIDED, id="no state"),
+        pytest.param(True, [dismissal(AFTER, "approved", 99)], UNDECIDED, id="unknown review ID"),
+        pytest.param(True, [dismissal(AFTER, "approved", 13, 2)], UNDECIDED, id="review of another pull request"),
+        pytest.param(
+            True,
+            [dismissal(AFTER, "changes_requested"), dismissal(BEFORE, "approved")],
+            UNDECIDED,
+            id="dismissed again after the cutoff",
+        ),
+        pytest.param(
+            True,
+            [dismissal(AFTER, "changes_requested"), dismissal(AT_CUTOFF, "approved")],
+            (4, "approved", 1),
+            id="first of two dismissals",
+        ),
+    ],
+)
+def test_a_dismissed_review_counts_as_known_at_the_cutoff(
+    collected_late: bool, dismissals: list[dict[str, object]], expected: tuple[int | None, str | None, int]
+) -> None:
     data = fixture()
-    reviews = data["reviews"]
-    assert isinstance(reviews, list)
+    reviews, events = data["reviews"], data["lifecycle_events"]
+    assert isinstance(reviews, list) and isinstance(events, list)
     next(row for row in reviews if row["id"] == 13)["state"] = "DISMISSED"
+    if collected_late:
+        for row in reviews:
+            row["observed_at"] = "2026-01-17T00:00:00Z"
+    events += dismissals
+
     result = build(data)
-    assert result.pull_requests[0].first_substantive_review_elapsed == timedelta(hours=4)
-    assert result.pull_requests[0].first_observed_decision is None
-    assert result.pull_requests[0].reviewed_within_horizon is True
-    assert (result.requested_change_prevalence.numerator, result.requested_change_prevalence.denominator) == (0, 0)
+
+    first = result.pull_requests[0]
+    hours, decision, comments = expected
+    assert first.first_substantive_review_elapsed == (None if hours is None else timedelta(hours=hours))
+    assert (first.first_observed_decision, first.comment_only_reviews) == (decision, comments)
+    assert first.reviewed_within_horizon is (hours is not None)
+    prevalence = result.requested_change_prevalence
+    assert (prevalence.numerator, prevalence.denominator) == (decision == "changes_requested", decision is not None)

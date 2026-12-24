@@ -78,8 +78,7 @@ intervention validity, or turn a historical gate into an auto-approval claim.
 Preparing that evidence, or calibrating a dataset in which an earlier pull request
 or its reviews were observed after the training cutoff, reconstructs the past from
 dated events only. Size, head commit and draft state are then unavailable. Deleted
-accounts, and history the projected dataset does not retain, such as a dismissed
-review's original decision, cannot be restored. The human-reviewer roster and
+accounts cannot be restored. The human-reviewer roster and
 work-origin declarations are operator statements made with hindsight. See [datasets
 collected after the cutoff](feature-builder.md#datasets-collected-after-the-cutoff)
 and [split semantics](validation.md#split-semantics).

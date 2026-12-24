@@ -189,6 +189,17 @@ def test_projection_export_and_privacy(tmp_path: Path, key: WorkspaceKey) -> Non
                 "commit_id": None,
             }
         ]
+        # An added null field would change the content hash of every event.
+        assert exported["lifecycle_events"] == [
+            {
+                "id": 12,
+                "pr_id": 7,
+                "event": "ready_for_review",
+                "created_at": STAMP,
+                "actor": {"id": expected, "type": "User"},
+                "commit_id": None,
+            }
+        ]
         assert exported["manifest"] == {
             "repository_id": 17,
             "api_version": "2022-11-28",

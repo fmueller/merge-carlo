@@ -13,8 +13,8 @@ from merge_carlo.simulation.domain import WorkOrigin
 
 Decision = Literal["approved", "changes_requested"]
 
-# A dismissed review was submitted as a decision. The projected dataset keeps its
-# submission time, but not whether it approved or requested changes.
+# A review that is still DISMISSED in a view was a decision withdrawn by then, or its
+# original state is not recorded. The second kind may have been only a comment.
 SUBSTANTIVE_REVIEW_STATES = frozenset(("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))
 READINESS_BASES = ("observed_event", "supported_reconstruction", "created_at_proxy", "unknown")
 LIFECYCLE_EXCLUSIONS = ("reopened", "repeated_readiness_cycle", "incomplete_lifecycle", "unknown_readiness")
@@ -170,11 +170,37 @@ def _closed_at(pull: dict[str, object], events: list[dict[str, object]], instant
     return pull.get("closed_at") if is_before(pull.get("closed_at"), instant) else None
 
 
+def _restore_dismissed(data: Mapping[str, object], instant: datetime) -> list[dict[str, object]]:
+    """Give each dismissed review the state it had just before an instant.
+
+    A decision dismissed earlier stays withdrawn. A comment never was a decision, so
+    it is restored in either case. Only the first dismissal counts: it names the
+    original state, and a later one must not change what was known before it.
+    """
+    first: dict[tuple[object, object], tuple[object, object]] = {}
+    for event in lifecycle_changes(_rows(data, "lifecycle_events"), "review_dismissed"):
+        dismissed = event.get("dismissed_review")
+        if isinstance(dismissed, dict):
+            key = (event["pr_id"], dismissed.get("review_id"))
+            first.setdefault(key, (event["created_at"], dismissed.get("state")))
+
+    reviews: list[dict[str, object]] = []
+    for review in _rows(data, "reviews"):
+        dismissed_at, original = first.get((review["pr_id"], review["id"]), (None, None))
+        withdrawn = original != "commented" and is_before(dismissed_at, instant)
+        if review["state"] == "DISMISSED" and isinstance(original, str) and not withdrawn:
+            reviews.append({**review, "state": original.upper()})
+        else:
+            reviews.append(review)
+    return reviews
+
+
 def as_of(
     data: Mapping[str, object], instant: datetime, policy: Literal["strict", "created_at_proxy"]
 ) -> dict[str, object]:
     """Rebuild the projected dataset from source events strictly before an instant.
 
+    The one exception is a later dismissal, which is read only to undo it.
     Size, head and draft state have no dated history, so they are dropped. Draft
     state is dropped even when a pull request was never updated: staying untouched
     is itself an outcome observed after the instant. A pull request last observed
@@ -228,7 +254,7 @@ def as_of(
         "pull_requests": known,
         "reviews": [
             {**row, "observed_at": observed_at[row["pr_id"]]}
-            for row in _rows(data, "reviews")
+            for row in _restore_dismissed(data, instant)
             if row["pr_id"] in pulls and is_before(row.get("submitted_at"), instant)
         ],
         "lifecycle_events": events,
@@ -374,6 +400,9 @@ def build_features(
         revived = {row["id"] for row in _rows(data, "pull_requests") if is_before(row["closed_at"], analysis_start)}
         data["derived_features"] = [row for row in _rows(data, "derived_features") if row["pr_id"] not in revived]
         rebuilt_history = count_attributions(data)
+    else:
+        # Every review used below was observed by the cutoff, so its dismissal was known by then.
+        data = {**data, "reviews": _restore_dismissed(data, datetime.max.replace(tzinfo=UTC))}
     pulls = {cast(int, row["id"]): row for row in _rows(data, "pull_requests")}
     features = {cast(int, row["pr_id"]): row for row in _rows(data, "derived_features")}
     events_by_pr: dict[int, list[dict[str, object]]] = {}
