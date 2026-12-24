@@ -11,7 +11,7 @@ from hypothesis import strategies as st
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import PullRequest, WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, ReviewBypass, Reviewer, RevisionLoops, run_fifo
-from merge_carlo.simulation.metrics import Metric, MetricWindow, summarize_metrics
+from merge_carlo.simulation.metrics import Metric, MetricWindow, ReviewService, summarize_metrics
 
 pytestmark = pytest.mark.unit
 START = datetime(2026, 1, 1, tzinfo=UTC)
@@ -192,6 +192,59 @@ def test_only_the_completion_rounding_to_the_cutoff_is_censored() -> None:
     assert tied.active_review_seconds == result.reviewers[1].active_seconds == 1
 
 
+def test_demanded_service_counts_whole_visits_and_consumed_service_only_the_window() -> None:
+    """A enters at 0 needing 100 s, B at 60 needing 120 s; one reviewer, window [50, 140)."""
+    span = UTCInterval(START, START + timedelta(seconds=140))
+    result = run_fifo(
+        # B could skip review but is audited, so its visit counts like any other.
+        (PullRequest("A", "a", WorkOrigin.HUMAN, 0), PullRequest("B", "a", WorkOrigin.HUMAN, 60, bypass_eligible=True)),
+        (Reviewer("r", (span,)),),
+        span=span,
+        service_seconds={"A": 100, "B": 120},
+        bypass=ReviewBypass(None, 1),
+        measurement=MetricWindow(50, 140, 10, 0),
+    )
+    assert result.metrics is not None
+    assert result.metrics.review_service == ReviewService(
+        duty_seconds=90, demanded_seconds=Metric(120), consumed_seconds=90, repeat_visit_seconds=0
+    )
+
+
+def test_service_of_repeat_visits_follows_queue_entries_and_duty() -> None:
+    """2 s checks, 3 s fixes, first visits request changes; reviewer r is off duty in [20, 25), window [8, 40).
+
+    A needs 10 s: queue 2, visit 2-12, queue 17, visit 19-20 and 25-34, merge 34.
+    B needs 7 s:  queue 8, visit 12-19, queue 24, visit from 34, unfinished at 40.
+    C needs 5 s:  bypasses review at 10, so it never demands a visit.
+    """
+    span = UTCInterval(START, START + timedelta(seconds=40))
+
+    def on_duty(start: int, end: int) -> UTCInterval:
+        return UTCInterval(START + timedelta(seconds=start), START + timedelta(seconds=end))
+
+    result = run_fifo(
+        tuple(
+            PullRequest(key, "a", WorkOrigin.HUMAN, at, bypass_eligible=key == "C")
+            for key, at in (("A", 0), ("B", 6), ("C", 8))
+        ),
+        # The author is on duty too, which adds capacity but no service.
+        (Reviewer("r", (on_duty(0, 20), on_duty(25, 40))), Reviewer("a", (on_duty(30, 40),))),
+        span=span,
+        service_seconds={"A": 10, "B": 7, "C": 5},
+        loops=RevisionLoops(verification_seconds=2, author_response_seconds=3, first_change_probability=1),
+        bypass=ReviewBypass(None, 0),
+        measurement=MetricWindow(8, 40, 10, 0),
+    )
+    assert result.metrics is not None
+    # Demanded: B at 8, the inclusive start, A again at 17 and B again at 24. A's entry at 2 came before the window.
+    # Consumed: A 8-12, B 12-19, A 19-20 and 25-34, B 34-40.
+    assert result.metrics.review_service == ReviewService(
+        duty_seconds=37, demanded_seconds=Metric(24), consumed_seconds=27, repeat_visit_seconds=16
+    )
+    work = result.metrics.all_work
+    assert (work.wip_start, work.arrivals, work.merges, work.abandonments, work.wip_end) == (2, 1, 2, 0, 1)
+
+
 def test_empty_and_no_completed_review_are_not_zero_latency() -> None:
     span = UTCInterval(START, START + timedelta(seconds=10))
     for proposals in ((), (PullRequest("p", "a", WorkOrigin.UNKNOWN, 9),)):
@@ -207,6 +260,8 @@ def test_empty_and_no_completed_review_are_not_zero_latency() -> None:
         assert metrics.review_utilization == Metric(None, "no_declared_review_capacity")
         assert metrics.reviewed.share == Metric(None, "no_eligible_cohort")
         assert metrics.queue_wait_seconds == len(proposals)
+        # Without duty, work still demands service and waits.
+        assert result.metrics.review_service == ReviewService(0, Metric(3 * len(proposals)), 0, 0)
         assert metrics.unresolved_share == (Metric(1) if proposals else Metric(None, "no_eligible_cohort"))
 
 
@@ -262,6 +317,9 @@ def test_abandonment_cancels_service_but_preserves_window_queue_wait() -> None:
     assert a.first_review_median == Metric(None, "no_completed_reviews")
     assert a.review_utilization.value == pytest.approx(8 / 15)
     assert a.queue_wait_seconds == 3
+    # The visits entering at 5, 7 and 19 demand 10 s each, although two are abandoned and one is unfinished.
+    service = result.metrics.review_service
+    assert (service.demanded_seconds, service.consumed_seconds) == (Metric(30), 8)
     assert a.queue_peak == 1
     assert a.backlog_exceeded == 0  # equality does not exceed
     assert c.reviewed.share == Metric(0)
@@ -412,5 +470,7 @@ def test_conservation(arrivals: list[int], start: int, service: int, abandon: bo
     ledger = [(b.at, b.work_in_progress) for b in result.boundaries]
     area = sum(wip * max(0, until - max(at, start)) for (at, wip), (until, _) in zip(ledger, ledger[1:], strict=False))
     assert result.metrics.all_work.wip_time_average == pytest.approx(area / (20 - start))
+    assert result.metrics.all_work.wip_start == next((wip for at, wip in reversed(ledger) if at < start), 0)
+    assert result.metrics.all_work.wip_end == result.boundaries[-1].unresolved
     seen = [next((wip for at, wip in reversed(ledger) if at < t), 0) for t in arrivals if start <= t < 20]
     assert result.metrics.all_work.arrival_wip_median.value == (statistics.median(seen) if seen else None)

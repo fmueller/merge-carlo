@@ -71,8 +71,7 @@ pass this check and fail during the run instead. The command still exits with co
 A set can give pull requests of one origin their own requested-change
 probabilities and scale their active effort per visit. Pass this file to
 `simulate --assumptions` to separate more effort per visit from extra review
-rounds at the same demand. To compare the sets with each other, [declare the
-comparisons](#compare-chosen-runs). The numbers are invented:
+rounds at the same demand. The numbers are invented:
 
 ```yaml
 schema_version: 1
@@ -96,6 +95,22 @@ assumptions:
     origin_overrides:
       - {origin: ai, repeat_change_probability: 0.4, effort_factor: 1.5}
 ```
+
+To compare the sets with each other at one demand, [declare the
+comparisons](#compare-chosen-runs) in the scenario file:
+
+```yaml
+comparisons:
+  - run: {assumption: effort-only, scenario: additive-ai}
+    compared_with: {assumption: neutral, scenario: additive-ai}
+  - run: {assumption: extra-rounds-only, scenario: additive-ai}
+    compared_with: {assumption: neutral, scenario: additive-ai}
+  - run: {assumption: combined, scenario: additive-ai}
+    compared_with: {assumption: neutral, scenario: additive-ai}
+```
+
+The report names each set whose values differ from the shared ones, with the origin
+and those values. It leaves out a neutral override.
 
 `origin` is `human`, `ai`, `non_ai_automation` or `unknown`. An origin may appear
 once per set; a second entry is rejected. `first_change_probability` and
@@ -169,12 +184,59 @@ exits with code 2 before anything runs or is written.
 
 Besides merges, each comparison saves paired deltas for arrivals, open work at the
 end of the window, time-average queue length, the medians of first-review and
-ready-to-merge time, and review utilization. The report shows them when the file has
-a list. A pair is undefined, with a reason, when either run has no usable value.
-Runs that count different units, such as pull requests and batches, are never
-compared by count; today every run counts pull requests. A comparison between two
-assumption sets shows sensitivity to the assumptions, not the effect of a change. If
-the scenarios differ too, the delta mixes both.
+ready-to-merge time, review utilization, and demanded and consumed review service.
+The report shows them when the file has a list, and always shows the arrival
+difference beside the merge difference per added arrival. A pair is undefined, with a
+reason, when either run has no usable value. Runs that count different units, such as
+pull requests and batches, are never compared by count; today every run counts pull
+requests. A comparison between two assumption sets shows sensitivity to the
+assumptions, not the effect of a change. If the scenarios differ too, the delta mixes
+both.
+
+## Cross added demand with changed effort
+
+To separate more pull requests from less effort per visit, run two assumption sets
+that differ only in effort. The 20% reduction is invented; replace it with your own
+assumption:
+
+```yaml
+schema_version: 1
+assumptions:
+  - name: current-effort
+    active_service: &effort {kind: lognormal, median_seconds: 900, sigma: 0.4}
+  - name: reduced-effort
+    active_service: *effort
+    effort_multiplier: 0.8
+```
+
+Then replace `scenarios` in [`examples/scenarios.yaml`](../examples/scenarios.yaml)
+and add `comparisons`. They compare each change and the combination with the unchanged
+run, and added demand with its own baseline at reduced effort. `replacement-ai` is a
+control with a fixed number of pull requests. Its differences are zero unless a set
+overrides assumptions for `ai` or `human` work:
+
+```yaml
+scenarios:
+  - name: additive-ai
+    demand: {kind: additive_ai, fraction: 0.25}
+  - name: replacement-ai
+    demand: {kind: replacement_ai, fraction: 0.25}
+comparisons:
+  - run: {assumption: current-effort, scenario: additive-ai}
+    compared_with: {assumption: current-effort, scenario: baseline}
+  - run: {assumption: reduced-effort, scenario: baseline}
+    compared_with: {assumption: current-effort, scenario: baseline}
+  - run: {assumption: reduced-effort, scenario: additive-ai}
+    compared_with: {assumption: current-effort, scenario: baseline}
+  - run: {assumption: reduced-effort, scenario: additive-ai}
+    compared_with: {assumption: reduced-effort, scenario: baseline}
+  - run: {assumption: current-effort, scenario: replacement-ai}
+    compared_with: {assumption: current-effort, scenario: baseline}
+```
+
+The report shows the [work balance, reviewer service and merge difference per added
+arrival](limitations.md#work-balance-and-reviewer-service). That last value exists
+only for pairs that differ in additive demand alone, here the first and the fourth.
 
 ## Persisted execution
 

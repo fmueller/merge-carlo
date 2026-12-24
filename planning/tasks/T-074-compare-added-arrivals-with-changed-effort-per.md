@@ -1,14 +1,14 @@
 ---
 id: T-074-compare-added-arrivals-with-changed-effort-per
 title: Compare added arrivals with changed effort per visit
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#capacity-and-throughput-comparisons
 dependencies:
     - T-072-report-review-clocks-and-open-work-separately
     - T-073-override-review-effort-and-rework-by-declared
     - T-088-save-which-run-each-scenario-is-compared-with
-updated_at: "2026-12-23T19:07:53Z"
+updated_at: "2026-12-24T14:09:18Z"
 ---
 
 # T-074-compare-added-arrivals-with-changed-effort-per Compare added arrivals with changed effort per visit
@@ -51,3 +51,23 @@ Report paired sensitivity to additive demand, active effort and their combinatio
   `comparisons` to be compared with each other, and an `ai` override has no effect without AI-origin work.
 - The end-to-end check of T-073 found that `report.md` never mentions overrides: a set with nine times the human effort
   gives a report that differs from the plain one only in its numbers.
+- 2026-12-24T14:09:18Z: verification pass
+- Readings the spec leaves open:
+  - `review_service` is saved once per run, for all work. A visit demands its effort when it enters the queue, not when
+    its pull request becomes ready. A repeat visit demands it again; a bypassed review demands nothing; a visit that is
+    abandoned before it starts still counts.
+  - The merge difference per added arrival is one ratio per replication, then summarized. It needs the same assumption
+    set, duty, absences and bypass, and no replacement demand. Any other pair with added arrivals is `unmatched_runs`,
+    so the combination of added demand and reduced effort has no ratio. Without more arrivals in the window, the reason
+    is `no_added_arrivals`, whatever else differs.
+  - The balance and service tables show medians over runs, which need not add up. The balance holds in every run.
+  - The report names an override only if a value differs from the shared one, so a neutral override is not named.
+- Hand-computed checks: `test_demanded_service_counts_whole_visits_and_consumed_service_only_the_window` (120 and 90),
+  `test_added_arrivals_cross_with_reduced_effort` (0.5, 1, -0.5 and the undefined cases),
+  `test_merges_per_added_arrival_can_exceed_one_when_older_work_moves_into_the_window` (2) and
+  `test_effort_and_extra_rounds_are_separate_at_fixed_demand`.
+- No range was borrowed from the cited paper. The examples say that their numbers are invented.
+- Limits: about 330 pairs of assumption set and scenario with 10-character names and 300 with 30, down from 350 and 325.
+  Demanded service above 1e300 seconds is undefined, so that effort v0.1.1 accepted still runs.
+- Differential mutation scores: `artifacts` 971/1214, `reporting` 880/985, `metrics` 435/453, `engine` 738/773 with one
+  mutant pending.

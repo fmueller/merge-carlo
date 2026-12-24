@@ -5,7 +5,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from importlib.metadata import version
 from itertools import permutations
 from pathlib import Path
@@ -14,10 +14,11 @@ import pytest
 from pydantic import ValidationError
 
 from merge_carlo.artifacts import Evidence, spreadsheet, write_experiment
-from merge_carlo.reporting import Summary, render_report, wilson
-from merge_carlo.simulation.arrivals import ReplacementAI
-from merge_carlo.simulation.calendars import materialize_run_bounds
-from merge_carlo.simulation.engine import ReviewBypass, RevisionLoops
+from merge_carlo.reporting import Comparison, Summary, render_report, wilson
+from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateArrival, WeekTemplate
+from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
+from merge_carlo.simulation.domain import WorkOrigin
+from merge_carlo.simulation.engine import OriginOverride, ReviewBypass, RevisionLoops
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     CountSummary,
@@ -228,9 +229,17 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     config = replace(experiment(), assumptions=sets, replications=10, comparisons=pairs)
     write_experiment(config, evidence(), tmp_path / "fits")
     size = (tmp_path / "fits" / "summary.json").stat().st_size
-    # With every run truncated, the reasons take up most of the estimate's slack.
+    # With every run truncated, the reasons and overrides take up most of the estimate's slack.
     failing = RevisionLoops(verification_failure_probability=1, max_verification_attempts=1)
-    truncated = replace(experiment(), assumptions=tuple(AssumptionSet(str(index), 10, failing) for index in range(4)))
+    overrides = tuple(OriginOverride(origin, 1 / 3, 2 / 3, 1 + 1e-15) for origin in WorkOrigin)
+    truncated = replace(
+        experiment(),
+        scenarios=(),
+        assumptions=tuple(
+            AssumptionSet(str(index) + "\U0001f600" * 200, 10, failing, origin_overrides=overrides)
+            for index in range(6)
+        ),
+    )
     write_experiment(truncated, evidence(), tmp_path / "truncated")
     truncated_size = (tmp_path / "truncated" / "summary.json").stat().st_size
 
@@ -245,9 +254,226 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     with pytest.raises(ValueError, match="6 runs and 30 comparisons could need more than"):
         write_experiment(config, evidence(), tmp_path / "new" / "out")
     monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", truncated_size - 1)
-    with pytest.raises(ValueError, match="12 runs and 8 comparisons could need more than"):
+    with pytest.raises(ValueError, match="6 runs and 6 comparisons could need more than"):
         write_experiment(truncated, evidence(), tmp_path / "new" / "out")
     assert not (tmp_path / "new").exists()
+
+
+WINDOW_HOUR = DutyCalendar("UTC", (WeeklyWindow("tue", 1, time(0), time(1)),))
+
+
+def one_hour(origin: WorkOrigin, arrivals: int, *assumptions: AssumptionSet) -> Experiment:
+    """Return a run whose pull requests all arrive when its window and its only hour of duty start."""
+    return replace(
+        experiment(),
+        templates=(WeekTemplate(date(2026, 9, 7), (TemplateArrival(timedelta(days=1), "a", origin),) * arrivals),),
+        calendars=(("duty", WINDOW_HOUR),),
+        assumptions=assumptions,
+        scenarios=(),
+    )
+
+
+def saved_pairs(out: Path) -> dict[tuple[tuple[str, str], tuple[str, str]], Comparison]:
+    return {pair.sides: pair for pair in Summary.model_validate_json((out / "summary.json").read_bytes()).comparisons}
+
+
+def test_added_arrivals_cross_with_reduced_effort(tmp_path: Path) -> None:
+    """Four arrivals, or eight with added demand, share 3600 s of duty at 600 s or 300 s per visit."""
+    longer = DutyCalendar("UTC", (WeeklyWindow("tue", 1, time(0), time(2)),))
+    absence = LocalAbsence(datetime(2026, 9, 8), datetime(2026, 9, 8, 0, 30))
+    heavy = OriginOverride(WorkOrigin.AI, 0, 0, effort_factor=3)
+    looping = RevisionLoops(first_change_probability=1, max_review_visits=1)
+    config = replace(
+        one_hour(
+            WorkOrigin.HUMAN,
+            4,
+            AssumptionSet("full", 600),
+            AssumptionSet("reduced", 600, effort_multiplier=0.5),
+            AssumptionSet("heavy-ai", 600, origin_overrides=(heavy,)),
+            AssumptionSet("looping", 600, looping),
+        ),
+        scenarios=(
+            Scenario("added", demand=AdditiveAI(1)),
+            Scenario("added-same-duty", demand=AdditiveAI(1), calendars=(("duty", WINDOW_HOUR),)),
+            Scenario("added-longer-duty", demand=AdditiveAI(1), calendars=(("duty", longer),)),
+            Scenario("added-absence", demand=AdditiveAI(1), absences=(("r", (absence,)),)),
+            Scenario("added-bypass", demand=AdditiveAI(1), bypass=ReviewBypass(1, 0)),
+            Scenario("replaced", demand=ReplacementAI(1)),
+        ),
+    )
+    write_experiment(config, evidence(), tmp_path / "default")
+    rows = {
+        (row.assumption, row.scenario, row.metric): row.summary.median.value
+        for row in Summary.model_validate_json((tmp_path / "default" / "summary.json").read_bytes()).rows
+    }
+
+    def measured(assumption: str, scenario: str) -> list[float | None]:
+        names = ("all_work.arrivals", "all_work.merges", "all_work.wip_end")
+        service = ("review_service.demanded_seconds", "review_service.consumed_seconds")
+        return [rows[assumption, scenario, name] for name in (*names, *service)]
+
+    assert measured("full", "baseline") == measured("full", "replaced") == [4, 4, 0, 2400, 2400]
+    assert measured("full", "added") == [8, 6, 2, 4800, 3600]
+    assert measured("reduced", "baseline") == measured("reduced", "replaced") == [4, 4, 0, 1200, 1200]
+    assert measured("reduced", "added") == [8, 8, 0, 2400, 2400]
+
+    pairs = saved_pairs(tmp_path / "default")
+
+    def ratio(run: tuple[str, str], other: tuple[str, str]) -> tuple[float | None, dict[str, int] | None]:
+        pair = pairs[run, other]
+        assert pair.merges_per_added_arrival is not None
+        reasons = pair.undefined_reasons.get("merges_per_added_arrival")
+        return pair.merges_per_added_arrival.median.value, reasons
+
+    for scenario in ("added", "added-same-duty"):
+        assert ratio(("full", scenario), ("full", "baseline")) == (0.5, None)
+        assert ratio(("reduced", scenario), ("reduced", "baseline")) == (1, None)
+    # Two AI reviews of 1800 s fill the hour before any human pull request gets a turn.
+    assert ratio(("heavy-ai", "added"), ("heavy-ai", "baseline")) == (-0.5, None)
+    for scenario in ("added-longer-duty", "added-absence", "added-bypass"):
+        assert ratio(("full", scenario), ("full", "baseline")) == (None, {"unmatched_runs": 2})
+    assert ratio(("full", "replaced"), ("full", "baseline")) == (None, {"no_added_arrivals": 2})
+    assert ratio(("looping", "added"), ("looping", "baseline")) == (None, {"engine_truncated": 2})
+    report = (tmp_path / "default" / "report.md").read_text().replace("&#95;", "_").replace("&#45;", "-")
+    differences = "2 [2, 2]; 2/2 defined | 4 [4, 4]; 2/2 defined | 0.5 [0.5, 0.5]; 2/2 defined"
+    assert f"| full | added | full / baseline | {differences} | - |" in report
+    assert "| full | added | 0 [0, 0] | 8 [8, 8] | 6 [6, 6] | 0 [0, 0] | 2 [2, 2] |" in report
+    assert "null [null, null]; 0/2 defined | unmatched_runs: 2 |" in report
+
+    # Both single changes and their combination, against the same unchanged run.
+    unchanged = RunName("full", "baseline")
+    added = RunName("full", "added")
+    declared = (
+        PairedRuns(RunName("reduced", "baseline"), unchanged),
+        PairedRuns(RunName("reduced", "added"), unchanged),
+        PairedRuns(added, RunName("full", "replaced")),
+        PairedRuns(unchanged, added),
+    )
+    write_experiment(replace(config, comparisons=declared), evidence(), tmp_path / "declared")
+    pairs = saved_pairs(tmp_path / "declared")
+    combined = pairs[("reduced", "added"), ("full", "baseline")]
+    assert combined.absolute.median.value == 4
+    assert combined.other_measures["all_work.arrivals"].median.value == 4
+    assert combined.other_measures["review_service.demanded_seconds"].median.value == 0
+    assert ratio(("reduced", "added"), ("full", "baseline")) == (None, {"unmatched_runs": 2})
+    assert ratio(("full", "added"), ("full", "replaced")) == (None, {"unmatched_runs": 2})
+    assert ratio(("reduced", "baseline"), ("full", "baseline")) == (None, {"no_added_arrivals": 2})
+    assert ratio(("full", "baseline"), ("full", "added")) == (None, {"no_added_arrivals": 2})
+
+
+def test_merges_per_added_arrival_can_exceed_one_when_older_work_moves_into_the_window(tmp_path: Path) -> None:
+    """One pull request a day fills Monday's hour; Tuesday, the window, has time for all work.
+
+    Every pull request added on Monday pushes one more merge into Tuesday without an arrival there.
+    """
+    config = replace(
+        one_hour(WorkOrigin.HUMAN, 1, AssumptionSet("full", 3600)),
+        templates=(
+            WeekTemplate(
+                date(2026, 9, 7),
+                tuple(TemplateArrival(timedelta(days=day), "a", WorkOrigin.HUMAN) for day in (0, 1)),
+            ),
+        ),
+        calendars=(
+            (
+                "duty",
+                DutyCalendar(
+                    "UTC", (WeeklyWindow("mon", 0, time(0), time(1)), WeeklyWindow("tue", 1, time(0), time(9)))
+                ),
+            ),
+        ),
+        scenarios=(Scenario("added", demand=AdditiveAI(1)),),
+        replications=12,
+    )
+    write_experiment(config, evidence(), tmp_path / "out")
+    rows = [json.loads(line) for line in (tmp_path / "out" / "paired-deltas.jsonl").read_text().splitlines()]
+    assert {row["absolute"]["value"] for row in rows} == {2}
+    ratios = {
+        row["other_measures"]["all_work.arrivals"]["value"]: (
+            row["merges_per_added_arrival"]["value"],
+            row["merges_per_added_arrival"]["reason"],
+        )
+        for row in rows
+    }
+    assert ratios == {0: (None, "no_added_arrivals"), 1: (2, None), 2: (1, None)}
+
+
+def test_effort_and_extra_rounds_are_separate_at_fixed_demand(tmp_path: Path) -> None:
+    """Two AI pull requests share 3600 s of duty; a visit takes 300 s and the first one requests changes.
+
+    Neutral: 4 visits. Double effort: 4 visits of 600 s. When every repeat visit requests changes, 12 visits fill
+    the hour and 14 entered the queue; at double effort, 6 visits and 8 entries.
+    """
+    loops = RevisionLoops(first_change_probability=1)
+    config = one_hour(
+        WorkOrigin.AI,
+        2,
+        *(
+            AssumptionSet(
+                name,
+                300,
+                loops,
+                origin_overrides=(
+                    OriginOverride(WorkOrigin.AI, 1, repeat, factor),
+                    # No pull request is human, so this changes no result.
+                    OriginOverride(WorkOrigin.HUMAN, 0.5 if name == "effort" else 1, 0),
+                ),
+            )
+            for name, repeat, factor in (("neutral", 0, 1), ("effort", 0, 2), ("rounds", 1, 1), ("both", 1, 2))
+        ),
+    )
+    neutral = RunName("neutral", "baseline")
+    config = replace(
+        config,
+        comparisons=tuple(PairedRuns(RunName(name, "baseline"), neutral) for name in ("effort", "rounds", "both")),
+    )
+    write_experiment(config, evidence(), tmp_path / "out")
+    summary = Summary.model_validate_json((tmp_path / "out" / "summary.json").read_bytes())
+    rows = {(row.assumption, row.metric): row.summary.median.value for row in summary.rows}
+    service = {
+        name: tuple(
+            rows[name, f"review_service.{metric}_seconds"] for metric in ("demanded", "consumed", "repeat_visit")
+        )
+        for name in ("neutral", "effort", "rounds", "both")
+    }
+    assert service == {
+        "neutral": (1200, 1200, 600),
+        "effort": (2400, 2400, 1200),
+        "rounds": (4200, 3600, 3000),
+        "both": (4800, 3600, 2400),
+    }
+    deltas = {
+        pair.assumption: (
+            pair.absolute.median.value,
+            pair.other_measures["all_work.arrivals"].median.value,
+            pair.other_measures["review_service.demanded_seconds"].median.value,
+            pair.other_measures["review_service.consumed_seconds"].median.value,
+        )
+        for pair in summary.comparisons
+    }
+    assert deltas == {"effort": (0, 0, 1200, 1200), "rounds": (-2, 0, 3000, 2400), "both": (-2, 0, 3600, 2400)}
+
+    report = (tmp_path / "out" / "report.md").read_text().replace("&#46;", ".")
+    assert "| 4200 [4200, 4200] | 3600 [3600, 3600] | 3000 [3000, 3000] |" in report
+    overrides = report.split("These assumption sets")[1].split("\n## ")[0]
+    assert [line for line in overrides.splitlines() if line.startswith("- ")] == [
+        "- both, ai: active effort per visit x 2, repeat requested-change probability 1",
+        "- effort, ai: active effort per visit x 2",
+        "- effort, human: first requested-change probability 0.5",
+        "- rounds, ai: repeat requested-change probability 1",
+    ]
+
+
+def test_effort_too_large_to_compare_still_runs_as_in_released_versions(tmp_path: Path) -> None:
+    config = one_hour(WorkOrigin.HUMAN, 1, AssumptionSet("base", 600), AssumptionSet("vast", 1e308))
+    pair = PairedRuns(RunName("vast", "baseline"), RunName("base", "baseline"))
+    write_experiment(replace(config, comparisons=(pair,)), evidence(), tmp_path / "out")
+    summary = Summary.model_validate_json((tmp_path / "out" / "summary.json").read_bytes())
+    rows = {row.metric: row for row in summary.rows if row.assumption == "vast"}
+    undefined = {"exceeds_number_range": 2}
+    assert rows["review_service.demanded_seconds"].undefined_reasons == undefined
+    assert rows["review_service.consumed_seconds"].summary.median.value == 3600
+    assert summary.comparisons[0].undefined_reasons["review_service.demanded_seconds"] == undefined
 
 
 def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
@@ -269,13 +495,14 @@ def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
     for pair in truncated:
         assert pair.absolute.defined == 0
         assert {stats.defined for stats in pair.other_measures.values()} == {0}
-        assert set(pair.undefined_reasons) == {"all_work.merges", *pair.other_measures}
+        assert set(pair.undefined_reasons) == {"all_work.merges", "merges_per_added_arrival", *pair.other_measures}
         assert all(reasons == {"engine_truncated": 2} for reasons in pair.undefined_reasons.values())
     # The slow set finishes no review in the window, so only its latencies are undefined.
     assert slow.absolute.median.value == 2
     assert slow.undefined_reasons == {
         "all_work.first_review_median": {"no_completed_reviews": 2},
         "all_work.ready_to_merge_median": {"no_merges": 2},
+        "merges_per_added_arrival": {"no_added_arrivals": 2},
     }
     report = (tmp_path / "out" / "report.md").read_text()
     assert "0/2 defined | no&#95;merges: 2 |" in report
@@ -296,7 +523,10 @@ def test_runs_that_count_different_units_are_never_subtracted(tmp_path: Path, mo
     data = json.loads((tmp_path / "out" / "summary.json").read_text())
     bypass, load = data["comparisons"]
     counts = {"all_work.merges", "all_work.arrivals", "all_work.wip_end", "all_work.queue_time_average"}
-    assert {name for name, reasons in bypass["undefined_reasons"].items() if "different_units" in reasons} == counts
+    assert {name for name, reasons in bypass["undefined_reasons"].items() if "different_units" in reasons} == {
+        *counts,
+        "merges_per_added_arrival",
+    }
     assert bypass["absolute"]["defined"] == bypass["relative"]["defined"] == bypass["more_merges"]["trials"] == 0
     assert bypass["other_measures"]["all_work.review_utilization"]["defined"] == 2
     assert load["absolute"]["defined"] == 2

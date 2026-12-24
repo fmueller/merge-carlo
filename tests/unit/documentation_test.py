@@ -23,10 +23,10 @@ from merge_carlo.configuration import (
     AssumptionConfig,
     ScenarioConfig,
     load_assumption_config,
-    load_scenario_config,
 )
 from merge_carlo.experiment import ModelSource, build_experiment
 from merge_carlo.simulation.domain import WorkOrigin
+from merge_carlo.simulation.runner import Experiment, PairedRuns, RunName
 from merge_carlo.store import Batch, Manifest, ProjectedStore, WorkspaceKey
 from merge_carlo.validation import (
     ElapsedDelayObservation,
@@ -90,15 +90,25 @@ def test_documented_comparisons_run_with_the_shipped_examples() -> None:
     assert len(experiment.comparisons) == len(documented["comparisons"]) == 2
 
 
+def documented_experiment(heading: str) -> Experiment:
+    """Build the assumption sets and scenario fields documented under a heading, on top of the shipped scenarios."""
+    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split(heading)[1]
+    sets, scenarios = (yaml.safe_load(block.split("```")[0]) for block in section.split("```yaml")[1:3])
+    shipped = yaml.safe_load((ROOT / "examples" / "scenarios.yaml").read_text(encoding="utf-8"))
+    return build_experiment(
+        ModelSource(model(), "c" * 64, ()),
+        ScenarioConfig.model_validate({**shipped, **scenarios}),
+        AssumptionConfig.model_validate(sets),
+    )
+
+
 @pytest.mark.unit
 def test_documented_origin_overrides_give_the_contrasts_they_name() -> None:
-    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split("## Override assumptions by")[1]
-    assumptions = AssumptionConfig.model_validate(yaml.safe_load(section.split("```yaml")[1].split("```")[0]))
-    experiment = build_experiment(
-        ModelSource(model(), "c" * 64, ()),
-        load_scenario_config(ROOT / "examples" / "scenarios.yaml"),
-        assumptions,
-    )
+    experiment = documented_experiment("## Override assumptions by")
+    neutral = RunName("neutral", "additive-ai")
+    assert set(experiment.comparisons) == {
+        PairedRuns(RunName(name, "additive-ai"), neutral) for name in ("effort-only", "extra-rounds-only", "combined")
+    }
     ai = {
         item.name: next(o for o in item.origin_overrides or () if o.origin == "ai") for item in experiment.assumptions
     }
@@ -110,6 +120,22 @@ def test_documented_origin_overrides_give_the_contrasts_they_name() -> None:
         "extra-rounds-only": (0.3, 0.4, 1),
         "combined": (0.3, 0.4, 1.5),
     }
+
+
+@pytest.mark.unit
+def test_documented_cross_of_demand_and_effort_gives_the_pairs_it_names() -> None:
+    experiment = documented_experiment("## Cross added demand")
+    unchanged = RunName("current-effort", "baseline")
+    assert set(experiment.comparisons) == {
+        PairedRuns(RunName("current-effort", "additive-ai"), unchanged),
+        PairedRuns(RunName("reduced-effort", "baseline"), unchanged),
+        PairedRuns(RunName("reduced-effort", "additive-ai"), unchanged),
+        PairedRuns(RunName("current-effort", "replacement-ai"), unchanged),
+        PairedRuns(RunName("reduced-effort", "additive-ai"), RunName("reduced-effort", "baseline")),
+    }
+    effort = {item.name: (item.service_distribution, item.effort_multiplier) for item in experiment.assumptions}
+    assert effort["current-effort"][0] == effort["reduced-effort"][0]
+    assert (effort["current-effort"][1], effort["reduced-effort"][1]) == (1, 0.8)
 
 
 @pytest.mark.unit

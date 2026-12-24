@@ -54,8 +54,8 @@ No objects are pickled. Artifacts are:
 | `resolved-scenarios.json` | Entire resolved experiment, including baseline inputs, UTC bounds and elapsed durations; `demand_kinds` distinguishes additive from replacement transforms |
 | `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced |
 | `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations |
-| `paired-deltas.jsonl` | One row per comparison and replication: both runs, the all-work merge difference and the differences of the other compared measures, each with a reason when undefined. The relative merge difference is also undefined, as `zero_baseline`, when the compared-with run merged nothing |
-| `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired summaries of merges and the other compared measures, and event probabilities |
+| `paired-deltas.jsonl` | One row per comparison and replication: both runs, the all-work merge difference, the differences of the other compared measures and the merge difference per added arrival, each with a reason when undefined. The relative merge difference is also undefined, as `zero_baseline`, when the compared-with run merged nothing |
+| `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired summaries of merges, the other compared measures and the merge difference per added arrival, overrides by origin, and event probabilities |
 | `summary.csv` | Long-form metric summaries with total, defined, excluded, median, central-90% bounds and undefined reason |
 | `report.md` | Deterministic six-section report, read from `summary.json` |
 | `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved |
@@ -73,7 +73,8 @@ additive or replacement and the bundle records exact UTC bounds.
 Summaries retain scalar metric values for exact run-level quantiles; they do not
 pool individual PR latencies or retain all replication/trace objects. Baselines
 are counted once per assumption and replication. Both `all_work` and `new_ready`
-are preserved, including fixed-horizon total/eligible/excluded counts. Undefined
+are preserved, including fixed-horizon total/eligible/excluded counts, and
+`review_service` covers all work. Undefined
 replication reasons remain in paired rows.
 
 `summary.json` carries `replication_counts`: requested, usable and
@@ -96,16 +97,26 @@ Each saved comparison names both runs. `assumption` and `scenario` name the firs
 `absolute`, `relative` and `more_merges` hold the measure that `measure` names,
 which is always all-work merges. `other_measures` holds the paired deltas of
 `all_work.arrivals`, `wip_end`, `queue_time_average`, `first_review_median`,
-`ready_to_merge_median` and `review_utilization`. `undefined_reasons` counts, per
+`ready_to_merge_median` and `review_utilization`, and of `demanded_seconds` and
+`consumed_seconds` in `review_service`. `merges_per_added_arrival` summarizes the
+[merge difference per added
+arrival](limitations.md#work-balance-and-reviewer-service), which the report shows
+with both differences for every comparison. `undefined_reasons` counts, per
 measure, why pairs have no value: `engine_truncated` when either run was
 truncated, `different_units` for every pair when a count would mix units, or the
 reason of the run that has no value, such as `no_merges`. A relative delta that is
-undefined where the merge delta is not has the reason `zero_baseline`. `unit` in
-`replication_counts` says what each run counts. The reader rejects a defined count
-difference between runs with different units. [Declared
+undefined where the merge delta is not has the reason `zero_baseline`. The merge
+difference per added arrival can also have `no_added_arrivals` or `unmatched_runs`.
+`unit` in `replication_counts` says what each run counts. The reader rejects a defined
+count difference between runs with different units. [Declared
 comparisons](configuration.md#compare-chosen-runs) replace the default ones; the
 limitation `only_declared_comparisons` marks such a bundle, and its report shows
 both runs, the other measures and the undefined reasons.
+
+`origin_assumptions` lists each assumption set and origin whose effort factor or
+requested-change probabilities differ from the shared values, with only the values
+that differ. The report names them. When a bundle with an assumptions file lacks the
+field, the report says `not_recorded`.
 
 With several assumption sets, every table keeps one row per set and the report
 adds a direction table. It covers comparisons within a set that at least two sets
@@ -118,9 +129,11 @@ chance.
 Each row in `summary.json` counts in `undefined_reasons` why runs have no value:
 `engine_truncated`, or the metric's own reason such as `no_reviewed_merges`. The
 report shows [review clocks and open work](limitations.md#review-clocks-and-open-work)
-in their own tables, with the sample size and these reasons beside each clock. There,
-it shows `not_recorded` for a measure the bundle lacks, and beside a clock whose
-reasons it lacks.
+in their own tables, with the sample size and these reasons beside each clock, and the
+[work balance and reviewer service](limitations.md#work-balance-and-reviewer-service)
+in two more. There, and beside the merge difference per added arrival, it shows
+`not_recorded` for a measure the bundle lacks, and beside a clock whose reasons it
+lacks.
 
 Backlog exceedance and the share of paired runs with more merges use two-sided
 95% Wilson intervals. These estimate conditional run-event probabilities, not
@@ -140,8 +153,8 @@ files larger than 16 MiB. It does not authenticate who produced an artifact.
 
 `report` reads a `summary.json` of at most 16 MiB, so `simulate` refuses a run before
 it starts when its summary could be larger. With default comparisons, that allows
-about 350 pairs of assumption set and scenario, counting the baseline as a scenario,
-when names have 10 characters, and about 325 when they have 30. The check assumes the
+about 330 pairs of assumption set and scenario, counting the baseline as a scenario,
+when names have 10 characters, and about 300 when they have 30. The check assumes the
 longest possible numbers and reasons, so it also refuses some runs that would have
 fitted. Version 0.1.1 had no such check: it accepted 1,000 scenarios, but could finish
 a run and then fail without saving anything.
@@ -192,7 +205,8 @@ Two changes show how to apply this:
 - Overrides by origin: without an assumptions file, save nothing. With one,
   `origin_overrides` in `resolved-scenarios.json` holds the resolved probabilities
   and factor of all four origins in every set, and `model-card.json` marks each of
-  them as declared or default. `summary.json` does not repeat them.
+  them as declared or default. `summary.json` repeats only the values that differ from
+  the shared ones, for the report.
 - Declared comparisons: leave the list out of `resolved-scenarios.json` when the
   scenario file has none. In `summary.json`, always name both sides and the measure.
   `assumption` and `scenario` keep naming the first side, and `absolute`, `relative`

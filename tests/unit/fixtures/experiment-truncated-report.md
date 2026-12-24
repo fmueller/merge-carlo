@@ -16,7 +16,7 @@ Replication counts per assumption/scenario. An engine-truncated run contributes 
 
 ## Scenario comparison — SYNTHETIC
 
-Load-response metrics: run-level median [central 90% range], not pooled PR observations. Undefined runs are excluded explicitly; null is not zero. Review clocks and open work follow in their own tables.
+Load-response metrics: run-level median [central 90% range], not pooled PR observations. Undefined runs are excluded explicitly; null is not zero. Review clocks, open work and reviewer service follow in their own tables.
 
 | Assumption | Scenario | Population.metric | Median [5%, 95%]; defined/requested |
 | --- | --- | --- | --- |
@@ -261,6 +261,24 @@ Bypassed merges have no review start, so the clocks of reviewed merges leave the
 | fragile | load | all&#95;work | 4 [4, 4] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0.00104167 [0.00104167, 0.00104167] |
 | fragile | load | new&#95;ready | 2 [2, 2] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0.000694444 [0.000694444, 0.000694444] |
 
+### Work balance and reviewer service
+
+Both tables cover all work in the measurement window, including pull requests already open when it starts. In every run, open at the start plus arrivals, less merges and closures without merge, gives open at the end. The cells give the median [5%, 95%] over usable runs, which need not add up; the first section counts these runs. Work left open describes this window only; it does not show what happens later or what limits the flow.
+
+| Assumption | Scenario | Open at the start | Arrivals | Merges | Closed without merge | Open at the end |
+| --- | --- | --- | --- | --- | --- | --- |
+| fragile | baseline | 1 [1, 1] | 1 [1, 1] | 2 [2, 2] | 0 [0, 0] | 0 [0, 0] |
+| fragile | bypass | 0 [0, 0] | 1 [1, 1] | 1 [1, 1] | 0 [0, 0] | 0 [0, 0] |
+| fragile | load | 2 [2, 2] | 2 [2, 2] | 4 [4, 4] | 0 [0, 0] | 0 [0, 0] |
+
+All columns except utilization are in seconds. Queue wait adds up the time pull requests spend in the review queue during the window. Demanded service is the full assumed effort of every visit that enters the queue in the window, even if it does not finish there. Consumed service is the review done in the window, also for visits that entered earlier, so either can be larger. Service on repeat visits is the part of consumed service after a pull request's first visit. Utilization is consumed service divided by duty. Without duty it is undefined, but work still waits.
+
+| Assumption | Scenario | Queue wait | Duty | Utilization | Demanded service | Consumed service | Service on repeat visits |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fragile | baseline | 5 [5, 5] | 3600 [3600, 3600] | 0.00555556 [0.00555556, 0.00555556] | 10 [10, 10] | 20 [20, 20] | 0 [0, 0] |
+| fragile | bypass | 0 [0, 0] | 3600 [3600, 3600] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |
+| fragile | load | 50 [50, 50] | 3600 [3600, 3600] | 0.0111111 [0.0111111, 0.0111111] | 20 [20, 20] | 40 [40, 40] | 0 [0, 0] |
+
 ## Uncertainty and robustness — SYNTHETIC
 
 Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. Named assumption sets are not a probability distribution. All probabilities below are conditional on the model and the named assumption set. More merges is a direction, not a policy recommendation.
@@ -278,6 +296,15 @@ Backlog threshold exceedance (strictly above the declared threshold):
 - fragile / bypass / new&#95;ready&#46;backlog&#95;exceeded: 0/2; 0 [95% Wilson: 0, 0.65762]
 - fragile / load / all&#95;work&#46;backlog&#95;exceeded: 1/1; 1 [95% Wilson: 0.206549, 1]
 - fragile / load / new&#95;ready&#46;backlog&#95;exceeded: 1/1; 1 [95% Wilson: 0.206549, 1]
+
+### Merge difference per added arrival
+
+Each difference is the named run minus the run it is compared with. In each replication, the difference in all-work merges is divided by the difference in arrivals. This needs more arrivals in the window of the named run, and two runs that differ only in additive demand: same assumption set, duty and review bypass. Otherwise the pair is undefined. The value can be negative or above one, for example when work moves across the edges of the window. It is not a probability and does not count resolved issues. The cells give the median [5%, 95%] over the pairs defined for that column, so dividing the two differences need not give the last value.
+
+| Assumption | Scenario | Compared with | Merge difference | Arrival difference | Merge difference per added arrival | Undefined pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| fragile | bypass | fragile / baseline | -1 [-1, -1]; 2/2 defined | 0 [0, 0]; 2/2 defined | null [null, null]; 0/2 defined | no&#95;added&#95;arrivals: 2 |
+| fragile | load | fragile / baseline | 2 [2, 2]; 1/2 defined | 1 [1, 1]; 1/2 defined | 2 [2, 2]; 1/2 defined | engine&#95;truncated: 1 |
 
 ## Assumptions and data coverage — SYNTHETIC
 

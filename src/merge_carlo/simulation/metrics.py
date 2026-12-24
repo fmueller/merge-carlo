@@ -13,6 +13,8 @@ from merge_carlo.simulation.domain import PullRequestState as State
 
 # What one arrival or merge counts. Differences between counts need the same unit on both sides.
 type WorkUnit = Literal["pull_request", "batch"]
+# One visit may need up to 1.8e308 s, the largest float. Beyond this limit, sums and differences could overflow.
+MAX_DEMANDED_SECONDS = 1e300
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,9 +99,22 @@ class MetricDictionary:
 
 
 @dataclass(frozen=True, slots=True)
+class ReviewService:
+    """Reviewer seconds in the window over all work, including carry-in."""
+
+    duty_seconds: float
+    # The whole effort of each visit that enters the review queue in the window, finished or not.
+    demanded_seconds: Metric
+    # Service given in the window, also to visits that entered the queue before it.
+    consumed_seconds: float
+    repeat_visit_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
 class RunMetrics:
     all_work: MetricDictionary
     new_ready: MetricDictionary
+    review_service: ReviewService
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +162,8 @@ class Measurement:
         self.queue_area = [0.0, 0.0]
         self.queue_peak = [0, 0]
         self.service = [0.0, 0.0]
+        self.repeat_service = 0.0
+        self.demanded = 0.0
         self.changes = [0, 0]
         self.first_completed: dict[str, float] = {}
 
@@ -160,6 +177,11 @@ class Measurement:
             self.queue_area[level] += queued * duration
             self.queue_peak[level] = max(self.queue_peak[level], queued)
             self.service[level] += sum(p.pr_id in active for p in selected) * duration
+        self.repeat_service += sum(states[pr_id].review_visit_count > 1 for pr_id in active) * duration
+
+    def queued_visit(self, at: float, service_seconds: float) -> None:
+        if self.window.start <= at < self.window.end:
+            self.demanded += service_seconds
 
     def completed_review(self, p: PullRequest, at: float, requested_changes: bool) -> None:
         self.first_completed.setdefault(p.pr_id, at)
@@ -275,4 +297,15 @@ class Measurement:
                 *_median_p95(seen, "no_arrivals"),
             )
 
-        return RunMetrics(dictionary(0), dictionary(1))
+        return RunMetrics(
+            dictionary(0),
+            dictionary(1),
+            ReviewService(
+                duty_seconds,
+                Metric(self.demanded)
+                if self.demanded <= MAX_DEMANDED_SECONDS
+                else Metric(None, "exceeds_number_range"),
+                self.service[0],
+                self.repeat_service,
+            ),
+        )

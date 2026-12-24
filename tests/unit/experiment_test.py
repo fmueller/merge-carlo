@@ -1425,6 +1425,15 @@ def test_artifacts_written_by_v0_1_1_still_load(tmp_path: Path) -> None:
     start = next(line for line in report.splitlines() if "| base | additive | all_work | Ready to first review" in line)
     assert before["additive", "all_work.first_review_median"]["defined"] == 2
     assert f"| {before['additive', 'all_work.first_review_median']['median']['value']:.6g} [" in start
+    missing = "null (not_recorded)"
+    waits, used = (
+        "{median[value]:.6g} [{low[value]:.6g}, {high[value]:.6g}]".format(**before["additive", f"all_work.{name}"])
+        for name in ("queue_wait_seconds", "review_utilization")
+    )
+    assert f"| base | additive | {waits} | {missing} | {used} | {missing} | {missing} | {missing} |" in report
+    ratio = next(line for line in report.splitlines() if "| base | additive | base / baseline |" in line)
+    assert ratio.endswith(f" | {missing} | {missing} | not_recorded: 2 |")
+    assert "Overrides by origin" not in report
 
 
 @pytest.mark.parametrize(
