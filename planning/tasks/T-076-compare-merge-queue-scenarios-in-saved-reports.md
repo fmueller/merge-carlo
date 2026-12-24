@@ -41,3 +41,9 @@ Make queue policies configurable in scenario files and report the queue metrics 
 - T-088 set the rule for scenario and assumption file versions: `docs/configuration.md#when-a-file-version-changes`.
 - Saved comparisons: `Comparison` in `reporting.py`. Add a compared measure to `COMPARED_MEASURES` there; mark counts
   as `count`, so that runs with different units are never subtracted.
+- `run_fifo(..., merge_queue=...)` returns the visits and builds of the queue as `FIFOResult.merge_queue`. The scalar
+  metrics can be computed from this log; concurrency utilization also needs `max_concurrent_builds` from the policy.
+- `_bundle` in `artifacts.py` leaves `merge_queue` out of `traces.jsonl`. Decide there whether queue runs save it.
+- The Python policy has no basis field, like the other Python parameters. The scenario file must record a basis for each
+  queue parameter.
+- `_only_demand_added` in `artifacts.py` must compare the queue policy too, or a queue would count as added demand.

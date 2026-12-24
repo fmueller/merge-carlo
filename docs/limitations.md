@@ -98,9 +98,10 @@ requested-change probabilities. These are assumptions, not observed effort.
 Verification runs concurrently without a runner queue and outside reviewer duty.
 Failures and requested changes cause an author response, a new revision and a
 new verification gate. Defaults preserve instant verification and approval;
-review approval merges after the assumed `coordination_seconds` delay (zero
-by default), outside reviewer duty and without holding a reviewer. This slice
-rejects prior state and caller-supplied abandonment deadlines.
+an approved pull request merges, or enters a declared [merge queue](#merge-queue),
+after the assumed `coordination_seconds` delay (zero by default), outside reviewer
+duty and without holding a reviewer. This slice rejects prior state and
+caller-supplied abandonment deadlines.
 
 `Abandonment(probability, elapsed_seconds)` declares an assumed probability of
 having a deadline and a nonempty empirical distribution of finite positive
@@ -162,8 +163,9 @@ are 30/21 and 30/22. Reproduce both comparisons from a checkout with
 v0.1.0 models a **CI-before-review, one-required-review** workflow with a single
 central FIFO queue. It does not reproduce repositories that review in parallel
 with CI, require several approvals, route by CODEOWNERS, share review capacity
-across repositories, or use a merge queue. It is not an emulation of GitHub
-branch protection.
+across repositories, or use a merge queue. Unreleased versions add an optional
+[merge queue](#merge-queue) through the Python API. The model is not an emulation of
+GitHub branch protection.
 
 Reopened pull requests and repeated draft/ready lifecycles are excluded from the
 mechanistic-fit cohort unless their lifecycle is unambiguous; they remain in
@@ -290,12 +292,13 @@ interpolation, and all times are elapsed seconds unless stated.
     for all later ones. One visit gives a repeat wait of zero, which counts.
   - `active_review_*`: reviewer service consumed, without off-duty time.
   - `review_visits_*`: completed visits, a count.
-  - `author_response_*`: fixes after failed checks and after requested changes. Fixes
-    for checks that fail before the first review come before the first review start.
+  - `author_response_*`: fixes after failed checks, requested changes and merge queue
+    ejections. Fixes for checks that fail before the first review come before the first
+    review start.
 
   They need not add up to the time to merge. Rechecks after a review, off-duty time
-  during a visit, and the coordination delay make up the rest. Never use the time
-  after the first review start as review effort.
+  during a visit, the coordination delay and time in a merge queue make up the rest.
+  Never use the time after the first review start as review effort.
 - `wip_time_average` is open work averaged over the window. Open work is every ready
   pull request until merge or closure, whether or not it is in the review queue;
   reaching the horizon leaves it open.
@@ -469,6 +472,65 @@ establish policy safety: `defect_escape_rate`, `security_risk_change`, and
 also removes modeled review-requested changes, so an apparent flow gain is not
 an estimate of net engineering benefit. No real GitHub action is ever taken; the
 term refers only to the simulation.
+
+## Merge queue
+
+`run_fifo(..., merge_queue=MergeQueuePolicy(build_seconds=(600,), max_group_size=3))`
+puts a merge queue between approval and merge. It is a Python API only: scenario files,
+`simulate` and reports do not know it yet. Every policy value is an assumption, not a
+setting read from a hosting product. Without a policy, results do not change.
+
+A pull request enters the queue after review or bypass and the coordination delay.
+
+- **Groups.** Entries are ordered by enqueue time, pull request and revision. Up to
+  `max_group_size` consecutive entries form a group once `min_group_size` are waiting, or
+  once the oldest waiting entry was enqueued `max_wait_seconds` ago. That wait also runs
+  while no build slot is free.
+- **Builds.** Up to `max_concurrent_builds` groups build at once, each on trunk plus every
+  earlier unmerged group. A group that passed holds no slot while it waits. Members merge
+  together, after every earlier group. Durations are equally weighted samples of
+  `build_seconds`. Each build draws anew, keyed by replication, the group's first entry,
+  how many builds that entry has headed, and purpose (`queue-build`). Never use observed
+  enqueue-to-merge delay as a build duration.
+- **Failures.** `member_failure_probability` ejects an entry when its build ends. All
+  failing members of a group leave together, and the others build again at once as one
+  group. Later groups also build again, even if they had already passed, as slots allow.
+- **Conflicts.** `merge_conflict_probability` ejects an entry when its group starts,
+  before the build. The rest of the group builds at once. No waiting entry fills the gap.
+- **After an ejection.** The author responds, and the new revision needs new checks and a
+  new review or bypass. The next review is a repeat visit, but an ejection is not a
+  requested change.
+
+Failure and conflict draws are keyed by replication, pull request, revision, attempt of
+that revision, and purpose (`queue-failure`, `queue-conflict`). Attempts count from one
+for each revision. Group size and concurrency therefore do not change an entry's draws,
+but they can change which failures happen before the horizon.
+
+At one time, all other due events are processed first, so that a pull request approved
+at that time can join a group. Due builds then finish in group order: an earlier failure
+invalidates a later build that ends at the same moment. Next, passed groups merge. An
+ejected pull request whose delays are all zero re-enters now. Then builds start, first
+the groups that must build again and then new groups. A pull request ejected for a
+conflict leaves as its group starts, so with zero delays it can only join a later group.
+Reviews are assigned last. Work that ends exactly at the horizon is censored, like every
+queued or building entry.
+
+`max_queue_attempts` limits how often a pull request enters the queue. `max_builds` limits
+the builds that include it, also those repeated because another entry failed. Both count
+across all its revisions and default to 100. One more entry or build stops the
+replication with `engine_truncated`. Work due at that moment may then stay unfinished.
+
+`result.merge_queue` lists every entry with its outcome and every build with its members.
+An entry without an outcome was still in the queue at the end: waiting, building, or
+passed behind an earlier group. Open work includes queued pull requests, and the time in
+the queue is part of `first_review_to_merge_*`.
+
+`oracle_isolation` finds every failing member at once, without extra builds to locate it.
+It is an optimistic bound. These are rejected until they are supported: `bisect`, flaky
+builds, abandonment together with a queue, and replacing an entry whose group has started.
+
+Neither side of a comparison with a run without a queue models trunk breakage, which a
+queue exists to prevent. Do not read the added latency or builds as a net loss.
 
 ## Validation
 

@@ -2,7 +2,8 @@
 
 At equal timestamps: account preceding service, censor at the horizon, abandon
 due proposals, finish reviews, admit arrivals, settle verification/author events,
-then dispatch by reviewer ID. Inputs are fresh READY proposals, not saved runs.
+advance the merge queue, then dispatch by reviewer ID. Inputs are fresh READY
+proposals, not saved runs.
 """
 
 import heapq
@@ -14,6 +15,7 @@ from fractions import Fraction
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import LifecycleEvent as Event
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
+from merge_carlo.simulation.merge_queue import MergeQueue, MergeQueueLog, MergeQueuePolicy, QueueOutcome
 from merge_carlo.simulation.metrics import Measurement, MetricWindow, RunMetrics
 from merge_carlo.simulation.randomness import random_stream
 
@@ -145,6 +147,7 @@ class FIFOResult:
     engine_truncated: bool = False
     modeled_review_effort_avoided_seconds: float = 0
     metrics: RunMetrics | None = None
+    merge_queue: MergeQueueLog | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +200,7 @@ def run_fifo(
     root_seed: int = 0,
     replication: int = 0,
     measurement: MetricWindow | None = None,
+    merge_queue: MergeQueuePolicy | None = None,
 ) -> FIFOResult:
     """Run over [0, span.seconds), retaining partial service at the horizon.
 
@@ -207,8 +211,11 @@ def run_fifo(
     proposal-keyed probability and duration streams independent of loop draws.
     An origin without an override uses the probabilities of loops.
     Bypass is opt-in; eligibility and audit draws omit revision and scenario.
-    Coordination is assumed elapsed delay after either approval or bypass.
+    Coordination is assumed elapsed delay after either approval or bypass. With a
+    merge queue, a pull request then enters the queue instead of merging.
     """
+    if merge_queue is not None and abandonment is not None:
+        raise ValueError("abandonment with a merge queue is not supported yet")
     loops = RevisionLoops() if loops is None else loops
     origin_overrides = {} if origin_overrides is None else origin_overrides
     if measurement is not None and measurement.end != span.seconds:
@@ -282,6 +289,10 @@ def run_fifo(
     deadlines: dict[Fraction, list[str]] = {}
     boundaries: list[Boundary] = []
     engine_truncated = False
+    avoided_seconds = 0
+    trunk_queue = (
+        MergeQueue(merge_queue, root_seed=root_seed, replication=replication) if merge_queue is not None else None
+    )
 
     def schedule(pr_id: str, at: Fraction, delay: float) -> None:
         due = at + Fraction(delay)
@@ -289,6 +300,21 @@ def run_fifo(
             pending.setdefault(due, []).append(pr_id)
             if due != at:
                 heapq.heappush(events, due)
+
+    def settle_merge_queue(at: Fraction) -> bool:
+        """Apply merges and ejections; return whether any pull request left the queue."""
+        nonlocal engine_truncated
+        if trunk_queue is None:
+            return False
+        departures = trunk_queue.advance(at)
+        for pr_id, outcome in departures:
+            if outcome is QueueOutcome.MERGED:
+                states[pr_id] = states[pr_id].transition(Event.MERGE_COMPLETED, at=float(at))
+            else:
+                states[pr_id] = states[pr_id].transition(Event.EJECTED, at=float(at))
+                schedule(pr_id, at, loops.author_response_seconds)
+        engine_truncated = trunk_queue.limit_reached
+        return bool(departures)
 
     previous = Fraction(0)
     while events:
@@ -377,13 +403,16 @@ def run_fifo(
                 states[p.pr_id] = p.transition(Event.START_VERIFICATION, at=float(now))
                 total_service[p.pr_id] = Fraction(0)
                 schedule(p.pr_id, now, loops.verification_seconds)
-            while now in pending and not engine_truncated:
-                for pr_id in sorted(pending.pop(now)):
+            while not engine_truncated and (now in pending or settle_merge_queue(now)):
+                for pr_id in sorted(pending.pop(now, [])):
                     p = states[pr_id]
                     if p.terminal:
                         continue
                     if p.state is PullRequestState.APPROVED_WAITING_MERGE:
-                        states[pr_id] = p.transition(Event.MERGE_COMPLETED, at=float(now))
+                        if trunk_queue is None:
+                            states[pr_id] = p.transition(Event.MERGE_COMPLETED, at=float(now))
+                        else:
+                            trunk_queue.enqueue(pr_id, p.revision, now)
                     elif p.state is PullRequestState.AUTHOR_RESPONSE:
                         if p.verification_count >= loops.max_verification_attempts:
                             engine_truncated = True
@@ -399,9 +428,12 @@ def run_fifo(
                             states[pr_id] = p.transition(Event.VERIFICATION_PASSED, at=float(now))
                             if bypass is not None and p.bypass_eligible and not p.bypass_audited:
                                 states[pr_id] = states[pr_id].transition(Event.REVIEW_BYPASSED, at=float(now))
+                                avoided_seconds += service_by_pr[pr_id]
                                 schedule(pr_id, now, coordination_seconds)
                             elif meter is not None:
                                 meter.queued_visit(float(now), service_by_pr[pr_id])
+            if trunk_queue is not None and (due := trunk_queue.next_event()) is not None and due < horizon:
+                heapq.heappush(events, due)
             queue = sorted(
                 (p for p in states.values() if p.state is PullRequestState.QUEUED_FOR_REVIEW),
                 key=lambda p: (p.queue_entered_at, p.pr_id, p.revision),
@@ -455,7 +487,7 @@ def run_fifo(
             )
         ),
         engine_truncated,
-        float(sum(service_by_pr[p.pr_id] for p in states.values() if p.review_bypassed)),
+        float(avoided_seconds),
         meter.finish(
             tuple(states.values()),
             float(
@@ -468,4 +500,5 @@ def run_fifo(
         )
         if meter is not None and not engine_truncated
         else None,
+        trunk_queue.log() if trunk_queue is not None else None,
     )

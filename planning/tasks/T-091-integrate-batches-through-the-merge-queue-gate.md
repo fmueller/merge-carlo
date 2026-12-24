@@ -41,3 +41,6 @@ Let integration batches use the merge queue from T-075 as their gate under all t
 The queue module from T-075, the integration model from T-078, `src/merge_carlo/reporting.py`.
 
 ## Implementation Notes
+
+- A queue entry is an item, a revision and an attempt; `MergeQueue` does not know pull requests. It draws failure and
+  conflict from the item itself, so a batch that must share the draws of its increments needs those outcomes passed in.

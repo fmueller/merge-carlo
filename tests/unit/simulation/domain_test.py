@@ -98,6 +98,7 @@ ALLOWED_TRANSITIONS = {
     },
     PullRequestState.APPROVED_WAITING_MERGE: {
         LifecycleEvent.MERGE_COMPLETED: PullRequestState.MERGED,
+        LifecycleEvent.EJECTED: PullRequestState.AUTHOR_RESPONSE,
         LifecycleEvent.REVISION_SUBMITTED: PullRequestState.VERIFYING,
         **TERMINAL_EVENTS,
     },

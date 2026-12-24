@@ -34,3 +34,9 @@ Complete the merge queue from T-075 with `bisect`, bounded retries of flaky buil
 The queue module from T-075 and `src/merge_carlo/simulation/engine.py`.
 
 ## Implementation Notes
+
+- T-075 added `simulation/merge_queue.py`; `docs/limitations.md#merge-queue` holds its rules and the order of simultaneous
+  events. Queue attempts count from one for each revision, so members that return as `retry_exhausted` get attempt 2.
+- `settle_merge_queue` in the engine treats every outcome except `merged` as a return to the author. `retry_exhausted`
+  and `abandoned` need their own branches.
+- `test_queue_invariants` expects a merge from the last build of its group. `bisect` halves break that assumption.
