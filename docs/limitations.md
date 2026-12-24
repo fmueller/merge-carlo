@@ -192,7 +192,8 @@ that finished.
 `simulation.runner.run_experiment(Experiment(...))` returns a one-shot iterator
 of paired rows. Each row identifies assumption set, replication, and scenario,
 with its matching baseline and measurement-window merge delta. Named assumption
-sets declare assumed effort and an optional effort multiplier, revision loops, abandonment and coordination;
+sets declare assumed effort and an optional effort multiplier, revision loops, overrides by origin,
+abandonment and coordination;
 scenario fields declare demand transforms, calendars, absences and bypass.
 Baseline is implicit. Immutable tuple inputs and stable IDs preserve common
 random draws; draws are generated on demand rather than stored in a global RNG.
@@ -368,9 +369,13 @@ unknown, existing AI and non-AI automation origins are unchanged. Origin is the
 service-cohort selector, not a claim about an author's identity. The persisted
 experiment bridge samples the declared human active-effort distribution once per
 proposal and replication with a shared proposal-keyed draw across paired
-scenarios. The same human distribution currently applies to every origin cohort.
-A declared assumption set replaces it, again for every origin; cohort-specific
-effort assumptions are not implemented.
+scenarios. The same human distribution applies to every origin cohort.
+A declared assumption set replaces it, again for every origin. A set can scale
+effort per visit and replace the requested-change probabilities [for one declared
+origin](configuration.md#override-assumptions-by-declared-origin). These are
+assumptions about declared origins, not measured effects of AI use, and
+firm-level or elapsed-delay figures do not supply them. Abandonment stays shared,
+and overrides cover single pull requests only.
 The returned `ProposalSchedule.cohort_mix` exposes realized counts for every
 origin after clipping, including zeros, rather than equating the replacement
 probability with the resulting AI share. CLI result serialization and

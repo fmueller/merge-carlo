@@ -17,6 +17,7 @@ from merge_carlo.configuration import (
     AssumptionSetConfig,
     CalendarConfig,
     ExecutionConfig,
+    OriginOverrideConfig,
     ScenarioConfig,
     ScenarioEntryConfig,
     load_assumption_config,
@@ -25,7 +26,8 @@ from merge_carlo.configuration import (
 from merge_carlo.reporting import render_report, write_report
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
-from merge_carlo.simulation.engine import Abandonment, ReviewBypass, RevisionLoops
+from merge_carlo.simulation.domain import WorkOrigin
+from merge_carlo.simulation.engine import Abandonment, OriginOverride, ReviewBypass, RevisionLoops
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     Experiment,
@@ -265,8 +267,18 @@ def _execution(model: CalibratedModel, config: ScenarioConfig) -> ExecutionConfi
     return ExecutionConfig(observation_start=datetime.combine(local_cutoff.date(), time()))
 
 
+def _overrides_by_origin(entry: AssumptionSetConfig) -> dict[WorkOrigin, OriginOverrideConfig]:
+    """Return an entry for all four origins; an undeclared one overrides nothing."""
+    declared = {item.origin: item for item in entry.origin_overrides}
+    return {origin: declared.get(origin, OriginOverrideConfig(origin=origin)) for origin in WorkOrigin}
+
+
 def _assumption_set(entry: AssumptionSetConfig) -> AssumptionSet:
     distribution = service_distribution(entry.active_service)
+
+    def resolved(own: float | None, shared: float) -> float:
+        return shared if own is None else own
+
     return AssumptionSet(
         entry.name,
         distribution.reference_seconds,
@@ -275,6 +287,15 @@ def _assumption_set(entry: AssumptionSetConfig) -> AssumptionSet:
         coordination_seconds=entry.coordination_seconds,
         service_distribution=distribution,
         effort_multiplier=entry.effort_multiplier,
+        origin_overrides=tuple(
+            OriginOverride(
+                origin,
+                resolved(item.first_change_probability, entry.loops.first_change_probability),
+                resolved(item.repeat_change_probability, entry.loops.repeat_change_probability),
+                item.effort_factor,
+            )
+            for origin, item in _overrides_by_origin(entry).items()
+        ),
     )
 
 
@@ -288,10 +309,16 @@ def _assumption_provenance(source: ModelSource, config: AssumptionConfig) -> dic
     for entry in config.assumptions:
         fields_set = entry.model_fields_set
         resolved = {
-            name: basis(name in fields_set) for name in type(entry).model_fields if name not in ("name", "loops")
+            name: basis(name in fields_set)
+            for name in type(entry).model_fields
+            if name not in ("name", "loops", "origin_overrides")
         }
         for name in type(entry.loops).model_fields:
             resolved[f"loops.{name}"] = basis(name in entry.loops.model_fields_set)
+        for origin, item in _overrides_by_origin(entry).items():
+            for name in type(item).model_fields:
+                if name != "origin":
+                    resolved[f"origin_overrides.{origin}.{name}"] = basis(name in item.model_fields_set)
         sets[entry.name] = resolved
     replaced = sorted(name for name, _ in source.parameter_provenance if name.startswith("review_effort."))
     return {"replaced_model_parameters": replaced, "sets": sets}

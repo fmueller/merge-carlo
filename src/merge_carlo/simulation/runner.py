@@ -15,7 +15,14 @@ from typing import Literal
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, WeekTemplate, generate_proposals
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, RunBounds, UTCInterval
 from merge_carlo.simulation.capacity import materialize_reviewers
-from merge_carlo.simulation.engine import Abandonment, FIFOResult, ReviewBypass, RevisionLoops, run_fifo
+from merge_carlo.simulation.engine import (
+    Abandonment,
+    FIFOResult,
+    OriginOverride,
+    ReviewBypass,
+    RevisionLoops,
+    run_fifo,
+)
 from merge_carlo.simulation.metrics import MetricWindow, RunMetrics, WorkUnit
 from merge_carlo.simulation.randomness import random_stream
 
@@ -34,24 +41,27 @@ _MAX_FIXED_HORIZON_SECONDS = 31_536_000
 _MAX_SIMULATION_WORK = 10_000_000
 
 
-def active_service_seconds(sampled_seconds: float, effort_multiplier: float) -> int:
-    """Compose explicit effort sensitivity, then round active service up once.
+def active_service_seconds(sampled_seconds: float, effort_multiplier: float, origin_factor: float) -> int:
+    """Compose the shared and origin effort factors, then round active service up once.
 
     The product uses the decimal values of its inputs, so 900 seconds times 1.1 is 990.
-    In binary floating point it is slightly more, which would round up to 991. A
-    multiplier of one rounds the sample itself, as releases without multipliers did.
+    In binary floating point it is slightly more, which would round up to 991. Factors
+    of one round the sample itself, as releases without multipliers did.
     """
     if (
         isinstance(sampled_seconds, bool)
         or isinstance(effort_multiplier, bool)
-        or not math.isfinite(sampled_seconds * effort_multiplier)
+        or isinstance(origin_factor, bool)
+        or not math.isfinite(sampled_seconds * effort_multiplier * origin_factor)
         or sampled_seconds <= 0
         or effort_multiplier <= 0
+        or origin_factor <= 0
     ):
-        raise ValueError("active service and multiplier must be finite and positive")
-    if effort_multiplier == 1:
+        raise ValueError("active service and its factors must be finite and positive")
+    if effort_multiplier == origin_factor == 1:
         return max(1, math.ceil(sampled_seconds))
-    return max(1, math.ceil(Fraction(str(sampled_seconds)) * Fraction(str(effort_multiplier))))
+    product = Fraction(str(sampled_seconds)) * Fraction(str(effort_multiplier)) * Fraction(str(origin_factor))
+    return max(1, math.ceil(product))
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,15 +94,23 @@ class ServiceDistribution:
     def reference_seconds(self) -> float:
         return float(max(1, math.ceil(self.parameters[0])))
 
-    def sample(self, root_seed: int, replication: int, proposal_id: str, *, effort_multiplier: float = 1) -> float:
-        stream = random_stream(root_seed, replication, proposal_id, "review-effort")
+    def sample(
+        self,
+        root_seed: int,
+        replication: int,
+        proposal_id: str,
+        *,
+        effort_multiplier: float = 1,
+        origin_factor: float = 1,
+    ) -> float:
         if self.kind == "constant":
-            value = self.parameters[0]
-        elif self.kind == "lognormal":
+            return active_service_seconds(self.parameters[0], effort_multiplier, origin_factor)
+        stream = random_stream(root_seed, replication, proposal_id, "review-effort")
+        if self.kind == "lognormal":
             value = float(stream.lognormal(math.log(self.parameters[0]), self.parameters[1]))
         else:
             value = self.parameters[int(stream.integers(len(self.parameters)))]
-        return active_service_seconds(value, effort_multiplier)
+        return active_service_seconds(value, effort_multiplier, origin_factor)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +118,7 @@ class AssumptionSet:
     """Named assumed service and behavior, never observed elapsed review effort.
 
     Service fields are unscaled; no declared effort multiplier means one.
+    An origin without an override uses the shared loops and a factor of one.
     """
 
     name: str
@@ -109,6 +128,7 @@ class AssumptionSet:
     coordination_seconds: float = 0
     service_distribution: ServiceDistribution | None = None
     effort_multiplier: float | None = None
+    origin_overrides: tuple[OriginOverride, ...] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -129,6 +149,9 @@ class AssumptionSet:
             or self.effort_multiplier <= 0
         ):
             raise ValueError("effort multiplier must be finite and positive")
+        origins = [override.origin for override in self.origin_overrides or ()]
+        if len(set(origins)) != len(origins):
+            raise ValueError("an assumption set allows only one override per origin")
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,23 +371,29 @@ class ExperimentRun(Iterator[PairedRow]):
                 absences=dict(scenario.absences),
             )
             multiplier = 1 if assumption.effort_multiplier is None else assumption.effort_multiplier
-            service: float | dict[str, float]
+            overrides = {override.origin: override for override in assumption.origin_overrides or ()}
+            factors = {origin: override.effort_factor for origin, override in overrides.items()}
+            distribution = assumption.service_distribution or ServiceDistribution(
+                "constant", (assumption.service_seconds,)
+            )
             try:
-                if assumption.service_distribution is None:
-                    service = active_service_seconds(assumption.service_seconds, multiplier)
-                else:
-                    service = {
-                        proposal.pr_id: assumption.service_distribution.sample(
-                            experiment.root_seed, replication, proposal.pr_id, effort_multiplier=multiplier
-                        )
-                        for proposal in schedule.proposals
-                    }
+                service = {
+                    proposal.pr_id: distribution.sample(
+                        experiment.root_seed,
+                        replication,
+                        proposal.pr_id,
+                        effort_multiplier=multiplier,
+                        origin_factor=factors.get(proposal.origin, 1),
+                    )
+                    for proposal in schedule.proposals
+                }
                 result = run_fifo(
                     schedule.proposals,
                     reviewers,
                     span=span,
                     service_seconds=service,
                     loops=assumption.loops,
+                    origin_overrides=overrides,
                     abandonment=assumption.abandonment,
                     bypass=scenario.bypass,
                     coordination_seconds=assumption.coordination_seconds,

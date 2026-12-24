@@ -10,7 +10,7 @@ import pytest
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateArrival, WeekTemplate
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
-from merge_carlo.simulation.engine import Abandonment, ReviewBypass, RevisionLoops
+from merge_carlo.simulation.engine import Abandonment, OriginOverride, ReviewBypass, RevisionLoops
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     Experiment,
@@ -203,6 +203,57 @@ def test_stochastic_forwarding_replays_engine_with_same_keys() -> None:
         assert row.trace[0] == expected
 
 
+def test_neutral_overrides_reproduce_a_set_without_overrides() -> None:
+    loops = RevisionLoops(3, 11, 0.2, 0.6, 0.3)
+    plain = AssumptionSet(
+        "set", 1, loops, Abandonment(0.4, (8, 90)), service_distribution=ServiceDistribution("lognormal", (10, 0.8))
+    )
+    neutral = replace(plain, origin_overrides=tuple(OriginOverride(origin, 0.6, 0.3) for origin in WorkOrigin))
+    without, with_neutral = (
+        list(run_experiment(replace(experiment(6), assumptions=(item,), trace_replications=tuple(range(6)))))
+        for item in (plain, neutral)
+    )
+    assert with_neutral == without
+
+
+def test_each_origin_keeps_its_own_effort_and_requested_changes() -> None:
+    arrivals = tuple(
+        TemplateArrival(timedelta(days=1, minutes=10 * index), "a", origin) for index, origin in enumerate(WorkOrigin)
+    )
+    assumption = AssumptionSet(
+        "cohorts",
+        2.1,
+        effort_multiplier=1.1,
+        origin_overrides=(
+            OriginOverride(WorkOrigin.UNKNOWN, 1, 0, 10),
+            OriginOverride(WorkOrigin.AI, 1, 0, 1.2),
+            OriginOverride(WorkOrigin.NON_AI_AUTOMATION, 0, 0, 3),
+        ),
+    )
+    config = replace(
+        experiment(1),
+        templates=(WeekTemplate(date(2026, 9, 7), arrivals),),
+        assumptions=(assumption,),
+        scenarios=(),
+        trace_replications=(0,),
+    )
+    (row,) = run_experiment(config)
+    assert row.trace is not None
+    # 2.1 x 1.1 = 2.31, times 1.2, 3 and 10, each rounded up once; requested changes add a visit.
+    assert {p.origin: (p.review_visit_count, p.active_review_seconds) for p in row.trace[0].pull_requests} == {
+        WorkOrigin.HUMAN: (1, 3),
+        WorkOrigin.AI: (2, 2 * 3),
+        WorkOrigin.NON_AI_AUTOMATION: (1, 7),
+        WorkOrigin.UNKNOWN: (2, 2 * 24),
+    }
+
+
+def test_assumption_set_rejects_two_overrides_of_one_origin() -> None:
+    twice = (OriginOverride(WorkOrigin.AI, 0, 0), OriginOverride(WorkOrigin.AI, 1, 0))
+    with pytest.raises(ValueError, match="one override per origin"):
+        AssumptionSet("bad", 1, origin_overrides=twice)
+
+
 def test_stream_memory_is_bounded_by_pair_not_replication_count() -> None:
     def peak(count: int) -> int:
         gc.collect()
@@ -307,27 +358,45 @@ def test_invalid_coordination(delay: float) -> None:
 
 
 @pytest.mark.parametrize(
-    ("sample", "multiplier", "expected"),
+    ("sample", "multiplier", "origin_factor", "expected"),
     [
-        (0.01, 1.0, 1),
-        (0.01, 2.0, 1),
-        (1.01, 1.0, 2),
-        (2.4, 1.5, 4),
-        (900.0, 1.1, 990),
-        (1e23, 1, 99999999999999991611392),
+        (0.01, 1.0, 1, 1),
+        (0.01, 2.0, 1, 1),
+        (1.01, 1.0, 1, 2),
+        (2.4, 1.5, 1, 4),
+        (900.0, 1.1, 1, 990),
+        (1e23, 1, 1, 99999999999999991611392),
+        (2.1, 1.1, 1.2, 3),  # 2.772; rounding the sample or either product first gives 4
+        (700.0, 1.3, 1.1, 1001),  # binary floating point gives slightly more in either order
+        (2.4, 1, 1.5, 4),
     ],
 )
-def test_active_service_composes_multiplier_then_rounds_up(sample: float, multiplier: float, expected: int) -> None:
-    assert active_service_seconds(sample, multiplier) == expected
+def test_active_service_composes_factors_then_rounds_up_once(
+    sample: float, multiplier: float, origin_factor: float, expected: int
+) -> None:
+    assert active_service_seconds(sample, multiplier, origin_factor) == expected
 
 
 @pytest.mark.parametrize(
-    ("sample", "multiplier"),
-    [(0.0, 1.0), (-1.0, 1.0), (1.0, 0.0), (1.0, -1.0), (True, 1.0), (1.0, True), (float("inf"), 1.0)],
+    ("sample", "multiplier", "origin_factor"),
+    [
+        (0.0, 1.0, 1.0),
+        (-1.0, 1.0, 1.0),
+        (1.0, 0.0, 1.0),
+        (1.0, -1.0, 1.0),
+        (True, 1.0, 1.0),
+        (1.0, True, 1.0),
+        (float("inf"), 1.0, 1.0),
+        (1.0, 1.0, 0.0),
+        (1.0, 1.0, True),
+        (1e200, 1e100, 1e100),
+    ],
 )
-def test_active_service_rejects_nonpositive_nonfinite_and_boolean_values(sample: float, multiplier: float) -> None:
-    with pytest.raises(ValueError, match="active service and multiplier must be finite and positive"):
-        active_service_seconds(sample, multiplier)
+def test_active_service_rejects_nonpositive_nonfinite_and_boolean_values(
+    sample: float, multiplier: float, origin_factor: float
+) -> None:
+    with pytest.raises(ValueError, match="active service and its factors must be finite and positive"):
+        active_service_seconds(sample, multiplier, origin_factor)
 
 
 @pytest.mark.parametrize("multiplier", [0, -1, float("nan"), float("inf"), True])
@@ -367,6 +436,9 @@ def test_service_distribution_samples_the_declared_kind() -> None:
     assert set(draws(ServiceDistribution("lognormal", (0.5, 0.0)))) == {1}
     assert set(draws(ServiceDistribution("empirical", (60.0,)))) == {60}
     assert set(draws(ServiceDistribution("empirical", (60.0, 7200.0)))) == {60, 7200}
+    # Both factors scale a drawn value: 60 x 1.5 x 1.1.
+    drawn = ServiceDistribution("empirical", (60.0,))
+    assert drawn.sample(42, 0, "pr", effort_multiplier=1.5, origin_factor=1.1) == 99
     spread = sorted(draws(ServiceDistribution("lognormal", (1000.0, 0.5))))
     # The central 68% of a lognormal lies within a factor exp(0.5) = 1.65 of its median.
     assert 900 < spread[200] < 1100

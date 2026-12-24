@@ -15,6 +15,11 @@ Notable user-facing changes are recorded here using
   separately and names scenarios whose merge direction reverses. The file's effort
   replaces the model's for every origin. See
   [named assumption sets](docs/configuration.md#simulate-named-assumption-sets).
+- Assume different review effort or rework for human, AI, non-AI automation or unknown
+  work: `origin_overrides` in an assumption set replaces the requested-change
+  probabilities and scales active effort per visit for a declared origin. Origins are
+  never inferred, and fields you leave out keep the shared values. See
+  [overrides by origin](docs/configuration.md#override-assumptions-by-declared-origin).
 - Choose which runs are compared: a `comparisons` list in a scenario file pairs any
   two runs, across scenarios or assumption sets, by replication and with shared
   random draws. The report then also compares arrivals, open work at the end, queue length,

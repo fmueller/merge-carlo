@@ -169,7 +169,8 @@ changes.
    - A measurement was not recorded. Show it as `null` with the reason
      `not_recorded`, never as zero, and never recompute it from other fields.
    - An input was not used. A set without `effort_multiplier` ran with a factor of
-     one.
+     one, and a set without `origin_overrides` ran every origin with its shared
+     values.
    - A label has the only meaning it could have had. A saved comparison that does
      not name its other side or its measure compares a scenario with the baseline
      of its own set, by merge count. Such a label is an optional field under rule
@@ -186,10 +187,12 @@ changes.
 5. New measurements and labels are saved in every run, whether or not the user
    declared anything new.
 
-Two changes show how to apply this. The first is planned:
+Two changes show how to apply this:
 
-- Overrides by origin: without an assumptions file, save nothing. With one, save the
-  resolved probabilities and factor of all four origins in every set.
+- Overrides by origin: without an assumptions file, save nothing. With one,
+  `origin_overrides` in `resolved-scenarios.json` holds the resolved probabilities
+  and factor of all four origins in every set, and `model-card.json` marks each of
+  them as declared or default. `summary.json` does not repeat them.
 - Declared comparisons: leave the list out of `resolved-scenarios.json` when the
   scenario file has none. In `summary.json`, always name both sides and the measure.
   `assumption` and `scenario` keep naming the first side, and `absolute`, `relative`
@@ -210,8 +213,8 @@ strict readers reject fields they do not know.
 the same model, inputs and seed would give any pull request a different history:
 another event, time, reviewer or draw. Do not change it for a new measurement of
 the same history, or for an optional input that reproduces the old history when it
-is absent or neutral. Assumption sets and `effort_multiplier` are such inputs, so
-the version stays `fifo-v0.1`. It is set once, as `MODEL_VERSION` in
+is absent or neutral. Assumption sets, `effort_multiplier` and `origin_overrides` are
+such inputs, so the version stays `fifo-v0.1`. It is set once, as `MODEL_VERSION` in
 `src/merge_carlo/artifacts.py`.
 
 After a change, saved bundles keep the version they were written with and `report`

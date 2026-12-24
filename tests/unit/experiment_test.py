@@ -1179,6 +1179,9 @@ assumptions:
     effort_multiplier: 1.5
     loops: {verification_seconds: 30, author_response_seconds: 60, first_change_probability: 1}
     coordination_seconds: 5
+    origin_overrides:
+      - {origin: unknown, repeat_change_probability: 0.5, effort_factor: 1}
+      - {origin: ai, first_change_probability: 0, effort_factor: 0.8}
   - name: abandoned
     active_service: {kind: constant, seconds: 7}
     loops:
@@ -1190,6 +1193,7 @@ assumptions:
       max_review_visits: 5
       max_verification_attempts: 6
     abandonment: {probability: 1, elapsed_seconds: [20]}
+    origin_overrides: [{origin: human, first_change_probability: 0.9, effort_factor: 2}]
 """,
     )
     scenarios = tmp_path / "scenarios.yaml"
@@ -1210,8 +1214,8 @@ assumptions:
     # Verify 30, review 4, respond 60, verify 30, review 4, coordinate 5. Rounding twice would review for 5.
     assert (work["state"], work["terminal_at"] - work["ready_at"]) == ("merged", 133)
     assert (work["review_visit_count"], work["active_review_seconds"]) == (2, 8)
-    # The file's effort replaces the model's for every origin, not only human work.
-    assert {(p["origin"], p["active_review_seconds"]) for p in demand["pull_requests"]} == {("human", 8), ("ai", 8)}
+    # The file's effort replaces the model's for every origin. AI work is approved at once, after ceil(2.4 x 1.5 x 0.8).
+    assert {(p["origin"], p["active_review_seconds"]) for p in demand["pull_requests"]} == {("human", 8), ("ai", 3)}
     for pull_request in (p for side in traces["abandoned"] for p in side["pull_requests"]):
         assert pull_request["terminal_reason"] == "abandoned"
         assert pull_request["terminal_at"] - pull_request["ready_at"] == 20
@@ -1230,6 +1234,16 @@ assumptions:
         "max_review_visits": 5,
         "max_verification_attempts": 6,
     }
+    # Every set saves all four origins. A missing field takes the set's shared probability or a factor of one.
+    origins = ["human", "ai", "non_ai_automation", "unknown"]
+    for item, resolved in (
+        (saved[0], [(0.9, 0.3, 2), *[(0.2, 0.3, 1)] * 3]),
+        (saved[1], [(1, 0, 1), (0, 0, 0.8), (1, 0, 1), (1, 0.5, 1)]),
+    ):
+        assert item["origin_overrides"] == [
+            {"origin": o, "first_change_probability": f, "repeat_change_probability": r, "effort_factor": e}
+            for o, (f, r, e) in zip(origins, resolved, strict=True)
+        ]
     provenance = json.loads((out / "model-card.json").read_text())["assumption_provenance"]
     assert provenance["replaced_model_parameters"] == ["review_effort.human"]
     declared, default = (
@@ -1248,6 +1262,15 @@ assumptions:
         "loops.repeat_change_probability": default,
         "loops.max_review_visits": default,
         "loops.max_verification_attempts": default,
+        **{
+            f"origin_overrides.{origin}.{field}": default
+            for origin in origins
+            for field in ("first_change_probability", "repeat_change_probability", "effort_factor")
+        },
+        "origin_overrides.unknown.repeat_change_probability": declared,
+        "origin_overrides.unknown.effort_factor": declared,
+        "origin_overrides.ai.first_change_probability": declared,
+        "origin_overrides.ai.effort_factor": declared,
     }
     assert "assumption sets replace the review effort" in (out / "report.md").read_text()
 
@@ -1265,6 +1288,13 @@ def test_assumption_sets_share_draws_and_their_order_changes_nothing(tmp_path: P
         out = tmp_path / f"out-{index}"
         text = header + "".join(entry(name) for name in names)
         text = text.replace("- name: other\n", "- name: other\n    effort_multiplier: 2\n")
+        # Overrides that repeat the shared values change nothing, and neither does their order.
+        neutral = [
+            "{origin: human, first_change_probability: 0.5, repeat_change_probability: 0, effort_factor: 1}",
+            "{origin: ai}",
+        ]
+        declared = "[" + ", ".join(neutral if index else reversed(neutral)) + "]"
+        text = text.replace("- name: twin-b\n", f"- name: twin-b\n    origin_overrides: {declared}\n")
         args = simulate_args(tmp_path, out, text)
         scenarios = tmp_path / "scenarios.yaml"
         scenarios.write_text(scenarios.read_text().replace("replications: 2", "replications: 8"))
@@ -1293,6 +1323,46 @@ def test_assumption_sets_share_draws_and_their_order_changes_nothing(tmp_path: P
         ("effort_multiplier: 2", '"\\e[2J": 2', "assumptions.0.\\x1b[2J: Extra inputs"),
         ("effort_multiplier: 2", "effort_multiplier: !!bool maybe", "not valid YAML"),
         ("effort_multiplier: 2", "effort: 2", "assumptions.0.effort: Extra inputs are not permitted"),
+        (
+            "effort_multiplier: 2",
+            "origin_overrides: [{origin: ai, effort_factor: 2}, {origin: ai, first_change_probability: 1}]",
+            "assumptions.0: Value error, origin overrides must name each origin at most once",
+        ),
+        (
+            "effort_multiplier: 2",
+            "origin_overrides: [{origin: bot}]",
+            "assumptions.0.origin_overrides.0.origin: Input should be 'human', 'ai', 'non_ai_automation' or 'unknown'",
+        ),
+        (
+            "effort_multiplier: 2",
+            "origin_overrides: [{origin: ai, repeat_change_probability: 1.1}]",
+            "assumptions.0.origin_overrides.0.repeat_change_probability: Input should be less than or equal to 1",
+        ),
+        (
+            "effort_multiplier: 2",
+            "origin_overrides: [{origin: ai, first_change_probability: .nan}]",
+            "assumptions.0.origin_overrides.0.first_change_probability: Input should be",
+        ),
+        (
+            "effort_multiplier: 2",
+            "origin_overrides: [{origin: ai, repeat_change_probability: }]",
+            "assumptions.0.origin_overrides.0.repeat_change_probability: Value error, leave the field out",
+        ),
+        (
+            "effort_multiplier: 2",
+            "origin_overrides: [{origin: ai, effort_factor: 0}]",
+            "assumptions.0.origin_overrides.0.effort_factor: Input should be greater than 0",
+        ),
+        (
+            "effort_multiplier: 2",
+            "origin_overrides: [{origin: ai, effort_factor: .inf}]",
+            "assumptions.0.origin_overrides.0.effort_factor: Input should be a finite number",
+        ),
+        (
+            "effort_multiplier: 2",
+            "origin_overrides: [{origin: ai}, {origin: unknown, effort_factor: 1.0e+308}]",
+            "assumptions.0: Value error, active service",
+        ),
         ("name: high", "name: low", "assumption names must be unique"),
         ("schema_version: 1", "schema_version: 2", "schema_version must be 1"),
         ("assumptions:", "assumptions: [", "not valid YAML"),

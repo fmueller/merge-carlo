@@ -10,9 +10,19 @@ from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
 
 from merge_carlo.calibration import DurationDistribution, LognormalDuration, service_distribution
+from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.runner import active_service_seconds
 
 _MAX_CONFIG_BYTES = 1_000_000
@@ -25,8 +35,9 @@ _MAX_SCENARIOS = 1_000
 _MAX_COMPARISONS = 1_000
 _MAX_ADDITIVE_FRACTION = 1_000
 _EFFORT_COMPOSITION = (
-    "Effective service is ceil(sampled active-service seconds × effort_multiplier), with a minimum of one second. "
-    "The multiplier is an explicit sensitivity assumption, not an observed productivity effect."
+    "Effective service is ceil(sampled active-service seconds × effort_multiplier × effort_factor of the origin), "
+    "with a minimum of one second. "
+    "Both factors are explicit sensitivity assumptions, not observed productivity effects."
 )
 
 
@@ -57,6 +68,42 @@ class AbandonmentConfig(_ConfigModel):
         return self
 
 
+def _written(value: object) -> object:
+    if value is None:
+        raise ValueError("leave the field out to use the shared value")
+    return value
+
+
+# None only means that the field was left out, so the file and its schema reject null.
+_OwnProbability = Annotated[
+    float | None,
+    Field(strict=True, ge=0, le=1, allow_inf_nan=False),
+    BeforeValidator(_written),
+    WithJsonSchema({"type": "number", "minimum": 0, "maximum": 1}),
+]
+
+
+class OriginOverrideConfig(_ConfigModel):
+    """Assumptions for single pull requests of one declared origin; the origin is never inferred."""
+
+    origin: WorkOrigin
+    first_change_probability: _OwnProbability = Field(
+        default_factory=lambda: None,  # unlike `default`, not exported
+        description="Replaces loops.first_change_probability. Leave out to use the shared value.",
+    )
+    repeat_change_probability: _OwnProbability = Field(
+        default_factory=lambda: None,
+        description="Replaces loops.repeat_change_probability. Leave out to use the shared value.",
+    )
+    effort_factor: float = Field(
+        default=1,
+        strict=True,
+        gt=0,
+        allow_inf_nan=False,
+        description="Multiplies active effort per visit on top of effort_multiplier.",
+    )
+
+
 class AssumptionSetConfig(_ConfigModel):
     name: str = Field(min_length=1)
     active_service: DurationDistribution = Field(description="Active human-review effort before sensitivity scaling.")
@@ -70,13 +117,26 @@ class AssumptionSetConfig(_ConfigModel):
         allow_inf_nan=False,
         description="Elapsed coordination delay; zero is permitted because this is not active review service.",
     )
+    origin_overrides: tuple[OriginOverrideConfig, ...] = Field(
+        default=(),
+        max_length=len(WorkOrigin),
+        description="At most one entry per origin. Other origins use the shared values.",
+    )
+
+    @model_validator(mode="after")
+    def unambiguous_origins(self) -> Self:
+        origins = tuple(item.origin for item in self.origin_overrides)
+        if len(set(origins)) != len(origins):
+            raise ValueError("origin overrides must name each origin at most once")
+        return self
 
     @model_validator(mode="after")
     def usable_effort(self) -> Self:
         """Reject declared effort that no run could use, before anything is written."""
         parameters = service_distribution(self.active_service).parameters
         largest = parameters[0] if isinstance(self.active_service, LognormalDuration) else max(parameters)
-        active_service_seconds(largest, self.effort_multiplier)
+        for factor in (1, *(item.effort_factor for item in self.origin_overrides)):
+            active_service_seconds(largest, self.effort_multiplier, factor)
         return self
 
 
