@@ -15,12 +15,25 @@ from typing import Literal, TextIO
 from pydantic import TypeAdapter
 
 from merge_carlo import __version__
-from merge_carlo.reporting import Comparison, ReplicationCount, Summary, SummaryRow, render_report, wilson, write_report
+from merge_carlo.reporting import (
+    MODEL_EFFORT_REPLACED,
+    Comparison,
+    ReplicationCount,
+    Summary,
+    SummaryRow,
+    render_report,
+    wilson,
+    write_report,
+)
 from merge_carlo.reporting import Evidence as Evidence
 from merge_carlo.simulation.arrivals import AdditiveAI
 from merge_carlo.simulation.metrics import HorizonShare, Metric, MetricDictionary, summarize_metrics
 from merge_carlo.simulation.runner import Experiment, run_experiment
 
+# "When the model version changes" in docs/artifacts.md says when to raise this.
+MODEL_VERSION = "fifo-v0.1"
+# Each takes about 15 KB of summary.json, which its reader limits to 16 MiB. Long names can still exceed it.
+_MAX_SUMMARY_GROUPS = 1_001
 DEPENDENCY_NAMES = ("numpy", "simpy", "pydantic", "httpx", "pyyaml", "typer")
 
 
@@ -87,11 +100,19 @@ def _metrics(dictionary: MetricDictionary | None) -> dict[str, Metric]:
     return values
 
 
-def _bundle(experiment: Experiment, evidence: Evidence, stage: Path, lineage: ArtifactLineage | None = None) -> None:
+def _bundle(
+    experiment: Experiment,
+    evidence: Evidence,
+    stage: Path,
+    lineage: ArtifactLineage | None = None,
+    assumption_provenance: dict[str, object] | None = None,
+) -> None:
     resolved = TypeAdapter(Experiment).dump_python(experiment, mode="json")
     for assumption in resolved["assumptions"]:
-        if assumption.get("service_distribution") is None:
-            del assumption["service_distribution"]
+        # None means no declared input, so it is omitted; see "Reading older artifacts" in docs/artifacts.md.
+        for name in ("service_distribution", "effort_multiplier"):
+            if assumption[name] is None:
+                del assumption[name]
     configuration = {
         "schema_version": 1,
         "synthetic": evidence.synthetic,
@@ -112,7 +133,7 @@ def _bundle(experiment: Experiment, evidence: Evidence, stage: Path, lineage: Ar
     _write(stage / "resolved-scenarios.json", configuration)
     card = {
         "schema_version": 1,
-        "model_version": "fifo-v0.1",
+        "model_version": MODEL_VERSION,
         "evidence": evidence.model_dump(mode="json"),
         "parameter_basis": {
             "templates": "synthetic" if evidence.synthetic else evidence.template_basis,
@@ -135,10 +156,12 @@ def _bundle(experiment: Experiment, evidence: Evidence, stage: Path, lineage: Ar
     if lineage is not None:
         card["parameter_provenance"] = dict(sorted(lineage.parameter_provenance.items()))
         card["source_lineage"] = lineage.as_dict()
+    if assumption_provenance is not None:
+        card["assumption_provenance"] = assumption_provenance
     _write(stage / "model-card.json", card)
     values: dict[tuple[str, str, str], list[Metric]] = defaultdict(list)
     deltas: dict[tuple[str, str], tuple[list[Metric], list[Metric]]] = {}
-    limitations: set[str] = set()
+    limitations: set[str] = set() if assumption_provenance is None else {MODEL_EFFORT_REPLACED}
     run = run_experiment(experiment)
     previous_baseline: tuple[str, int] | None = None
     with (
@@ -296,7 +319,7 @@ def _bundle(experiment: Experiment, evidence: Evidence, stage: Path, lineage: Ar
     manifest: dict[str, object] = {
         **evidence.model_dump(mode="json"),
         "application_version": __version__,
-        "model_version": "fifo-v0.1",
+        "model_version": MODEL_VERSION,
         "timezone": experiment.timezone,
         "root_seed": experiment.root_seed,
         "rng_scheme": (
@@ -349,6 +372,7 @@ def write_experiment(
     *,
     overwrite: bool = False,
     lineage: ArtifactLineage | None = None,
+    assumption_provenance: dict[str, object] | None = None,
 ) -> None:
     """Publish only a complete bundle; explicit overwrite stages before moving old data.
 
@@ -358,10 +382,16 @@ def write_experiment(
         raise ValueError("output must be a directory, not a file or symlink")
     if out.exists() and any(out.iterdir()) and not overwrite:
         raise FileExistsError("nonempty output directory; explicitly request overwrite")
+    groups = len(experiment.assumptions) * (len(experiment.scenarios) + 1)
+    if groups > _MAX_SUMMARY_GROUPS:
+        raise ValueError(
+            f"{groups} assumption set and scenario pairs, counting the baseline, exceed the {_MAX_SUMMARY_GROUPS} "
+            "that a saved summary can hold"
+        )
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
     try:
-        _bundle(experiment, evidence, stage, lineage)
+        _bundle(experiment, evidence, stage, lineage, assumption_provenance)
         publish_directory(stage, out)
     finally:
         if stage.exists():

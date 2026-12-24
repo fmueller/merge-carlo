@@ -17,18 +17,12 @@ import numpy as np
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from pydantic.dataclasses import dataclass
 
-from merge_carlo.calibration import (
-    ConstantDuration,
-    DurationDistribution,
-    LognormalDuration,
-    Unavailable,
-)
+from merge_carlo.calibration import DurationDistribution, Unavailable, service_distribution
 from merge_carlo.reporting import markdown, wilson
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.engine import Reviewer, RevisionLoops, run_fifo
 from merge_carlo.simulation.randomness import random_stream
-from merge_carlo.simulation.runner import ServiceDistribution
 
 type ValidationStatus = Literal["pass", "fail", "insufficient_evidence"]
 type ValidationProtocol = Literal["held_out", "in_sample_diagnostic"]
@@ -288,12 +282,7 @@ class FrozenReplayModel:
         if effort is None:
             assert self.service_seconds is not None
             return self.service_seconds
-        if isinstance(effort, ConstantDuration):
-            distribution = ServiceDistribution("constant", (effort.seconds,))
-        elif isinstance(effort, LognormalDuration):
-            distribution = ServiceDistribution("lognormal", (effort.median_seconds, effort.sigma))
-        else:
-            distribution = ServiceDistribution("empirical", effort.seconds)
+        distribution = service_distribution(effort)
         return {pr_id: distribution.sample(root_seed, replication, pr_id) for pr_id in pr_ids}
 
     def loops(self) -> RevisionLoops:

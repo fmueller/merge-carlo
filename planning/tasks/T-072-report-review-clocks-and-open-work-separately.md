@@ -33,3 +33,8 @@ Add the first-decision clock, the ready-to-merge split and open work in progress
 `src/merge_carlo/simulation/metrics.py`, `simulation/engine.py`, `artifacts.py`, `reporting.py`. Follow the artifact compatibility rule set by the assumption-set task.
 
 ## Implementation Notes
+
+- T-086 set the artifact and model version rule: `docs/artifacts.md#reading-older-artifacts` and
+  `docs/artifacts.md#when-the-model-version-changes`.
+- `_MAX_SUMMARY_GROUPS` in `artifacts.py` assumes about 15 KB of `summary.json` per pair of assumption set and
+  scenario. Each new metric row adds about 290 bytes, so recompute the limit when you add metrics.

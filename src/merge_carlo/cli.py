@@ -130,11 +130,15 @@ def simulate(
     model: Annotated[Path, typer.Option(help="Versioned calibrated model.json artifact.")],
     scenarios: Annotated[Path, typer.Option(help="Versioned scenario and execution YAML.")],
     out: Annotated[Path, typer.Option(help="Empty or absent directory for experiment artifacts.")],
+    assumptions: Annotated[
+        Path | None,
+        typer.Option(help="Versioned YAML of named assumption sets; replaces the model's review effort."),
+    ] = None,
     overwrite: Annotated[bool, typer.Option(help="Replace an existing experiment bundle explicitly.")] = False,
 ) -> None:
     """Run a persisted, offline experiment from model and scenario artifacts."""
     try:
-        run_simulation(model, scenarios, out, overwrite=overwrite)
+        run_simulation(model, scenarios, out, assumptions_path=assumptions, overwrite=overwrite)
     except (OSError, ValueError, OverflowError) as exc:
         _emit(ctx, f"Cannot simulate: {exc}", 2)
         raise typer.Exit(code=2) from exc

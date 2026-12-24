@@ -8,6 +8,7 @@ random key: shared proposals map common latent draws through their parameters.
 import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 from types import MappingProxyType
 from typing import Literal
 
@@ -29,6 +30,26 @@ _MAX_ASSUMPTIONS = 1_000
 _MAX_RUN_SECONDS = 3_650 * 86_400
 _MAX_FIXED_HORIZON_SECONDS = 31_536_000
 _MAX_SIMULATION_WORK = 10_000_000
+
+
+def active_service_seconds(sampled_seconds: float, effort_multiplier: float) -> int:
+    """Compose explicit effort sensitivity, then round active service up once.
+
+    The product uses the decimal values of its inputs, so 900 seconds times 1.1 is 990.
+    In binary floating point it is slightly more, which would round up to 991. A
+    multiplier of one rounds the sample itself, as releases without multipliers did.
+    """
+    if (
+        isinstance(sampled_seconds, bool)
+        or isinstance(effort_multiplier, bool)
+        or not math.isfinite(sampled_seconds * effort_multiplier)
+        or sampled_seconds <= 0
+        or effort_multiplier <= 0
+    ):
+        raise ValueError("active service and multiplier must be finite and positive")
+    if effort_multiplier == 1:
+        return max(1, math.ceil(sampled_seconds))
+    return max(1, math.ceil(Fraction(str(sampled_seconds)) * Fraction(str(effort_multiplier))))
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,13 +74,15 @@ class ServiceDistribution:
         else:
             valid = False
         if not valid:
-            raise ValueError("invalid active-service distribution")
+            raise ValueError(
+                "invalid active-service distribution: use finite positive effort and at most 100000 samples"
+            )
 
     @property
     def reference_seconds(self) -> float:
         return float(max(1, math.ceil(self.parameters[0])))
 
-    def sample(self, root_seed: int, replication: int, proposal_id: str) -> float:
+    def sample(self, root_seed: int, replication: int, proposal_id: str, *, effort_multiplier: float = 1) -> float:
         stream = random_stream(root_seed, replication, proposal_id, "review-effort")
         if self.kind == "constant":
             value = self.parameters[0]
@@ -67,14 +90,15 @@ class ServiceDistribution:
             value = float(stream.lognormal(math.log(self.parameters[0]), self.parameters[1]))
         else:
             value = self.parameters[int(stream.integers(len(self.parameters)))]
-        if not math.isfinite(value) or value <= 0:
-            raise ValueError("sampled active service must be finite and positive")
-        return max(1, math.ceil(value))
+        return active_service_seconds(value, effort_multiplier)
 
 
 @dataclass(frozen=True, slots=True)
 class AssumptionSet:
-    """Named assumed service and behavior, never observed elapsed review effort."""
+    """Named assumed service and behavior, never observed elapsed review effort.
+
+    Service fields are unscaled; no declared effort multiplier means one.
+    """
 
     name: str
     service_seconds: float
@@ -82,6 +106,7 @@ class AssumptionSet:
     abandonment: Abandonment | None = None
     coordination_seconds: float = 0
     service_distribution: ServiceDistribution | None = None
+    effort_multiplier: float | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -96,6 +121,12 @@ class AssumptionSet:
             or self.coordination_seconds < 0
         ):
             raise ValueError("coordination delay must be finite and nonnegative")
+        if self.effort_multiplier is not None and (
+            isinstance(self.effort_multiplier, bool)
+            or not math.isfinite(self.effort_multiplier)
+            or self.effort_multiplier <= 0
+        ):
+            raise ValueError("effort multiplier must be finite and positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,33 +302,38 @@ class ExperimentRun(Iterator[PairedRow]):
                 overrides=dict(scenario.calendars),
                 absences=dict(scenario.absences),
             )
-            result = run_fifo(
-                schedule.proposals,
-                reviewers,
-                span=span,
-                service_seconds=(
-                    {
+            multiplier = 1 if assumption.effort_multiplier is None else assumption.effort_multiplier
+            service: float | dict[str, float]
+            try:
+                if assumption.service_distribution is None:
+                    service = active_service_seconds(assumption.service_seconds, multiplier)
+                else:
+                    service = {
                         proposal.pr_id: assumption.service_distribution.sample(
-                            experiment.root_seed, replication, proposal.pr_id
+                            experiment.root_seed, replication, proposal.pr_id, effort_multiplier=multiplier
                         )
                         for proposal in schedule.proposals
                     }
-                    if assumption.service_distribution is not None
-                    else assumption.service_seconds
-                ),
-                loops=assumption.loops,
-                abandonment=assumption.abandonment,
-                bypass=scenario.bypass,
-                coordination_seconds=assumption.coordination_seconds,
-                root_seed=experiment.root_seed,
-                replication=replication,
-                measurement=MetricWindow(
-                    experiment.bounds.warmup_seconds,
-                    span.seconds,
-                    experiment.fixed_horizon_seconds,
-                    experiment.backlog_threshold,
-                ),
-            )
+                result = run_fifo(
+                    schedule.proposals,
+                    reviewers,
+                    span=span,
+                    service_seconds=service,
+                    loops=assumption.loops,
+                    abandonment=assumption.abandonment,
+                    bypass=scenario.bypass,
+                    coordination_seconds=assumption.coordination_seconds,
+                    root_seed=experiment.root_seed,
+                    replication=replication,
+                    measurement=MetricWindow(
+                        experiment.bounds.warmup_seconds,
+                        span.seconds,
+                        experiment.fixed_horizon_seconds,
+                        experiment.backlog_threshold,
+                    ),
+                )
+            except (ValueError, OverflowError) as exc:
+                raise ValueError(f"assumption set {assumption.name!r}: {exc}") from None
             counts = RunCounts(
                 result.metrics.all_work.merges if result.metrics is not None else None,
                 result.engine_truncated,

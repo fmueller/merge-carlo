@@ -39,7 +39,7 @@ def test_loaders_reject_parser_depth_failures(tmp_path: Path, kind: str, deep_js
         source.write_text("schema_version: 1\nscenarios: " + "[" * 2000 + "0" + "]" * 2000)
         assert source.stat().st_size < 1024 * 1024
         loader = load_assumption_config if kind == "assumptions" else load_scenario_config
-        with pytest.raises(ValueError, match="^invalid configuration$"):
+        with pytest.raises(ValueError, match="^invalid configuration deep: nested too deeply$"):
             loader(source)
     else:
         source.write_text(deep_json)
@@ -79,7 +79,8 @@ def test_cli_rejects_parser_depth_without_bundle(tmp_path: Path, kind: str, mach
             "--out",
             str(out),
         ]
-        message = f"Cannot simulate: invalid {'configuration' if kind == 'scenarios' else 'model artifact'}"
+        cause = "configuration deep: nested too deeply" if kind == "scenarios" else "model artifact"
+        message = f"Cannot simulate: invalid {cause}"
     result = CliRunner().invoke(app, (["--json"] if machine else []) + args)
     assert result.exit_code == 2
     assert "Traceback" not in result.output

@@ -202,6 +202,13 @@ def test_publication_rename_failure_restores_previous(tmp_path: Path, monkeypatc
     assert list(tmp_path.iterdir()) == [out]
 
 
+def test_refuse_more_groups_than_a_summary_can_hold(tmp_path: Path) -> None:
+    sets = tuple(AssumptionSet(str(index), 10) for index in range(334))  # times baseline and two scenarios: 1,002
+    with pytest.raises(ValueError, match="1002 assumption set and scenario pairs"):
+        write_experiment(replace(experiment(), assumptions=sets), evidence(), tmp_path / "new" / "out")
+    assert not (tmp_path / "new").exists()
+
+
 def test_reject_file_and_symlink(tmp_path: Path) -> None:
     file = tmp_path / "file"
     file.write_text("keep")

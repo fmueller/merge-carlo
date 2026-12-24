@@ -37,3 +37,6 @@ Let an assumption set override first and repeat requested-change probabilities a
 - Run the 3.5 to 4 second example with a horizon of a few seconds. With a long horizon, a repeat probability of one reaches the visit limit and the run is truncated.
 
 ## Implementation Notes
+
+- T-086 set the artifact and model version rule: `docs/artifacts.md#reading-older-artifacts` and
+  `docs/artifacts.md#when-the-model-version-changes`.

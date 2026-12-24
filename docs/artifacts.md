@@ -16,7 +16,8 @@ write_experiment(
 text = render_report(Path("out/experiment"))
 ```
 
-The persisted workflow is:
+The persisted workflow is as follows. Add `--assumptions examples/assumptions.yaml`
+to `simulate` to run [named assumption sets](configuration.md#simulate-named-assumption-sets):
 
 ```bash
 merge-carlo simulate --model models/repository/model.json \
@@ -51,7 +52,7 @@ No objects are pickled. Artifacts are:
 | --- | --- |
 | `manifest.json` | Application/model/schema versions, seed/keyed PCG64 scheme, timezone, dependency/Python versions, evidence status, SHA-256 hashes, and source model/dataset lineage |
 | `resolved-scenarios.json` | Entire resolved experiment, including baseline inputs, UTC bounds and elapsed durations; `demand_kinds` distinguishes additive from replacement transforms |
-| `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities |
+| `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced |
 | `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations |
 | `paired-deltas.jsonl` | Per-replication all-work merge differences; relative difference is undefined for a zero baseline or truncated pair |
 | `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired merge summaries and event probabilities |
@@ -65,8 +66,8 @@ training templates, not a SQLite file or an upstream collected dataset. Template
 must be normalized by the caller; template arrival order is part of proposal
 identity. A future dataset pipeline must supply its own normalized source lineage.
 Resolved dataclass JSON is an audit record. To reproduce a run without manual
-dataclass reconstruction, rerun `simulate` from the same persisted `model.json`
-and scenario YAML; `demand_kinds` records whether each intervention was
+dataclass reconstruction, rerun `simulate` from the same persisted `model.json`,
+scenario YAML and, if one was used, assumptions YAML; `demand_kinds` records whether each intervention was
 additive or replacement and the bundle records exact UTC bounds.
 
 Summaries retain scalar metric values for exact run-level quantiles; they do not
@@ -90,6 +91,15 @@ claim more defined outcomes than usable runs (paired rows are checked against
 both sides), or that record truncation in a complete comparison. CSV rows keep
 per-metric total/defined/excluded counts and do not repeat this table.
 
+With several assumption sets, every table keeps one row per set and the report adds
+a direction table. A scenario reverses when its median paired merge delta is
+positive under one set and negative under another. The report names each reversal
+and suggests what to measure. It derives this from the saved comparisons, covers
+merge counts only, and does not test whether a small median could be chance. One
+bundle holds at most 1,001 pairs of assumption set and scenario, counting the
+baseline as a scenario. Names much longer than 30 characters lower that limit, and
+such a run fails only when it writes its summary.
+
 Backlog exceedance and the share of paired runs with more merges use two-sided
 95% Wilson intervals. These estimate conditional run-event probabilities, not
 independent PR events. Central 90% summary ranges describe workflow variation;
@@ -103,6 +113,81 @@ resolved configurations and opt-in traces can retain actor identifiers. Reports
 show aggregates, not individuals. The reader rejects unknown schema versions,
 unknown contract fields, invalid counts/probability bounds/quantiles, and summary
 files larger than 16 MiB. It does not authenticate who produced an artifact.
+
+## Reading older artifacts
+
+This rule covers the files that a later command reads: `model.json`,
+`validation.json`, `replay-evidence.json` and the experiment bundle. Scenario and
+assumption YAML files are inputs, not artifacts.
+
+1. merge-carlo reads every such file that a released version wrote, from v0.1.1
+   on. The file `tests/unit/fixtures/bundle-v0.1.1.json` holds a model, results
+   and a validation written by that release from synthetic data. Never regenerate
+   it.
+2. `schema_version: 1` stays when you add an optional field, a metric name, a
+   limitation code or a reason code, or make a required field optional. Removing
+   or renaming a field, adding a required one, or changing a meaning, type or unit
+   needs the next version, and the reader then accepts both. Only the number at the
+   top of the JSON document changes; objects nested in it keep theirs.
+   `manifest.json` takes its number from the `Evidence` contract.
+3. The reader must accept a file without the new field. What absence means depends
+   on the field:
+   - A measurement was not recorded. Show it as `null` with the reason
+     `not_recorded`, never as zero, and never recompute it from other fields.
+   - An input was not used. A set without `effort_multiplier` ran with a factor of
+     one.
+   - A label has the only meaning it could have had. A saved comparison that does
+     not name its other side or its measure compares a scenario with the baseline
+     of its own set, by merge count. Such a label is an optional field under rule
+     2, not a changed meaning, because every older file still reads the same.
+4. A new input that the user did not declare is left out of
+   `resolved-scenarios.json` and `model-card.json`. This includes anything
+   missing from the scenario file, so a run without the new input keeps the
+   bytes of both files. There is one exception: a run with an assumptions file
+   saves every field of each set, including fields added later. Save an
+   undeclared field as its resolved neutral value, such as a factor of one, not
+   as `null`. Only `abandonment` keeps `null`, which means none. A field is
+   `assumptions_file` only if the user wrote that field itself; a value it
+   inherits is `default`.
+5. New measurements and labels are saved in every run, whether or not the user
+   declared anything new.
+
+Two planned changes show how to apply this:
+
+- Overrides by origin: without an assumptions file, save nothing. With one, save the
+  resolved probabilities and factor of all four origins in every set.
+- Declared comparisons: leave the list out of `resolved-scenarios.json` when the
+  scenario file has none. In `summary.json`, always name both sides and the measure.
+  `assumption` and `scenario` keep naming the first side, and `absolute`, `relative`
+  and `more_merges` keep holding merge counts. Save other measures in a new optional
+  field. The document stays at version 1.
+
+The v0.1.1 test in `tests/unit/experiment_test.py` checks this for a run without new
+inputs, and checks that every measurement v0.1.1 saved still has the same value. Its
+file covers the structure, not every value that release could write. When you narrow
+the values a reader accepts, check them against the v0.1.1 contracts yourself.
+
+Older versions of merge-carlo are not expected to read newer artifacts. Their
+strict readers reject fields they do not know.
+
+## When the model version changes
+
+`model_version` names the simulated behavior, not the file format. Change it when
+the same model, inputs and seed would give any pull request a different history:
+another event, time, reviewer or draw. Do not change it for a new measurement of
+the same history, or for an optional input that reproduces the old history when it
+is absent or neutral. Assumption sets and `effort_multiplier` are such inputs, so
+the version stays `fifo-v0.1`. It is set once, as `MODEL_VERSION` in
+`src/merge_carlo/artifacts.py`.
+
+After a change, saved bundles keep the version they were written with and `report`
+still renders them. `simulate` rejects a model from another version, so calibrate
+again. `report` refuses to combine results and a validation from different versions.
+`validate` does not check the version yet: it replays old evidence with the current
+engine under the old name. The first change of `MODEL_VERSION` must make it reject
+other versions.
+
+## Publication
 
 Publication is a single-writer local operation. A sibling temporary directory
 holds the complete bundle before a rename exposes it. Nonempty destinations are

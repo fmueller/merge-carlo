@@ -193,7 +193,7 @@ that finished.
 `simulation.runner.run_experiment(Experiment(...))` returns a one-shot iterator
 of paired rows. Each row identifies assumption set, replication, and scenario,
 with its matching baseline and measurement-window merge delta. Named assumption
-sets declare assumed constant effort, revision loops, abandonment and coordination;
+sets declare assumed effort and an optional effort multiplier, revision loops, abandonment and coordination;
 scenario fields declare demand transforms, calendars, absences and bypass.
 Baseline is implicit. Immutable tuple inputs and stable IDs preserve common
 random draws; draws are generated on demand rather than stored in a global RNG.
@@ -284,7 +284,9 @@ parameters, Monte Carlo estimation error from a finite replication count, and
 assumption uncertainty across named assumption sets. Hand-picked low, base, and
 high assumption sets are not a probability distribution and not a posterior.
 More replications reduce numerical sampling error; they do not make an
-unsupported assumption more valid.
+unsupported assumption more valid. The report names a scenario whose median paired
+merge delta changes sign between sets. No reversal among the tested sets does not
+establish robustness to other assumptions.
 
 ## Random streams
 
@@ -320,8 +322,9 @@ unknown, existing AI and non-AI automation origins are unchanged. Origin is the
 service-cohort selector, not a claim about an author's identity. The persisted
 experiment bridge samples the declared human active-effort distribution once per
 proposal and replication with a shared proposal-keyed draw across paired
-scenarios. The same human distribution currently applies to every origin cohort;
-cohort-specific effort assumptions remain out of scope.
+scenarios. The same human distribution currently applies to every origin cohort.
+A declared assumption set replaces it, again for every origin; cohort-specific
+effort assumptions are not implemented.
 The returned `ProposalSchedule.cohort_mix` exposes realized counts for every
 origin after clipping, including zeros, rather than equating the replacement
 probability with the resulting AI share. CLI result serialization and

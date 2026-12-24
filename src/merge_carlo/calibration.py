@@ -14,10 +14,11 @@ from typing import Annotated, Literal, Self
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from merge_carlo import __version__
-from merge_carlo.artifacts import publish_directory
+from merge_carlo.artifacts import MODEL_VERSION, publish_directory
 from merge_carlo.features import LIFECYCLE_EXCLUSIONS, FeatureSet
 from merge_carlo.simulation.arrivals import WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
+from merge_carlo.simulation.runner import ServiceDistribution
 
 type Basis = Literal["observed", "derived", "proxy", "assumed", "synthetic"]
 type EvidenceStatus = Literal["empirically_informed", "exploratory_only", "synthetic_demonstration"]
@@ -55,6 +56,15 @@ type DurationDistribution = Annotated[
     ConstantDuration | LognormalDuration | EmpiricalDuration,
     Field(discriminator="kind"),
 ]
+
+
+def service_distribution(effort: DurationDistribution) -> ServiceDistribution:
+    """Resolve declared active effort for the simulator's keyed sampling."""
+    if isinstance(effort, ConstantDuration):
+        return ServiceDistribution("constant", (effort.seconds,))
+    if isinstance(effort, LognormalDuration):
+        return ServiceDistribution("lognormal", (effort.median_seconds, effort.sigma))
+    return ServiceDistribution("empirical", effort.seconds)
 
 
 class ReviewEffort(_InputModel):
@@ -373,7 +383,7 @@ def calibrate_model(
     assumptions_json = json.dumps(assumptions.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     model = CalibratedModel(
         schema_version=1,
-        model_version="fifo-v0.1",
+        model_version=MODEL_VERSION,
         feature_version="features-v2",
         training_cutoff=features.training_cutoff,
         timezone=features.timezone,

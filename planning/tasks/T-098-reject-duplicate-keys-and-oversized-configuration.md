@@ -1,0 +1,32 @@
+---
+id: T-098-reject-duplicate-keys-and-oversized-configuration
+title: Reject duplicate keys and oversized values in configuration files
+status: todo
+priority: medium
+spec_ref: specs/v0.2.0.md#review-workload-sensitivity
+dependencies:
+    - T-086-simulate-several-assumption-sets-from-saved
+updated_at: "2026-12-24T00:17:06Z"
+---
+
+# T-098-reject-duplicate-keys-and-oversized-configuration Reject duplicate keys and oversized values in configuration files
+
+## Description
+
+Make scenario and assumption files fail early when they would lose data or hang a run. Since T-086, `simulate --assumptions` makes these cases reachable from the command line.
+
+## Acceptance
+
+- A repeated key in a scenario or assumption file is rejected and named. Today the last value wins silently, so a second top-level `assumptions:` block drops every set of the first.
+- `max_review_visits` and `max_verification_attempts` have a documented upper bound in the configuration contract and the exported schema.
+- Reusing one long list through YAML aliases cannot multiply memory far beyond the file's size.
+- Each rejection exits 2 with a specific message and writes nothing. The shipped examples still load.
+
+## Verification Notes
+
+- With `verification_failure_probability: 1`, zero delays and `max_verification_attempts: 1000000000`, the run does not finish today.
+- One 100,000-value list shared by 600 sets took 518 MiB to load from a 448 KB file.
+
+## Implementation Notes
+
+- Found in the T-086 review. Loader: `_load_config` in `src/merge_carlo/configuration.py`. The engine loop is `while now in pending` in `simulation/engine.py`.

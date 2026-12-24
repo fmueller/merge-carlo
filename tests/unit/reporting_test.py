@@ -248,3 +248,69 @@ def test_reject_probability_denominator_mismatch(tmp_path: Path, paired: bool) -
     (tmp_path / "summary.json").write_text(json.dumps(data))
     with pytest.raises(ValidationError, match="probability trials"):
         render_report(tmp_path)
+
+
+def compared(medians: dict[str, dict[str, float | None]]) -> Summary:
+    """Return a saved summary with these median paired deltas per scenario and assumption set."""
+
+    def stats(value: float | None) -> MetricSummary:
+        if value is None:
+            return MetricSummary(10, 0, 10, *(Metric(None, "no_defined_replications") for _ in range(3)))
+        return MetricSummary(10, 10, 0, Metric(value), Metric(value - 1), Metric(value + 1))
+
+    sets = sorted({name for values in medians.values() for name in values})
+    return Summary(
+        evidence=Evidence(synthetic=True, training_cutoff=None),
+        requested_replications=10,
+        comparison_incomplete=False,
+        limitations=[],
+        replication_counts=[
+            ReplicationCount(assumption=name, scenario=scenario, requested=10, usable=10, engine_truncated=0)
+            for name in sets
+            for scenario in sorted({"baseline", *medians})
+        ],
+        rows=[],
+        comparisons=[
+            Comparison(
+                assumption=name,
+                scenario=scenario,
+                absolute=stats(value),
+                relative=stats(None),
+                more_merges=wilson(0, 0 if value is None else 10),
+            )
+            for scenario, values in medians.items()
+            for name, value in values.items()
+        ],
+    )
+
+
+def test_report_names_reversals_between_assumption_sets(tmp_path: Path) -> None:
+    path = tmp_path / "summary.json"
+    path.write_text(
+        compared(
+            {
+                "flips": {"high": -1, "low": 1, "mid": 0, "worst": None},
+                "ties": {"high": 0, "low": 3},
+                "steady": {"high": 1, "low": 3},
+            }
+        ).model_dump_json()
+    )
+    report = render_report(tmp_path)
+    assert "| flips | low | high | mid | worst |" in report
+    assert "| ties | low | - | high | - |" in report
+    assert "Reversal: flips merges more than the baseline under low and less under high." in report
+    assert report.count("Reversal: ") == 1
+    assert "Truncated runs are missing" not in report
+
+    path.write_text(compared({"steady": {"high": 1, "low": 3}}).model_dump_json())
+    assert (
+        "No scenario's median merge delta changes sign between assumption sets where it is defined."
+        in render_report(tmp_path)
+    )
+
+    truncated = compared({"steady": {"high": 1, "low": 3}}).model_copy(update={"comparison_incomplete": True})
+    path.write_text(truncated.model_dump_json())
+    assert "Truncated runs are missing, so a direction can rest on few pairs" in render_report(tmp_path)
+
+    path.write_text(compared({"baseline": {"high": 0, "low": 0}}).model_dump_json())
+    assert "Direction across assumption sets" not in render_report(tmp_path)

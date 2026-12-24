@@ -11,9 +11,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from merge_carlo.simulation.metrics import Metric, MetricSummary
 
 _MAX_SUMMARY_BYTES = 16 * 1024 * 1024
+MODEL_EFFORT_REPLACED = "model_review_effort_replaced"
 
 
 class Contract(BaseModel):
+    """Saved contract; "Reading older artifacts" in docs/artifacts.md says how it may change."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
     schema_version: Literal[1] = 1
 
@@ -225,6 +228,61 @@ def _replication_counts(summary: Summary) -> str:
     )
 
 
+def _directions(summary: Summary) -> str:
+    """Compare each scenario's direction between sets; empty unless several sets ran it."""
+    directions: dict[str, dict[str, list[str]]] = {}
+    for pair in summary.comparisons:
+        if pair.scenario == "baseline":
+            continue
+        median = pair.absolute.median.value
+        if median is None:
+            direction = "undefined"
+        elif median > 0:
+            direction = "more"
+        elif median < 0:
+            direction = "fewer"
+        else:
+            direction = "unchanged"
+        directions.setdefault(pair.scenario, {}).setdefault(direction, []).append(markdown(pair.assumption))
+    if len({pair.assumption for pair in summary.comparisons}) < 2 or not directions:
+        return ""
+
+    def names(scenario: str, direction: str) -> str:
+        return ", ".join(directions[scenario].get(direction, ["-"]))
+
+    reversals = [
+        f"- Reversal: {markdown(scenario)} merges more than the baseline under {names(scenario, 'more')} "
+        f"and less under {names(scenario, 'fewer')}. Measure the inputs that differ between these sets, "
+        "such as active review effort or requested-change rates, before relying on either direction."
+        for scenario, found in directions.items()
+        if "more" in found and "fewer" in found
+    ]
+    return (
+        "\n\n### Direction across assumption sets\n\n"
+        "Direction is the sign of the median paired merge delta above. It covers merge counts only, "
+        "and a small median can change sign by chance."
+        + (
+            " Truncated runs are missing, so a direction can rest on few pairs; read the defined counts above."
+            if summary.comparison_incomplete
+            else ""
+        )
+        + "\n\n"
+        "| Scenario | More merges | Fewer merges | Median unchanged | Undefined |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            f"| {markdown(scenario)} | "
+            + " | ".join(names(scenario, direction) for direction in ("more", "fewer", "unchanged", "undefined"))
+            + " |"
+            for scenario in directions
+        )
+        + "\n\n"
+        + (
+            "\n".join(reversals)
+            or "No scenario's median merge delta changes sign between assumption sets where it is defined."
+        )
+    )
+
+
 def render_report(
     results: Path,
     *,
@@ -248,7 +306,13 @@ def render_report(
         "How do declared workload and review-capacity scenarios change conditional review-system outcomes?\n\n"
         f"Validation: {summary.evidence.validation_status}. "
         f"Requested replications per assumption/scenario: {summary.requested_replications}. "
-        f"Comparison incomplete: {str(summary.comparison_incomplete).lower()}. {_replication_counts(summary)}",
+        f"Comparison incomplete: {str(summary.comparison_incomplete).lower()}. {_replication_counts(summary)}"
+        + (
+            "\n\nThe assumption sets replace the review effort of the calibrated model. "
+            "The validation status describes that model with its own effort, not these sets."
+            if MODEL_EFFORT_REPLACED in summary.limitations
+            else ""
+        ),
         f"## Scenario comparison — {label}\n\n"
         "Load-response metrics: run-level median [central 90% range], not pooled PR observations. "
         "Undefined runs are excluded explicitly; null is not zero.\n\n"
@@ -276,7 +340,8 @@ def render_report(
             f"{_probability(row.event_probability)}"
             for row in summary.rows
             if row.event_probability is not None
-        ),
+        )
+        + _directions(summary),
         f"## Assumptions and data coverage — {label}\n\n"
         f"Training cutoff: {markdown(summary.evidence.training_cutoff or 'not supplied')}. "
         "See model-card.json for provenance and resolved-scenarios.json for exact parameters, calendars, "
@@ -304,11 +369,10 @@ def render_report(
     ]
     if validation_diagnostics is not None:
         sections.insert(2, validation_diagnostics)
-    if {row.assumption for row in summary.rows} == {"base"}:
-        sections = [
-            section + "\n\nOnly the base assumption set was run. Full sensitivity has not been run."
-            for section in sections
-        ]
+    ran = {row.assumption for row in summary.rows}
+    if ran == {"base"} or (len(ran) == 1 and MODEL_EFFORT_REPLACED in summary.limitations):
+        notice = f"Only the {markdown(*ran)} assumption set was run. Full sensitivity has not been run."
+        sections = [f"{section}\n\n{notice}" for section in sections]
     return "\n\n".join(sections) + "\n"
 
 

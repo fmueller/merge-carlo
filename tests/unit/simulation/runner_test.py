@@ -11,7 +11,7 @@ from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateA
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, ReviewBypass, RevisionLoops
-from merge_carlo.simulation.runner import AssumptionSet, Experiment, Scenario, run_experiment
+from merge_carlo.simulation.runner import AssumptionSet, Experiment, Scenario, active_service_seconds, run_experiment
 
 pytestmark = pytest.mark.unit
 
@@ -170,7 +170,8 @@ def test_stochastic_forwarding_replays_engine_with_same_keys() -> None:
     from merge_carlo.simulation.engine import run_fifo
     from merge_carlo.simulation.metrics import MetricWindow
 
-    assumption = AssumptionSet("random", 17, RevisionLoops(3, 11, 0.2, 0.6, 0.3), Abandonment(0.4, (8, 90)), 7)
+    loops = RevisionLoops(3, 11, 0.2, 0.6, 0.3)
+    assumption = AssumptionSet("random", 11.4, loops, Abandonment(0.4, (8, 90)), 7, effort_multiplier=1.4)
     config = replace(experiment(6), assumptions=(assumption,), trace_replications=tuple(range(6)))
     span = UTCInterval(config.bounds.warmup_start, config.bounds.observation.end)
     for row in run_experiment(config):
@@ -182,7 +183,7 @@ def test_stochastic_forwarding_replays_engine_with_same_keys() -> None:
             proposals.proposals,
             materialize_reviewers(dict(config.calendars), dict(config.reviewer_calendars), span=span),
             span=span,
-            service_seconds=17,
+            service_seconds=16,  # 11.4 x 1.4 = 15.96; rounding 11.4 first would give 17
             loops=assumption.loops,
             abandonment=assumption.abandonment,
             coordination_seconds=7,
@@ -267,3 +268,33 @@ def test_invalid_service(duration: float) -> None:
 def test_invalid_coordination(delay: float) -> None:
     with pytest.raises(ValueError):
         AssumptionSet("bad", 1, coordination_seconds=delay)
+
+
+@pytest.mark.parametrize(
+    ("sample", "multiplier", "expected"),
+    [
+        (0.01, 1.0, 1),
+        (0.01, 2.0, 1),
+        (1.01, 1.0, 2),
+        (2.4, 1.5, 4),
+        (900.0, 1.1, 990),
+        (1e23, 1, 99999999999999991611392),
+    ],
+)
+def test_active_service_composes_multiplier_then_rounds_up(sample: float, multiplier: float, expected: int) -> None:
+    assert active_service_seconds(sample, multiplier) == expected
+
+
+@pytest.mark.parametrize(
+    ("sample", "multiplier"),
+    [(0.0, 1.0), (-1.0, 1.0), (1.0, 0.0), (1.0, -1.0), (True, 1.0), (1.0, True), (float("inf"), 1.0)],
+)
+def test_active_service_rejects_nonpositive_nonfinite_and_boolean_values(sample: float, multiplier: float) -> None:
+    with pytest.raises(ValueError, match="active service and multiplier must be finite and positive"):
+        active_service_seconds(sample, multiplier)
+
+
+@pytest.mark.parametrize("multiplier", [0, -1, float("nan"), float("inf"), True])
+def test_invalid_effort_multiplier(multiplier: float) -> None:
+    with pytest.raises(ValueError, match="effort multiplier"):
+        AssumptionSet("bad", 1, effort_multiplier=multiplier)

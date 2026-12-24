@@ -8,6 +8,13 @@ Notable user-facing changes are recorded here using
 
 ### Added
 
+- Test how much a result depends on its assumptions: `merge-carlo simulate
+  --assumptions` runs every named set of an assumptions file on the same pull
+  requests and random draws. Review effort, its multiplier, revision loops,
+  abandonment and coordination delay take effect. The report shows each set
+  separately and names scenarios whose merge direction reverses. The file's effort
+  replaces the model's for every origin. See
+  [named assumption sets](docs/configuration.md#simulate-named-assumption-sets).
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
   same model bundle as the Python API, prints the evidence status and flags, and
   replaces an existing bundle only with `--overwrite`. Coverage, active review
@@ -24,6 +31,14 @@ Notable user-facing changes are recorded here using
   the hashes it declares, and `report` rejects a validation that names a
   different calibrated model. Simulate the prepared `model/model.json` when you
   want one combined report.
+
+### Changed
+
+- An invalid scenario or assumption file now names the file and its first
+  problem, instead of only "invalid configuration". Assumption numbers must be
+  numbers, as the exported schema already required: quoted numbers, `yes`
+  (a YAML boolean) and `1e3` (which YAML reads as text) are rejected. So are
+  effort that overflows with its multiplier and more than 100,000 empirical values.
 
 ### Fixed
 

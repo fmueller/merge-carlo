@@ -12,7 +12,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from merge_carlo.calibration import DurationDistribution
+from merge_carlo.calibration import DurationDistribution, LognormalDuration, service_distribution
+from merge_carlo.simulation.runner import active_service_seconds
 
 _MAX_CONFIG_BYTES = 1_000_000
 _MAX_REPLICATIONS = 10_000
@@ -33,18 +34,18 @@ class _ConfigModel(BaseModel):
 
 
 class RevisionLoopsConfig(_ConfigModel):
-    verification_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
-    author_response_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
-    verification_failure_probability: float = Field(default=0, ge=0, le=1, allow_inf_nan=False)
-    first_change_probability: float = Field(default=0, ge=0, le=1, allow_inf_nan=False)
-    repeat_change_probability: float = Field(default=0, ge=0, le=1, allow_inf_nan=False)
+    verification_seconds: float = Field(default=0, strict=True, ge=0, allow_inf_nan=False)
+    author_response_seconds: float = Field(default=0, strict=True, ge=0, allow_inf_nan=False)
+    verification_failure_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
+    first_change_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
+    repeat_change_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
     max_review_visits: int = Field(default=100, strict=True, ge=1)
     max_verification_attempts: int = Field(default=100, strict=True, ge=1)
 
 
 class AbandonmentConfig(_ConfigModel):
-    probability: float = Field(ge=0, le=1, allow_inf_nan=False)
-    elapsed_seconds: tuple[float, ...] = Field(min_length=1, max_length=100_000)
+    probability: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
+    elapsed_seconds: tuple[Annotated[float, Field(strict=True)], ...] = Field(min_length=1, max_length=100_000)
 
     @model_validator(mode="after")
     def finite_positive_durations(self) -> Self:
@@ -56,15 +57,24 @@ class AbandonmentConfig(_ConfigModel):
 class AssumptionSetConfig(_ConfigModel):
     name: str = Field(min_length=1)
     active_service: DurationDistribution = Field(description="Active human-review effort before sensitivity scaling.")
-    effort_multiplier: float = Field(default=1, gt=0, allow_inf_nan=False, description=_EFFORT_COMPOSITION)
+    effort_multiplier: float = Field(default=1, strict=True, gt=0, allow_inf_nan=False, description=_EFFORT_COMPOSITION)
     loops: RevisionLoopsConfig = RevisionLoopsConfig()
     abandonment: AbandonmentConfig | None = None
     coordination_seconds: float = Field(
         default=0,
+        strict=True,
         ge=0,
         allow_inf_nan=False,
         description="Elapsed coordination delay; zero is permitted because this is not active review service.",
     )
+
+    @model_validator(mode="after")
+    def usable_effort(self) -> Self:
+        """Reject declared effort that no run could use, before anything is written."""
+        parameters = service_distribution(self.active_service).parameters
+        largest = parameters[0] if isinstance(self.active_service, LognormalDuration) else max(parameters)
+        active_service_seconds(largest, self.effort_multiplier)
+        return self
 
 
 class AssumptionConfig(_ConfigModel):
@@ -218,17 +228,35 @@ class ScenarioConfig(_ConfigModel):
 
 
 def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT]) -> ConfigT:
+    def invalid(cause: str) -> ValueError:
+        message = f"invalid configuration {path.name}: {cause}"
+        # Keys and tags come from the file, so they may hold terminal controls or be very long.
+        return ValueError("".join(char if char.isprintable() else ascii(char)[1:-1] for char in message[:500]))
+
     try:
         with path.open("rb") as stream:
             raw = stream.read(_MAX_CONFIG_BYTES + 1)
-        if len(raw) > _MAX_CONFIG_BYTES:
-            raise ValueError
+    except OSError:
+        raise invalid("cannot read the file") from None
+    if len(raw) > _MAX_CONFIG_BYTES:
+        raise invalid("exceeds one megabyte")
+    try:
         value = yaml.safe_load(raw.decode("utf-8"))
-        if not isinstance(value, dict) or type(value.get("schema_version")) is not int or value["schema_version"] != 1:
-            raise ValueError
+    except RecursionError:
+        raise invalid("nested too deeply") from None
+    # PyYAML leaks lookup, attribute and arithmetic errors for a tag whose value does not fit.
+    except (yaml.YAMLError, ValueError, LookupError, AttributeError, ArithmeticError):
+        raise invalid("not valid YAML") from None
+    if not isinstance(value, dict) or type(value.get("schema_version")) is not int or value["schema_version"] != 1:
+        raise invalid("schema_version must be 1")
+    try:
         return model.model_validate(value)
-    except (OSError, UnicodeError, yaml.YAMLError, ValidationError, ValueError, RecursionError):
-        raise ValueError("invalid configuration") from None
+    except ValidationError as exc:
+        first = exc.errors(include_url=False, include_context=False, include_input=False)[0]
+        location = ".".join(str(part) for part in first["loc"])
+        raise invalid(f"{location}: {first['msg']}" if location else first["msg"]) from None
+    except RecursionError:
+        raise invalid("nested too deeply") from None
 
 
 def load_assumption_config(path: Path) -> AssumptionConfig:
@@ -239,20 +267,6 @@ def load_assumption_config(path: Path) -> AssumptionConfig:
 def load_scenario_config(path: Path) -> ScenarioConfig:
     """Load bounded, data-only scenario YAML."""
     return _load_config(path, ScenarioConfig)
-
-
-def active_service_seconds(sampled_seconds: float, effort_multiplier: float) -> int:
-    """Compose explicit effort sensitivity, then round active service up."""
-    effective = sampled_seconds * effort_multiplier
-    if (
-        isinstance(sampled_seconds, bool)
-        or isinstance(effort_multiplier, bool)
-        or not math.isfinite(effective)
-        or sampled_seconds <= 0
-        or effort_multiplier <= 0
-    ):
-        raise ValueError("active service and multiplier must be finite and positive")
-    return max(1, math.ceil(effective))
 
 
 def _schema(model: type[BaseModel], identity: str) -> str:

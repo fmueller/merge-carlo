@@ -10,7 +10,6 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from merge_carlo.configuration import (
-    active_service_seconds,
     export_schemas,
     load_assumption_config,
     load_scenario_config,
@@ -59,20 +58,6 @@ def test_exported_schema_rejects_nonpositive_empirical_service(tmp_path: Path) -
 
     with pytest.raises(JsonSchemaValidationError):
         Draft202012Validator(schema).validate(document)
-
-
-@pytest.mark.parametrize(("sample", "multiplier", "expected"), [(0.01, 1.0, 1), (1.01, 1.0, 2), (2.0, 1.25, 3)])
-def test_active_service_composes_multiplier_then_rounds_up(sample: float, multiplier: float, expected: int) -> None:
-    assert active_service_seconds(sample, multiplier) == expected
-
-
-@pytest.mark.parametrize(
-    ("sample", "multiplier"),
-    [(0.0, 1.0), (-1.0, 1.0), (1.0, 0.0), (1.0, -1.0), (True, 1.0), (1.0, True), (float("inf"), 1.0)],
-)
-def test_active_service_rejects_nonpositive_nonfinite_and_boolean_values(sample: float, multiplier: float) -> None:
-    with pytest.raises(ValueError, match="active service and multiplier must be finite and positive"):
-        active_service_seconds(sample, multiplier)
 
 
 @pytest.mark.parametrize("loader", [load_assumption_config, load_scenario_config])
