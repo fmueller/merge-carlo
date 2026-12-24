@@ -1,11 +1,11 @@
 ---
 id: T-102-adopt-mutmut-decorated-functions
 title: Cover decorated functions once mutmut releases support
-status: todo
+status: blocked
 priority: low
 spec_ref: specs/v0.2.0.md#mutation-discovery
 dependencies: []
-updated_at: "2026-12-24T03:24:27Z"
+updated_at: "2026-12-24T07:05:43Z"
 ---
 
 # T-102-adopt-mutmut-decorated-functions Cover decorated functions once mutmut releases support
@@ -29,3 +29,5 @@ Wait for a PyPI release that contains the change. `test_mutation_discovery_limit
 - Check that Pydantic and Typer still accept the rewritten decorated functions, because both inspect signatures.
 
 ## Implementation Notes
+
+- 2026-12-24T07:05:43Z: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.
