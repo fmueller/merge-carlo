@@ -21,6 +21,7 @@ Make scenario and assumption files fail early when they would lose data or hang 
 - `max_review_visits` and `max_verification_attempts` have a documented upper bound in the configuration contract and the exported schema.
 - Reusing one long list through YAML aliases cannot multiply memory far beyond the file's size.
 - Each rejection exits 2 with a specific message and writes nothing. The shipped examples still load.
+- Tests fail when any of these existing limits in `Experiment` is removed: replications, total arrivals, trace indexes, reviewers, and assumption sets.
 
 ## Verification Notes
 
@@ -29,6 +30,7 @@ Make scenario and assumption files fail early when they would lose data or hang 
 
 ## Implementation Notes
 
+- The review of T-033 found that no test covers those five limits in `src/merge_carlo/simulation/runner.py`.
 - Found in the T-086 review. Loader: `_load_config` in `src/merge_carlo/configuration.py`. The engine loop is `while now in pending` in `simulation/engine.py`.
 - T-088 set the rule for scenario and assumption file versions: `docs/configuration.md#when-a-file-version-changes`. Point 4
   allows repeated keys and documented resource limits to be rejected in version 1.

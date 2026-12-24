@@ -1,11 +1,11 @@
 ---
 id: T-103-bound-weekly-mutation-runtime
 title: Keep the weekly mutation run inside its time limit
-status: todo
+status: blocked
 priority: medium
 spec_ref: specs/v0.2.0.md#mutation-discovery
 dependencies: []
-updated_at: "2026-12-24T06:30:52Z"
+updated_at: "2026-12-24T07:05:43Z"
 ---
 
 # T-103-bound-weekly-mutation-runtime Keep the weekly mutation run inside its time limit
@@ -27,3 +27,5 @@ T-033 measured about 110 minutes of active time on a two-core orb. It left the w
 - Read the duration of the "Run mutation tests" step from several hosted runs, because it varied by a factor of two for the same mutants.
 
 ## Implementation Notes
+
+- 2026-12-24T07:05:43Z: Needs the maintainer to choose the remedy (longer limit, split run, or a faster mutmut release), and acceptance needs a hosted run of the merged v0.2.0 code.
