@@ -1348,7 +1348,13 @@ def test_artifacts_written_by_v0_1_1_still_load(tmp_path: Path) -> None:
         + ["--out", str(tmp_path / "report.md")],
     )
     assert reported.exit_code == 0, reported.output
-    assert "| base | additive | 2 | 2 | 0 |" in (tmp_path / "report.md").read_text()
+    report = (tmp_path / "report.md").read_text().replace("&#95;", "_")
+    assert "| base | additive | 2 | 2 | 0 |" in report
+    # v0.1.1 did not measure the first decision, so the report says so instead of showing a zero.
+    assert "| base | additive | all_work | Ready to first human decision | null (not_recorded) |" in report
+    start = next(line for line in report.splitlines() if "| base | additive | all_work | Ready to first review" in line)
+    assert before["additive", "all_work.first_review_median"]["defined"] == 2
+    assert f"| {before['additive', 'all_work.first_review_median']['median']['value']:.6g} [" in start
 
 
 @pytest.mark.parametrize(

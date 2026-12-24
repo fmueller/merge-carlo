@@ -58,7 +58,7 @@ No objects are pickled. Artifacts are:
 | `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired summaries of merges and the other compared measures, and event probabilities |
 | `summary.csv` | Long-form metric summaries with total, defined, excluded, median, central-90% bounds and undefined reason |
 | `report.md` | Deterministic six-section report, read from `summary.json` |
-| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log |
+| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved |
 
 The manifest hashes every other file, including the report; it does not hash
 itself. `dataset_content_hash` currently identifies the canonical serialized
@@ -115,6 +115,13 @@ reversal and suggests what to measure. It derives this from the saved comparison
 covers merge counts only, and does not test whether a small median could be
 chance.
 
+Each row in `summary.json` counts in `undefined_reasons` why runs have no value:
+`engine_truncated`, or the metric's own reason such as `no_reviewed_merges`. The
+report shows [review clocks and open work](limitations.md#review-clocks-and-open-work)
+in their own tables, with the sample size and these reasons beside each clock. There,
+it shows `not_recorded` for a measure the bundle lacks, and beside a clock whose
+reasons it lacks.
+
 Backlog exceedance and the share of paired runs with more merges use two-sided
 95% Wilson intervals. These estimate conditional run-event probabilities, not
 independent PR events. Central 90% summary ranges describe workflow variation;
@@ -133,8 +140,8 @@ files larger than 16 MiB. It does not authenticate who produced an artifact.
 
 `report` reads a `summary.json` of at most 16 MiB, so `simulate` refuses a run before
 it starts when its summary could be larger. With default comparisons, that allows
-about 790 pairs of assumption set and scenario, counting the baseline as a scenario,
-when names have 10 characters, and about 715 when they have 30. The check assumes the
+about 350 pairs of assumption set and scenario, counting the baseline as a scenario,
+when names have 10 characters, and about 325 when they have 30. The check assumes the
 longest possible numbers and reasons, so it also refuses some runs that would have
 fitted. Version 0.1.1 had no such check: it accepted 1,000 scenarios, but could finish
 a run and then fail without saving anything.

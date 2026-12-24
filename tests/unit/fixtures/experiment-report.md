@@ -15,12 +15,52 @@ Replication counts per assumption/scenario. An engine-truncated run contributes 
 
 ## Scenario comparison — SYNTHETIC
 
-Load-response metrics: run-level median [central 90% range], not pooled PR observations. Undefined runs are excluded explicitly; null is not zero.
+Load-response metrics: run-level median [central 90% range], not pooled PR observations. Undefined runs are excluded explicitly; null is not zero. Review clocks and open work follow in their own tables.
 
 | Assumption | Scenario | Population.metric | Median [5%, 95%]; defined/requested |
 | --- | --- | --- | --- |
 | low | load | all&#95;work&#46;merges | 3 [1, 9]; 8/10 defined |
 | low | load | all&#95;work&#46;backlog&#95;exceeded | 0 [0, 1]; 8/10 defined |
+
+### Review clocks and open work
+
+Each run has its own median and p95 over pull requests. The cells give the median [5%, 95%] of these run values. Clocks marked (count) are counts; all others are in seconds. Active review is simulated reviewer service, based on assumed effort; the other times are elapsed time. The first two clocks cover first reviews decided in the window; a decision approves or requests changes. Reviewed merges are pull requests merged in the window after human review. For each of them, ready to first review start plus first review start to merge gives ready to merge, but medians and p95s need not add up. The time after the first review start also includes repeat queue waits, author response, off-duty time, rechecks and the coordination delay before merge, so it is not review effort. Initial verification covers all checks before the first review; author response covers fixes after failed checks and after requested changes. Fixes for checks that fail before the first review come before the first review start. Open work is every ready pull request until merge or closure. An arrival sees the open work just before any event at its time. all&#95;work includes pull requests already open when the window starts; new&#95;ready covers only those that became ready in it, so its arrivals do not see older ones.
+
+| Assumption | Scenario | Population | Clock | Median | p95 | Sample size per run | Undefined runs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| low | load | all&#95;work | Ready to first review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Ready to first human decision | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Ready to merge, with bypassed merges | null (not&#95;recorded) | null (not&#95;recorded) | 3 [1, 9] | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Reviewed merges: ready to merge | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Reviewed merges: ready to first review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Reviewed merges: first review start to merge | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Reviewed merges: initial verification | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Reviewed merges: first queue wait | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Reviewed merges: repeat queue waits | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Reviewed merges: active review | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Reviewed merges: completed visits (count) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Reviewed merges: author response | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | Open work seen by arrivals (count) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Ready to first review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Ready to first human decision | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Ready to merge, with bypassed merges | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Reviewed merges: ready to merge | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Reviewed merges: ready to first review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Reviewed merges: first review start to merge | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Reviewed merges: initial verification | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Reviewed merges: first queue wait | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Reviewed merges: repeat queue waits | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Reviewed merges: active review | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Reviewed merges: completed visits (count) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Reviewed merges: author response | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | Open work seen by arrivals (count) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+
+Bypassed merges have no review start, so the clocks of reviewed merges leave them out. Closed and unfinished pull requests have no merge.
+
+| Assumption | Scenario | Population | Reviewed merges | Bypassed merges | Closed without merge | Open at the end | Open work, time average |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| low | load | all&#95;work | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) |
+| low | load | new&#95;ready | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) |
 
 ## Uncertainty and robustness — SYNTHETIC
 

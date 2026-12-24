@@ -17,10 +17,18 @@ Notable user-facing changes are recorded here using
   [named assumption sets](docs/configuration.md#simulate-named-assumption-sets).
 - Choose which runs are compared: a `comparisons` list in a scenario file pairs any
   two runs, across scenarios or assumption sets, by replication and with shared
-  random draws. The report then also compares arrivals, open work, queue length,
+  random draws. The report then also compares arrivals, open work at the end, queue length,
   first-review and ready-to-merge time, and utilization, and says why a pair is
-  undefined. Files without the list keep their comparisons and report. See
+  undefined. Files without the list keep their default comparisons. See
   [compare chosen runs](docs/configuration.md#compare-chosen-runs).
+- See where simulated review time goes. The report adds the time to the first human
+  decision and splits ready-to-merge time of reviewed merges at the first review
+  start. It lists checks, queue waits, active review, visits and author response
+  separately, and shows average open work and the open work new arrivals find. Time
+  after the review start is not review effort. First-review and ready-to-merge times
+  move from the report's general table to the new one. Measures that a v0.1.1 bundle
+  did not save show `not_recorded`. See
+  [review clocks and open work](docs/limitations.md#review-clocks-and-open-work).
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
   same model bundle as the Python API, prints the evidence status and flags, and
   replaces an existing bundle only with `--overwrite`. Coverage, active review
@@ -41,8 +49,8 @@ Notable user-facing changes are recorded here using
 ### Changed
 
 - `simulate` refuses a run before it starts when its saved summary could become too
-  large to read. The limit is about 790 pairs of assumption set and scenario with
-  short names, down from 1,001. Each comparison now saves more measures, and the
+  large to read. The limit is about 350 pairs of assumption set and scenario with
+  short names, down from 1,001. Each run and comparison now saves more measures, and the
   check assumes the longest possible values, so it also refuses some runs that would
   have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).
 - An invalid scenario or assumption file now names the file and its first

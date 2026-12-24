@@ -23,6 +23,23 @@ COMPARED_MEASURES: dict[str, Literal["count", "seconds", "share"]] = {
     "all_work.review_utilization": "share",
 }
 
+# Label, saved name without its `_median` or `_p95` ending, and the saved count of its sample.
+CLOCKS = (
+    ("Ready to first review start", "first_review", "first_decisions"),
+    ("Ready to first human decision", "first_decision", "first_decisions"),
+    ("Ready to merge, with bypassed merges", "ready_to_merge", "merges"),
+    ("Reviewed merges: ready to merge", "reviewed_merge", "reviewed_merges"),
+    ("Reviewed merges: ready to first review start", "ready_to_first_review", "reviewed_merges"),
+    ("Reviewed merges: first review start to merge", "first_review_to_merge", "reviewed_merges"),
+    ("Reviewed merges: initial verification", "initial_verification", "reviewed_merges"),
+    ("Reviewed merges: first queue wait", "first_queue_wait", "reviewed_merges"),
+    ("Reviewed merges: repeat queue waits", "repeat_queue_wait", "reviewed_merges"),
+    ("Reviewed merges: active review", "active_review", "reviewed_merges"),
+    ("Reviewed merges: completed visits (count)", "review_visits", "reviewed_merges"),
+    ("Reviewed merges: author response", "author_response", "reviewed_merges"),
+    ("Open work seen by arrivals (count)", "arrival_wip", "arrivals"),
+)
+
 
 class Contract(BaseModel):
     """Saved contract; "Reading older artifacts" in docs/artifacts.md says how it may change."""
@@ -90,12 +107,24 @@ def wilson(successes: int, trials: int) -> Probability:
     )
 
 
+def _accounts(reasons: dict[str, int], stats: MetricSummary) -> bool:
+    return min(reasons.values(), default=0) >= 1 and sum(reasons.values()) == stats.excluded
+
+
 class SummaryRow(Contract):
     assumption: str
     scenario: str
     metric: str
     summary: MetricSummary
     event_probability: Probability | None = None
+    # Older files give no reasons; the report then says `not_recorded`.
+    undefined_reasons: dict[str, int] = {}
+
+    @model_validator(mode="after")
+    def check_reasons(self) -> Self:
+        if self.undefined_reasons and not _accounts(self.undefined_reasons, self.summary):
+            raise ValueError("undefined reasons must account for every undefined run")
+        return self
 
 
 class RunIdentity(Contract):
@@ -131,11 +160,7 @@ class Comparison(Contract):
             raise ValueError("unknown compared measure")
         measures = {self.measure: self.absolute, **self.other_measures}
         for measure, reasons in self.undefined_reasons.items():
-            if (
-                measure not in measures
-                or min(reasons.values(), default=0) < 1
-                or sum(reasons.values()) != measures[measure].excluded
-            ):
+            if measure not in measures or not _accounts(reasons, measures[measure]):
                 raise ValueError("undefined reasons must account for every excluded pair")
         return self
 
@@ -248,11 +273,12 @@ def _number(value: float | None) -> str:
     return "null" if value is None else f"{value:.6g}"
 
 
+def _interval(summary: MetricSummary) -> str:
+    return f"{_number(summary.median.value)} [{_number(summary.low.value)}, {_number(summary.high.value)}]"
+
+
 def _range(summary: MetricSummary) -> str:
-    return (
-        f"{_number(summary.median.value)} [{_number(summary.low.value)}, {_number(summary.high.value)}]"
-        f"; {summary.defined}/{summary.total} defined"
-    )
+    return f"{_interval(summary)}; {summary.defined}/{summary.total} defined"
 
 
 def _probability(probability: Probability) -> str:
@@ -285,9 +311,76 @@ def _replication_counts(summary: Summary) -> str:
     )
 
 
+def _causes(reasons: dict[str, int], excluded: int) -> list[str]:
+    if excluded and not reasons:
+        reasons = {"not_recorded": excluded}
+    return [f"{markdown(reason)}: {count}" for reason, count in sorted(reasons.items())]
+
+
+def _clocks(summary: Summary) -> str:
+    rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    populations = [
+        (run, level)
+        for run in dict.fromkeys((row.assumption, row.scenario) for row in summary.rows)
+        for level in ("all_work", "new_ready")
+    ]
+    if not populations:
+        return ""
+
+    def cells(run: tuple[str, str], level: str, names: tuple[str, ...]) -> str:
+        found = [rows.get((*run, f"{level}.{name}")) for name in names]
+        return " | ".join(
+            f"null ({markdown('not_recorded')})" if row is None else _interval(row.summary) for row in found
+        )
+
+    def undefined(run: tuple[str, str], metric: str) -> str:
+        total = summary.requested_replications
+        row = rows.get((*run, metric))
+        excluded, reasons = (total, {}) if row is None else (row.summary.excluded, row.undefined_reasons)
+        return f"{excluded} of {total} ({', '.join(_causes(reasons, excluded))})" if excluded else "-"
+
+    def label(run: tuple[str, str], level: str) -> str:
+        return " | ".join(markdown(value) for value in (*run, level))
+
+    return (
+        "\n\n### Review clocks and open work\n\n"
+        "Each run has its own median and p95 over pull requests. The cells give the median [5%, 95%] of these run "
+        "values. Clocks marked (count) are counts; all others are in seconds. Active review is simulated reviewer "
+        "service, based on assumed effort; the other times are elapsed time. The first two clocks "
+        "cover first reviews decided in the window; a decision approves or requests changes. Reviewed merges are "
+        "pull requests merged in the window after human review. For each of them, ready to first review start plus "
+        "first review start to merge gives ready to merge, but medians and p95s need not add up. The time after "
+        "the first review start also includes repeat queue waits, author response, off-duty time, rechecks and the "
+        "coordination delay before merge, so it is not review effort. "
+        "Initial verification covers all checks before the first review; author response covers fixes after failed "
+        "checks and after requested changes. Fixes for checks that fail before the first review come before the "
+        "first review start. Open work is every ready pull request until merge or closure. An arrival sees the open "
+        "work just before any event at its time. all&#95;work includes pull requests already open when the window "
+        "starts; new&#95;ready covers only those that became ready in it, so its arrivals do not see older ones.\n\n"
+        "| Assumption | Scenario | Population | Clock | Median | p95 | Sample size per run | Undefined runs |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            f"| {label(run, level)} | {clock} | {cells(run, level, (f'{name}_median', f'{name}_p95', sample))} | "
+            f"{undefined(run, f'{level}.{name}_median')} |"
+            for run, level in populations
+            for clock, name, sample in CLOCKS
+        )
+        + "\n\nBypassed merges have no review start, so the clocks of reviewed merges leave them out. Closed and "
+        "unfinished pull requests have no merge.\n\n"
+        "| Assumption | Scenario | Population | Reviewed merges | Bypassed merges | Closed without merge | "
+        "Open at the end | Open work, time average |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            f"| {label(run, level)} | "
+            + cells(run, level, ("reviewed_merges", "unreviewed_merges", "abandonments", "wip_end", "wip_time_average"))
+            + " |"
+            for run, level in populations
+        )
+    )
+
+
 def _undefined(pair: Comparison, measure: str, excluded: int) -> str:
-    reasons = pair.undefined_reasons.get(measure, {"not_recorded": excluded} if excluded else {})
-    causes = [f"{markdown(reason)}: {count}" for reason, count in sorted(reasons.items())]
+    causes = _causes(pair.undefined_reasons.get(measure, {}), excluded)
     # A relative delta fails with its merge delta, or because the other run merged nothing.
     if measure == pair.measure and pair.relative.excluded > excluded:
         causes.append(f"relative delta: {markdown('zero_baseline')}: {pair.relative.excluded - excluded}")
@@ -429,6 +522,7 @@ def render_report(
         summary = summary.model_copy(
             update={"evidence": summary.evidence.model_copy(update={"validation_status": validation_status})}
         )
+    clocked = {f"{name}_{quantile}" for _, name, _ in CLOCKS for quantile in ("median", "p95")}
     label = "SYNTHETIC" if summary.evidence.synthetic else "CONDITIONAL MODEL OUTPUT"
     sections = [
         f"# Experiment report — {label}",
@@ -445,14 +539,17 @@ def render_report(
         ),
         f"## Scenario comparison — {label}\n\n"
         "Load-response metrics: run-level median [central 90% range], not pooled PR observations. "
-        "Undefined runs are excluded explicitly; null is not zero.\n\n"
+        "Undefined runs are excluded explicitly; null is not zero. "
+        "Review clocks and open work follow in their own tables.\n\n"
         "| Assumption | Scenario | Population.metric | Median [5%, 95%]; defined/requested |\n"
         "| --- | --- | --- | --- |\n"
         + "\n".join(
             f"| {markdown(row.assumption)} | {markdown(row.scenario)} | "
             f"{markdown(row.metric)} | {_range(row.summary)} |"
             for row in summary.rows
-        ),
+            if row.metric.split(".", 1)[-1] not in clocked
+        )
+        + _clocks(summary),
         f"## Uncertainty and robustness — {label}\n\n"
         "Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. "
         "Named assumption sets are not a probability distribution. All probabilities below are conditional "

@@ -136,6 +136,10 @@ def test_aggregate_levels_pairs_and_truncation(tmp_path: Path) -> None:
     out = tmp_path / "out"
     summary = Summary.model_validate_json((out / "summary.json").read_bytes())
     rows = {(r.assumption, r.scenario, r.metric): r.summary for r in summary.rows}
+    reasons = {(r.assumption, r.scenario, r.metric): r.undefined_reasons for r in summary.rows}
+    assert reasons["fast", "baseline", "all_work.reviewed_merge_median"] == {}
+    assert reasons["fast", "bypass", "all_work.reviewed_merge_median"] == {"no_reviewed_merges": 2}
+    assert reasons["truncated", "baseline", "all_work.reviewed_merge_median"] == {"engine_truncated": 2}
     assert summary.requested_replications == 2
     assert summary.comparison_incomplete
     assert summary.limitations == ["engine_truncated", "exploratory_only"]
@@ -224,6 +228,11 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     config = replace(experiment(), assumptions=sets, replications=10, comparisons=pairs)
     write_experiment(config, evidence(), tmp_path / "fits")
     size = (tmp_path / "fits" / "summary.json").stat().st_size
+    # With every run truncated, the reasons take up most of the estimate's slack.
+    failing = RevisionLoops(verification_failure_probability=1, max_verification_attempts=1)
+    truncated = replace(experiment(), assumptions=tuple(AssumptionSet(str(index), 10, failing) for index in range(4)))
+    write_experiment(truncated, evidence(), tmp_path / "truncated")
+    truncated_size = (tmp_path / "truncated" / "summary.json").stat().st_size
 
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("must refuse before simulating")
@@ -235,6 +244,9 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", size - 1)
     with pytest.raises(ValueError, match="6 runs and 30 comparisons could need more than"):
         write_experiment(config, evidence(), tmp_path / "new" / "out")
+    monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", truncated_size - 1)
+    with pytest.raises(ValueError, match="12 runs and 8 comparisons could need more than"):
+        write_experiment(truncated, evidence(), tmp_path / "new" / "out")
     assert not (tmp_path / "new").exists()
 
 
