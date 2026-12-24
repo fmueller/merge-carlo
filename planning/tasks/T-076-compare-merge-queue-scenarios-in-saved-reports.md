@@ -54,5 +54,13 @@ Make queue policies configurable in scenario files and report the queue metrics 
   in every run with constant builds. With builds of 300 or 900 seconds it saved 1,166 on average, but the larger size was
   slower in 8.5% of the runs; with 60 or 1,140 seconds, in 22%. Constant durations or many replications avoid a wrong
   reading.
-- The same check found messages of `MergeQueuePolicy` that cover several fields at once, a bare `TypeError` for
-  `build_seconds=600`, and an unknown isolation rule described as "not supported yet".
+- The same check found messages of `MergeQueuePolicy` that cover several fields at once, and a bare `TypeError` for
+  `build_seconds=600`.
+- T-093 added `bisect`, flaky builds and abandonment. Each build has a `cause`: `new_group`, `bisect`, `flaky_retry`,
+  `member_left` or `earlier_ejection`. Decide whether rebuilds caused by earlier ejections include `member_left`, where
+  the entry left the same group, and the halves of a restarted group, whose cause is `bisect`.
+- An entry ejected for a merge conflict is in no build; its group started when it left. Checks per merged pull request
+  come from `PullRequest.verification_count`, not from the queue log.
+- Flake draws depend on the grouping, and exhausted retries add attempts with new failure draws. With flaky builds, two
+  scenarios can therefore see different failures. Both isolation rules know a flake from a failing member; say so where
+  `bisect` is compared.

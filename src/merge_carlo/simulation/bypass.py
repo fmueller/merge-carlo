@@ -26,8 +26,9 @@ def summarize_bypass(result: FIFOResult) -> BypassSummary:
     """Count admitted work; avoided effort is one assumed visit per bypass.
 
     This is demand removed at the bypass transition, including proposals later
-    abandoned or censored in coordination. It is not a paired baseline saving,
-    nor a prediction of further review visits that might have requested changes.
+    abandoned or censored in coordination or in a merge queue. It is not a paired
+    baseline saving, nor a prediction of further review visits that might have
+    requested changes.
     Measurement-window and mature-cohort metrics belong to the metric layer.
     """
     if result.engine_truncated:

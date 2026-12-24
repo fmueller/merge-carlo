@@ -1,12 +1,12 @@
 ---
 id: T-093-handle-bisect-flaky-builds-and-abandonment-in-the
 title: Handle bisect, flaky builds and abandonment in the merge queue
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#merge-queue
 dependencies:
     - T-075-simulate-a-merge-queue-between-approval-and-merge
-updated_at: "2026-12-23T20:29:44Z"
+updated_at: "2026-12-24T20:23:14Z"
 ---
 
 # T-093-handle-bisect-flaky-builds-and-abandonment-in-the Handle bisect, flaky builds and abandonment in the merge queue
@@ -35,8 +35,30 @@ The queue module from T-075 and `src/merge_carlo/simulation/engine.py`.
 
 ## Implementation Notes
 
-- T-075 added `simulation/merge_queue.py`; `docs/limitations.md#merge-queue` holds its rules and the order of simultaneous
-  events. Queue attempts count from one for each revision, so members that return as `retry_exhausted` get attempt 2.
-- `settle_merge_queue` in the engine treats every outcome except `merged` as a return to the author. `retry_exhausted`
-  and `abandoned` need their own branches.
-- `test_queue_invariants` expects a merge from the last build of its group. `bisect` halves break that assumption.
+- `docs/limitations.md#merge-queue` holds the rules, the draw keys and the order of simultaneous events.
+  `MergeQueuePolicy` takes `isolation="bisect"`, `flake_probability` and `max_build_attempts`; `run_fifo` accepts
+  `abandonment` together with `merge_queue`. `MergeQueue.withdraw` replaces `supersede` and also removes entries that
+  are building. Each `QueueBuild` has a `cause`.
+- Readings the spec leaves open:
+  - Later groups keep building while an earlier group is in `bisect`. Only an ejection or withdrawal restarts them, and
+    then as whole groups, even if they were already split.
+  - `max_build_attempts` counts the first build and defaults to 3. The count starts again when the members of the build
+    change or an earlier group loses an entry.
+  - When the attempts of a half run out, only the members of that half return, not the whole failed group. They re-enter
+    at that moment, without another coordination delay.
+  - When an entry is withdrawn from a group or half that has passed and waits, the other members keep their pass. The
+    spec asks for a rebuild only in a group that is building.
+  - A build that would end at the moment one of its members or an entry of an earlier group is abandoned has no result.
+    It neither fails nor flakes.
+  - The flake draw uses the key of the build's duration: the build's first entry and how many builds it has headed, with
+    purpose `queue-flake`.
+- A second model written from the rules, which walks through every second, agreed with the engine on 32,000 random runs.
+  The old and the new engine gave identical results on 9,000 runs without the new features, with the same draws apart
+  from the new flake draws.
+- `test_queue_invariants` now covers the new features and sets no Hypothesis deadline. T-108 covers the other queue
+  property tests.
+- Differential mutation scores: `merge_queue` 416/426, `engine` 817/852, `bypass` 59/61. Two `merge_queue` survivors
+  showed missing checks; the tests added for them fail with each fault. The other eight only change message texts or the
+  offset of the group numbers. No `engine` survivor is in a line of this change. Seven endless `engine` mutants were
+  stopped by hand after at least 150 CPU seconds and count as timeouts.
+- 2026-12-24T20:23:14Z: verification pass

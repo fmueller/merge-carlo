@@ -212,10 +212,9 @@ def run_fifo(
     An origin without an override uses the probabilities of loops.
     Bypass is opt-in; eligibility and audit draws omit revision and scenario.
     Coordination is assumed elapsed delay after either approval or bypass. With a
-    merge queue, a pull request then enters the queue instead of merging.
+    merge queue, a pull request then enters the queue instead of merging. A deadline
+    also removes it from the queue.
     """
-    if merge_queue is not None and abandonment is not None:
-        raise ValueError("abandonment with a merge queue is not supported yet")
     loops = RevisionLoops() if loops is None else loops
     origin_overrides = {} if origin_overrides is None else origin_overrides
     if measurement is not None and measurement.end != span.seconds:
@@ -310,6 +309,9 @@ def run_fifo(
         for pr_id, outcome in departures:
             if outcome is QueueOutcome.MERGED:
                 states[pr_id] = states[pr_id].transition(Event.MERGE_COMPLETED, at=float(at))
+            elif outcome is QueueOutcome.RETRY_EXHAUSTED:
+                # The revision and its approval stay valid, so it enters the queue again at once.
+                schedule(pr_id, at, 0)
             else:
                 states[pr_id] = states[pr_id].transition(Event.EJECTED, at=float(at))
                 schedule(pr_id, at, loops.author_response_seconds)
@@ -349,6 +351,8 @@ def run_fifo(
                 p = states[pr_id]
                 if not p.terminal:
                     states[pr_id] = p.transition(Event.ABANDONED, at=float(now))
+                    if trunk_queue is not None:
+                        trunk_queue.withdraw(pr_id, QueueOutcome.ABANDONED, now)
             for reviewer_id, pr_id in list(assigned.items()):
                 p = states[pr_id]
                 if p.terminal:

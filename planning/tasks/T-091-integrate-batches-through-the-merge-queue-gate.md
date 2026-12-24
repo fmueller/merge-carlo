@@ -44,3 +44,6 @@ The queue module from T-075, the integration model from T-078, `src/merge_carlo/
 
 - A queue entry is an item, a revision and an attempt; `MergeQueue` does not know pull requests. It draws failure and
   conflict from the item itself, so a batch that must share the draws of its increments needs those outcomes passed in.
+- After `retry_exhausted`, the queue draws failure and conflict again for the new attempt, as the Merge Queue section keys
+  them by attempt. The spec says that no increment of a batch draws its failure again in that case, so the batch must
+  pass in the same outcomes.
