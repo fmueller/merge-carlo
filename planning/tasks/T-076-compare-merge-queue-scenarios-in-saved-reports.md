@@ -57,10 +57,14 @@ Make queue policies configurable in scenario files and report the queue metrics 
 - The same check found messages of `MergeQueuePolicy` that cover several fields at once, and a bare `TypeError` for
   `build_seconds=600`.
 - T-093 added `bisect`, flaky builds and abandonment. Each build has a `cause`: `new_group`, `bisect`, `flaky_retry`,
-  `member_left` or `earlier_ejection`. Decide whether rebuilds caused by earlier ejections include `member_left`, where
-  the entry left the same group, and the halves of a restarted group, whose cause is `bisect`.
+  `member_left` or `earlier_ejection`. The counting rule below says how to use them.
 - An entry ejected for a merge conflict is in no build; its group started when it left. Checks per merged pull request
   come from `PullRequest.verification_count`, not from the queue log.
 - Flake draws depend on the grouping, and exhausted retries add attempts with new failure draws. With flaky builds, two
   scenarios can therefore see different failures. Both isolation rules know a flake from a failing member; say so where
   `bisect` is compared.
+- Counting rule for rebuilds caused by earlier ejections: count the builds with cause `earlier_ejection`, and nothing else.
+  Report `bisect`, `flaky_retry` and `member_left` builds beside it, so that the causes add up to all builds. Say that the
+  halves of a restarted group count as `bisect`, that several departures can cause one restart, and that a passed group
+  which restarts keeps its outcome `passed`. The end-to-end check of T-093 confirmed on 25,500 runs that the log supports
+  this count, and that a breakdown by ejection reason is not always possible.
