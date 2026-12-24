@@ -16,15 +16,14 @@ Replication counts per assumption/scenario. An engine-truncated run contributes 
 
 ## Scenario comparison — SYNTHETIC
 
-Load-response metrics: run-level median [central 90% range], not pooled PR observations. Undefined runs are excluded explicitly; null is not zero.
+Load-response metrics: run-level median [central 90% range], not pooled PR observations. Undefined runs are excluded explicitly; null is not zero. Review clocks and open work follow in their own tables.
 
 | Assumption | Scenario | Population.metric | Median [5%, 95%]; defined/requested |
 | --- | --- | --- | --- |
 | fragile | baseline | all&#95;work&#46;abandonments | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;arrivals | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;backlog&#95;exceeded | 1 [1, 1]; 2/2 defined |
-| fragile | baseline | all&#95;work&#46;first&#95;review&#95;median | 7.5 [7.5, 7.5]; 2/2 defined |
-| fragile | baseline | all&#95;work&#46;first&#95;review&#95;p95 | 9.75 [9.75, 9.75]; 2/2 defined |
+| fragile | baseline | all&#95;work&#46;first&#95;decisions | 2 [2, 2]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;merged | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;merged&#46;eligible | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;merged&#46;excluded | 1 [1, 1]; 2/2 defined |
@@ -33,23 +32,22 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | baseline | all&#95;work&#46;queue&#95;peak | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;queue&#95;time&#95;average | 5.78704e-05 [5.78704e-05, 5.78704e-05]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;queue&#95;wait&#95;seconds | 5 [5, 5]; 2/2 defined |
-| fragile | baseline | all&#95;work&#46;ready&#95;to&#95;merge&#95;median | 17.5 [17.5, 17.5]; 2/2 defined |
-| fragile | baseline | all&#95;work&#46;ready&#95;to&#95;merge&#95;p95 | 19.75 [19.75, 19.75]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;requested&#95;changes | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;review&#95;utilization | 0.00555556 [0.00555556, 0.00555556]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;reviewed | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;reviewed&#46;eligible | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;reviewed&#46;excluded | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;reviewed&#46;total | 2 [2, 2]; 2/2 defined |
+| fragile | baseline | all&#95;work&#46;reviewed&#95;merges | 2 [2, 2]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;unresolved&#95;share | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;unreviewed&#95;merges | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;wip&#95;end | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | all&#95;work&#46;wip&#95;start | 1 [1, 1]; 2/2 defined |
+| fragile | baseline | all&#95;work&#46;wip&#95;time&#95;average | 0.000289352 [0.000289352, 0.000289352]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;abandonments | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;arrivals | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;backlog&#95;exceeded | 1 [1, 1]; 2/2 defined |
-| fragile | baseline | new&#95;ready&#46;first&#95;review&#95;median | 5 [5, 5]; 2/2 defined |
-| fragile | baseline | new&#95;ready&#46;first&#95;review&#95;p95 | 5 [5, 5]; 2/2 defined |
+| fragile | baseline | new&#95;ready&#46;first&#95;decisions | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;merged | null [null, null]; 0/2 defined |
 | fragile | baseline | new&#95;ready&#46;merged&#46;eligible | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;merged&#46;excluded | 1 [1, 1]; 2/2 defined |
@@ -58,23 +56,22 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | baseline | new&#95;ready&#46;queue&#95;peak | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;queue&#95;time&#95;average | 5.78704e-05 [5.78704e-05, 5.78704e-05]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;queue&#95;wait&#95;seconds | 5 [5, 5]; 2/2 defined |
-| fragile | baseline | new&#95;ready&#46;ready&#95;to&#95;merge&#95;median | 15 [15, 15]; 2/2 defined |
-| fragile | baseline | new&#95;ready&#46;ready&#95;to&#95;merge&#95;p95 | 15 [15, 15]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;requested&#95;changes | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;review&#95;utilization | 0.00277778 [0.00277778, 0.00277778]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;reviewed | null [null, null]; 0/2 defined |
 | fragile | baseline | new&#95;ready&#46;reviewed&#46;eligible | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;reviewed&#46;excluded | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;reviewed&#46;total | 1 [1, 1]; 2/2 defined |
+| fragile | baseline | new&#95;ready&#46;reviewed&#95;merges | 1 [1, 1]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;unresolved&#95;share | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;unreviewed&#95;merges | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;wip&#95;end | 0 [0, 0]; 2/2 defined |
 | fragile | baseline | new&#95;ready&#46;wip&#95;start | 0 [0, 0]; 2/2 defined |
+| fragile | baseline | new&#95;ready&#46;wip&#95;time&#95;average | 0.000173611 [0.000173611, 0.000173611]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;abandonments | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;arrivals | 1 [1, 1]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;backlog&#95;exceeded | 0 [0, 0]; 2/2 defined |
-| fragile | bypass | all&#95;work&#46;first&#95;review&#95;median | null [null, null]; 0/2 defined |
-| fragile | bypass | all&#95;work&#46;first&#95;review&#95;p95 | null [null, null]; 0/2 defined |
+| fragile | bypass | all&#95;work&#46;first&#95;decisions | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;merged | null [null, null]; 0/2 defined |
 | fragile | bypass | all&#95;work&#46;merged&#46;eligible | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;merged&#46;excluded | 1 [1, 1]; 2/2 defined |
@@ -83,23 +80,22 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | bypass | all&#95;work&#46;queue&#95;peak | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;queue&#95;time&#95;average | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;queue&#95;wait&#95;seconds | 0 [0, 0]; 2/2 defined |
-| fragile | bypass | all&#95;work&#46;ready&#95;to&#95;merge&#95;median | 0 [0, 0]; 2/2 defined |
-| fragile | bypass | all&#95;work&#46;ready&#95;to&#95;merge&#95;p95 | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;requested&#95;changes | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;review&#95;utilization | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;reviewed | null [null, null]; 0/2 defined |
 | fragile | bypass | all&#95;work&#46;reviewed&#46;eligible | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;reviewed&#46;excluded | 1 [1, 1]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;reviewed&#46;total | 1 [1, 1]; 2/2 defined |
+| fragile | bypass | all&#95;work&#46;reviewed&#95;merges | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;unresolved&#95;share | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;unreviewed&#95;merges | 1 [1, 1]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;wip&#95;end | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | all&#95;work&#46;wip&#95;start | 0 [0, 0]; 2/2 defined |
+| fragile | bypass | all&#95;work&#46;wip&#95;time&#95;average | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;abandonments | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;arrivals | 1 [1, 1]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;backlog&#95;exceeded | 0 [0, 0]; 2/2 defined |
-| fragile | bypass | new&#95;ready&#46;first&#95;review&#95;median | null [null, null]; 0/2 defined |
-| fragile | bypass | new&#95;ready&#46;first&#95;review&#95;p95 | null [null, null]; 0/2 defined |
+| fragile | bypass | new&#95;ready&#46;first&#95;decisions | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;merged | null [null, null]; 0/2 defined |
 | fragile | bypass | new&#95;ready&#46;merged&#46;eligible | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;merged&#46;excluded | 1 [1, 1]; 2/2 defined |
@@ -108,23 +104,22 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | bypass | new&#95;ready&#46;queue&#95;peak | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;queue&#95;time&#95;average | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;queue&#95;wait&#95;seconds | 0 [0, 0]; 2/2 defined |
-| fragile | bypass | new&#95;ready&#46;ready&#95;to&#95;merge&#95;median | 0 [0, 0]; 2/2 defined |
-| fragile | bypass | new&#95;ready&#46;ready&#95;to&#95;merge&#95;p95 | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;requested&#95;changes | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;review&#95;utilization | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;reviewed | null [null, null]; 0/2 defined |
 | fragile | bypass | new&#95;ready&#46;reviewed&#46;eligible | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;reviewed&#46;excluded | 1 [1, 1]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;reviewed&#46;total | 1 [1, 1]; 2/2 defined |
+| fragile | bypass | new&#95;ready&#46;reviewed&#95;merges | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;unresolved&#95;share | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;unreviewed&#95;merges | 1 [1, 1]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;wip&#95;end | 0 [0, 0]; 2/2 defined |
 | fragile | bypass | new&#95;ready&#46;wip&#95;start | 0 [0, 0]; 2/2 defined |
+| fragile | bypass | new&#95;ready&#46;wip&#95;time&#95;average | 0 [0, 0]; 2/2 defined |
 | fragile | load | all&#95;work&#46;abandonments | 0 [0, 0]; 1/2 defined |
 | fragile | load | all&#95;work&#46;arrivals | 2 [2, 2]; 1/2 defined |
 | fragile | load | all&#95;work&#46;backlog&#95;exceeded | 1 [1, 1]; 1/2 defined |
-| fragile | load | all&#95;work&#46;first&#95;review&#95;median | 17.5 [17.5, 17.5]; 1/2 defined |
-| fragile | load | all&#95;work&#46;first&#95;review&#95;p95 | 24.25 [24.25, 24.25]; 1/2 defined |
+| fragile | load | all&#95;work&#46;first&#95;decisions | 4 [4, 4]; 1/2 defined |
 | fragile | load | all&#95;work&#46;merged | 1 [1, 1]; 1/2 defined |
 | fragile | load | all&#95;work&#46;merged&#46;eligible | 2 [2, 2]; 1/2 defined |
 | fragile | load | all&#95;work&#46;merged&#46;excluded | 2 [2, 2]; 1/2 defined |
@@ -133,23 +128,22 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | load | all&#95;work&#46;queue&#95;peak | 3 [3, 3]; 1/2 defined |
 | fragile | load | all&#95;work&#46;queue&#95;time&#95;average | 0.000578704 [0.000578704, 0.000578704]; 1/2 defined |
 | fragile | load | all&#95;work&#46;queue&#95;wait&#95;seconds | 50 [50, 50]; 1/2 defined |
-| fragile | load | all&#95;work&#46;ready&#95;to&#95;merge&#95;median | 27.5 [27.5, 27.5]; 1/2 defined |
-| fragile | load | all&#95;work&#46;ready&#95;to&#95;merge&#95;p95 | 34.25 [34.25, 34.25]; 1/2 defined |
 | fragile | load | all&#95;work&#46;requested&#95;changes | 0 [0, 0]; 1/2 defined |
 | fragile | load | all&#95;work&#46;review&#95;utilization | 0.0111111 [0.0111111, 0.0111111]; 1/2 defined |
 | fragile | load | all&#95;work&#46;reviewed | 1 [1, 1]; 1/2 defined |
 | fragile | load | all&#95;work&#46;reviewed&#46;eligible | 2 [2, 2]; 1/2 defined |
 | fragile | load | all&#95;work&#46;reviewed&#46;excluded | 2 [2, 2]; 1/2 defined |
 | fragile | load | all&#95;work&#46;reviewed&#46;total | 4 [4, 4]; 1/2 defined |
+| fragile | load | all&#95;work&#46;reviewed&#95;merges | 4 [4, 4]; 1/2 defined |
 | fragile | load | all&#95;work&#46;unresolved&#95;share | 0 [0, 0]; 1/2 defined |
 | fragile | load | all&#95;work&#46;unreviewed&#95;merges | 0 [0, 0]; 1/2 defined |
 | fragile | load | all&#95;work&#46;wip&#95;end | 0 [0, 0]; 1/2 defined |
 | fragile | load | all&#95;work&#46;wip&#95;start | 2 [2, 2]; 1/2 defined |
+| fragile | load | all&#95;work&#46;wip&#95;time&#95;average | 0.00104167 [0.00104167, 0.00104167]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;abandonments | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;arrivals | 2 [2, 2]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;backlog&#95;exceeded | 1 [1, 1]; 1/2 defined |
-| fragile | load | new&#95;ready&#46;first&#95;review&#95;median | 20 [20, 20]; 1/2 defined |
-| fragile | load | new&#95;ready&#46;first&#95;review&#95;p95 | 24.5 [24.5, 24.5]; 1/2 defined |
+| fragile | load | new&#95;ready&#46;first&#95;decisions | 2 [2, 2]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;merged | null [null, null]; 0/2 defined |
 | fragile | load | new&#95;ready&#46;merged&#46;eligible | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;merged&#46;excluded | 2 [2, 2]; 1/2 defined |
@@ -158,18 +152,114 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 | fragile | load | new&#95;ready&#46;queue&#95;peak | 2 [2, 2]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;queue&#95;time&#95;average | 0.000462963 [0.000462963, 0.000462963]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;queue&#95;wait&#95;seconds | 40 [40, 40]; 1/2 defined |
-| fragile | load | new&#95;ready&#46;ready&#95;to&#95;merge&#95;median | 30 [30, 30]; 1/2 defined |
-| fragile | load | new&#95;ready&#46;ready&#95;to&#95;merge&#95;p95 | 34.5 [34.5, 34.5]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;requested&#95;changes | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;review&#95;utilization | 0.00555556 [0.00555556, 0.00555556]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;reviewed | null [null, null]; 0/2 defined |
 | fragile | load | new&#95;ready&#46;reviewed&#46;eligible | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;reviewed&#46;excluded | 2 [2, 2]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;reviewed&#46;total | 2 [2, 2]; 1/2 defined |
+| fragile | load | new&#95;ready&#46;reviewed&#95;merges | 2 [2, 2]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;unresolved&#95;share | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;unreviewed&#95;merges | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;wip&#95;end | 0 [0, 0]; 1/2 defined |
 | fragile | load | new&#95;ready&#46;wip&#95;start | 0 [0, 0]; 1/2 defined |
+| fragile | load | new&#95;ready&#46;wip&#95;time&#95;average | 0.000694444 [0.000694444, 0.000694444]; 1/2 defined |
+
+### Review clocks and open work
+
+Each run has its own median and p95 over pull requests. The cells give the median [5%, 95%] of these run values. Clocks marked (count) are counts; all others are in seconds. Active review is simulated reviewer service, based on assumed effort; the other times are elapsed time. The first two clocks cover first reviews decided in the window; a decision approves or requests changes. Reviewed merges are pull requests merged in the window after human review. For each of them, ready to first review start plus first review start to merge gives ready to merge, but medians and p95s need not add up. The time after the first review start also includes repeat queue waits, author response, off-duty time, rechecks and the coordination delay before merge, so it is not review effort. Initial verification covers all checks before the first review; author response covers fixes after failed checks and after requested changes. Fixes for checks that fail before the first review come before the first review start. Open work is every ready pull request until merge or closure. An arrival sees the open work just before any event at its time. all&#95;work includes pull requests already open when the window starts; new&#95;ready covers only those that became ready in it, so its arrivals do not see older ones.
+
+| Assumption | Scenario | Population | Clock | Median | p95 | Sample size per run | Undefined runs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fragile | baseline | all&#95;work | Ready to first review start | 7.5 [7.5, 7.5] | 9.75 [9.75, 9.75] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Ready to first human decision | 17.5 [17.5, 17.5] | 19.75 [19.75, 19.75] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Ready to merge, with bypassed merges | 17.5 [17.5, 17.5] | 19.75 [19.75, 19.75] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Reviewed merges: ready to merge | 17.5 [17.5, 17.5] | 19.75 [19.75, 19.75] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Reviewed merges: ready to first review start | 7.5 [7.5, 7.5] | 9.75 [9.75, 9.75] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Reviewed merges: first review start to merge | 10 [10, 10] | 10 [10, 10] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Reviewed merges: initial verification | 0 [0, 0] | 0 [0, 0] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Reviewed merges: first queue wait | 7.5 [7.5, 7.5] | 9.75 [9.75, 9.75] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Reviewed merges: repeat queue waits | 0 [0, 0] | 0 [0, 0] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Reviewed merges: active review | 10 [10, 10] | 10 [10, 10] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Reviewed merges: completed visits (count) | 1 [1, 1] | 1 [1, 1] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Reviewed merges: author response | 0 [0, 0] | 0 [0, 0] | 2 [2, 2] | - |
+| fragile | baseline | all&#95;work | Open work seen by arrivals (count) | 1 [1, 1] | 1 [1, 1] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Ready to first review start | 5 [5, 5] | 5 [5, 5] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Ready to first human decision | 15 [15, 15] | 15 [15, 15] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Ready to merge, with bypassed merges | 15 [15, 15] | 15 [15, 15] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Reviewed merges: ready to merge | 15 [15, 15] | 15 [15, 15] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Reviewed merges: ready to first review start | 5 [5, 5] | 5 [5, 5] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Reviewed merges: first review start to merge | 10 [10, 10] | 10 [10, 10] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Reviewed merges: initial verification | 0 [0, 0] | 0 [0, 0] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Reviewed merges: first queue wait | 5 [5, 5] | 5 [5, 5] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Reviewed merges: repeat queue waits | 0 [0, 0] | 0 [0, 0] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Reviewed merges: active review | 10 [10, 10] | 10 [10, 10] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Reviewed merges: completed visits (count) | 1 [1, 1] | 1 [1, 1] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Reviewed merges: author response | 0 [0, 0] | 0 [0, 0] | 1 [1, 1] | - |
+| fragile | baseline | new&#95;ready | Open work seen by arrivals (count) | 0 [0, 0] | 0 [0, 0] | 1 [1, 1] | - |
+| fragile | bypass | all&#95;work | Ready to first review start | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;completed&#95;reviews: 2) |
+| fragile | bypass | all&#95;work | Ready to first human decision | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;completed&#95;reviews: 2) |
+| fragile | bypass | all&#95;work | Ready to merge, with bypassed merges | 0 [0, 0] | 0 [0, 0] | 1 [1, 1] | - |
+| fragile | bypass | all&#95;work | Reviewed merges: ready to merge | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | all&#95;work | Reviewed merges: ready to first review start | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | all&#95;work | Reviewed merges: first review start to merge | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | all&#95;work | Reviewed merges: initial verification | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | all&#95;work | Reviewed merges: first queue wait | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | all&#95;work | Reviewed merges: repeat queue waits | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | all&#95;work | Reviewed merges: active review | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | all&#95;work | Reviewed merges: completed visits (count) | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | all&#95;work | Reviewed merges: author response | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | all&#95;work | Open work seen by arrivals (count) | 0 [0, 0] | 0 [0, 0] | 1 [1, 1] | - |
+| fragile | bypass | new&#95;ready | Ready to first review start | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;completed&#95;reviews: 2) |
+| fragile | bypass | new&#95;ready | Ready to first human decision | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;completed&#95;reviews: 2) |
+| fragile | bypass | new&#95;ready | Ready to merge, with bypassed merges | 0 [0, 0] | 0 [0, 0] | 1 [1, 1] | - |
+| fragile | bypass | new&#95;ready | Reviewed merges: ready to merge | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | new&#95;ready | Reviewed merges: ready to first review start | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | new&#95;ready | Reviewed merges: first review start to merge | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | new&#95;ready | Reviewed merges: initial verification | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | new&#95;ready | Reviewed merges: first queue wait | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | new&#95;ready | Reviewed merges: repeat queue waits | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | new&#95;ready | Reviewed merges: active review | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | new&#95;ready | Reviewed merges: completed visits (count) | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | new&#95;ready | Reviewed merges: author response | null [null, null] | null [null, null] | 0 [0, 0] | 2 of 2 (no&#95;reviewed&#95;merges: 2) |
+| fragile | bypass | new&#95;ready | Open work seen by arrivals (count) | 0 [0, 0] | 0 [0, 0] | 1 [1, 1] | - |
+| fragile | load | all&#95;work | Ready to first review start | 17.5 [17.5, 17.5] | 24.25 [24.25, 24.25] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Ready to first human decision | 27.5 [27.5, 27.5] | 34.25 [34.25, 34.25] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Ready to merge, with bypassed merges | 27.5 [27.5, 27.5] | 34.25 [34.25, 34.25] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Reviewed merges: ready to merge | 27.5 [27.5, 27.5] | 34.25 [34.25, 34.25] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Reviewed merges: ready to first review start | 17.5 [17.5, 17.5] | 24.25 [24.25, 24.25] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Reviewed merges: first review start to merge | 10 [10, 10] | 10 [10, 10] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Reviewed merges: initial verification | 0 [0, 0] | 0 [0, 0] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Reviewed merges: first queue wait | 17.5 [17.5, 17.5] | 24.25 [24.25, 24.25] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Reviewed merges: repeat queue waits | 0 [0, 0] | 0 [0, 0] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Reviewed merges: active review | 10 [10, 10] | 10 [10, 10] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Reviewed merges: completed visits (count) | 1 [1, 1] | 1 [1, 1] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Reviewed merges: author response | 0 [0, 0] | 0 [0, 0] | 4 [4, 4] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | all&#95;work | Open work seen by arrivals (count) | 2 [2, 2] | 2 [2, 2] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Ready to first review start | 20 [20, 20] | 24.5 [24.5, 24.5] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Ready to first human decision | 30 [30, 30] | 34.5 [34.5, 34.5] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Ready to merge, with bypassed merges | 30 [30, 30] | 34.5 [34.5, 34.5] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Reviewed merges: ready to merge | 30 [30, 30] | 34.5 [34.5, 34.5] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Reviewed merges: ready to first review start | 20 [20, 20] | 24.5 [24.5, 24.5] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Reviewed merges: first review start to merge | 10 [10, 10] | 10 [10, 10] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Reviewed merges: initial verification | 0 [0, 0] | 0 [0, 0] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Reviewed merges: first queue wait | 20 [20, 20] | 24.5 [24.5, 24.5] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Reviewed merges: repeat queue waits | 0 [0, 0] | 0 [0, 0] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Reviewed merges: active review | 10 [10, 10] | 10 [10, 10] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Reviewed merges: completed visits (count) | 1 [1, 1] | 1 [1, 1] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Reviewed merges: author response | 0 [0, 0] | 0 [0, 0] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+| fragile | load | new&#95;ready | Open work seen by arrivals (count) | 0 [0, 0] | 0 [0, 0] | 2 [2, 2] | 1 of 2 (engine&#95;truncated: 1) |
+
+Bypassed merges have no review start, so the clocks of reviewed merges leave them out. Closed and unfinished pull requests have no merge.
+
+| Assumption | Scenario | Population | Reviewed merges | Bypassed merges | Closed without merge | Open at the end | Open work, time average |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fragile | baseline | all&#95;work | 2 [2, 2] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0.000289352 [0.000289352, 0.000289352] |
+| fragile | baseline | new&#95;ready | 1 [1, 1] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0.000173611 [0.000173611, 0.000173611] |
+| fragile | bypass | all&#95;work | 0 [0, 0] | 1 [1, 1] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |
+| fragile | bypass | new&#95;ready | 0 [0, 0] | 1 [1, 1] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |
+| fragile | load | all&#95;work | 4 [4, 4] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0.00104167 [0.00104167, 0.00104167] |
+| fragile | load | new&#95;ready | 2 [2, 2] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0.000694444 [0.000694444, 0.000694444] |
 
 ## Uncertainty and robustness — SYNTHETIC
 

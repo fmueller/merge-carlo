@@ -130,6 +130,10 @@ def _differences(run: list[Metric], other: list[Metric], *, comparable: bool) ->
     return deltas
 
 
+def _reasons(samples: list[Metric]) -> dict[str, int]:
+    return dict(Counter(sample.reason for sample in samples if sample.reason is not None))
+
+
 def _relative(absolute: Metric, other: Metric) -> Metric:
     if absolute.value is None or other.value is None:
         return absolute
@@ -153,6 +157,8 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
     probability = Probability.model_construct(
         successes=count, trials=count, estimate=Metric(number), low=number, high=number
     )
+    # A measure is undefined for truncation and at most one reason of its own.
+    reasons = {"engine_truncated": count, "no_declared_review_capacity": count}
     per_run = [
         SummaryRow.model_construct(
             assumption="",
@@ -160,6 +166,7 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
             metric=f"{level}.{name}",
             summary=stats,
             event_probability=probability if name == "backlog_exceeded" else None,
+            undefined_reasons=reasons,
         )
         for level in ("all_work", "new_ready")
         for name in _metrics(None)
@@ -176,10 +183,7 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
         relative=stats,
         more_merges=probability,
         other_measures=dict.fromkeys(COMPARED_MEASURES, stats),
-        # A measure is undefined for truncation and at most one reason of its own.
-        undefined_reasons=dict.fromkeys(
-            ("all_work.merges", *COMPARED_MEASURES), {"engine_truncated": count, "no_declared_review_capacity": count}
-        ),
+        undefined_reasons=dict.fromkeys(("all_work.merges", *COMPARED_MEASURES), reasons),
     )
     sets = [assumption.name for assumption in experiment.assumptions]
     scenarios = ["baseline", *(scenario.name for scenario in experiment.scenarios)]
@@ -322,6 +326,7 @@ def _bundle(
                 event_probability=wilson(int(sum(defined)), len(defined))
                 if metric.endswith(".backlog_exceeded")
                 else None,
+                undefined_reasons=_reasons(samples),
             )
         )
     comparisons = []
@@ -345,10 +350,7 @@ def _bundle(
                 ]
                 paired.append((pair, deltas, relative))
                 defined = [delta.value for delta in absolute if delta.value is not None]
-                undefined = {
-                    measure: dict(Counter(delta.reason for delta in samples if delta.reason is not None))
-                    for measure, samples in deltas.items()
-                }
+                undefined = {measure: _reasons(samples) for measure, samples in deltas.items()}
                 comparisons.append(
                     Comparison(
                         assumption=pair.run.assumption,

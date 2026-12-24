@@ -1,12 +1,12 @@
 ---
 id: T-072-report-review-clocks-and-open-work-separately
 title: Report review clocks and open work separately
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#review-clocks-and-open-work
 dependencies:
     - T-086-simulate-several-assumption-sets-from-saved
-updated_at: "2026-12-23T19:07:53Z"
+updated_at: "2026-12-24T09:22:07Z"
 ---
 
 # T-072-report-review-clocks-and-open-work-separately Report review clocks and open work separately
@@ -40,3 +40,14 @@ Add the first-decision clock, the ready-to-merge split and open work in progress
   themselves. Update the limits that `docs/artifacts.md` and `CHANGELOG.md` state.
 - Saved comparisons: `Comparison` in `reporting.py`. Add a compared measure to `COMPARED_MEASURES` there; mark counts
   as `count`, so that runs with different units are never subtracted.
+- 2026-12-24T09:22:07Z: verification pass
+- Clocks: `test_review_clocks_split_the_same_reviewed_merges` works out every clock by hand for reviewed, bypassed and
+  unfinished work. Definitions: `docs/limitations.md#review-clocks-and-open-work`.
+- Open work: `test_simultaneous_arrivals_see_the_open_work_before_any_event_at_that_time` has two arrivals that both
+  see three open pull requests while one merges. `test_conservation` checks open work against the engine's ledger.
+- Older bundles: `test_artifacts_written_by_v0_1_1_still_load` keeps every v0.1.1 value and shows `not_recorded` for
+  the rest. The model version did not change.
+- Readings the spec leaves open: stage times are totals per reviewed merge; author response includes fixes after failed
+  checks; arrivals in the new-ready population see only that population.
+- Open maintainer decision: the size check now refuses runs above about 350 pairs of assumption set and scenario, down
+  from about 790. See `docs/artifacts.md#summary-size-limit`.

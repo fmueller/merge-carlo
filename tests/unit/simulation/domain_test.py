@@ -256,12 +256,28 @@ def test_counts_timestamps_and_service_accounting_span_revisions() -> None:
     assert current.first_review_at == 5.0
     assert current.first_review_completed_at == 50.0
     assert current.queue_wait_seconds == 7.0
+    assert (current.first_queue_wait_seconds, current.repeat_queue_wait_seconds) == (3.0, 4.0)
+    assert current.initial_verification_seconds == 1.0  # not the recheck after the review
+    assert current.author_response_seconds == 5.0
     assert current.active_review_seconds == 45.0
     changed_again = current.transition(LifecycleEvent.CHANGES_REQUESTED, at=70.0)
     assert changed_again.first_review_completed_at == 50.0
     approved = current.transition(LifecycleEvent.REVIEW_APPROVED, at=75.0)
     assert approved.first_review_completed_at == 50.0
     assert approved.approved_revision == 2
+
+
+@pytest.mark.unit
+def test_a_failed_check_before_review_splits_into_verification_and_author_response() -> None:
+    current = pull_request()
+    current = current.transition(LifecycleEvent.START_VERIFICATION, at=0.0)
+    current = current.transition(LifecycleEvent.VERIFICATION_FAILED, at=2.0)
+    current = current.transition(LifecycleEvent.REVISION_SUBMITTED, at=9.0)
+    current = current.transition(LifecycleEvent.VERIFICATION_PASSED, at=12.0)
+    current = current.transition(LifecycleEvent.REVIEW_STARTED, at=16.0)
+    assert current.initial_verification_seconds == 5.0  # (2 - 0) + (12 - 9)
+    assert current.author_response_seconds == 7.0
+    assert (current.first_queue_wait_seconds, current.repeat_queue_wait_seconds) == (4.0, 0.0)
 
 
 @pytest.mark.unit
@@ -279,6 +295,7 @@ def test_termination_accumulates_current_queue_wait_after_an_earlier_review(even
     terminal = current.transition(event, at=42.0)
 
     assert terminal.queue_wait_seconds == 16.0  # (18 - 13) + (42 - 31)
+    assert terminal.repeat_queue_wait_seconds == 11.0
     assert terminal.queue_entered_at is None
     assert terminal.active_review_seconds == 7.0
     assert terminal.first_review_at == 18.0

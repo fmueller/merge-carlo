@@ -1,6 +1,7 @@
 """Measurement-window accounting without event traces or pooled PR summaries."""
 
 import math
+from bisect import bisect_left
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -65,6 +66,34 @@ class MetricDictionary:
     review_utilization: Metric
     requested_changes: int
     unreviewed_merges: int
+    # First reviews decided in the window: the sample of first_review_* and first_decision_*.
+    first_decisions: int
+    first_decision_median: Metric
+    first_decision_p95: Metric
+    # Merges in the window after human review: the sample of every per-PR clock below.
+    reviewed_merges: int
+    reviewed_merge_median: Metric
+    reviewed_merge_p95: Metric
+    ready_to_first_review_median: Metric
+    ready_to_first_review_p95: Metric
+    first_review_to_merge_median: Metric
+    first_review_to_merge_p95: Metric
+    initial_verification_median: Metric
+    initial_verification_p95: Metric
+    first_queue_wait_median: Metric
+    first_queue_wait_p95: Metric
+    repeat_queue_wait_median: Metric
+    repeat_queue_wait_p95: Metric
+    active_review_median: Metric
+    active_review_p95: Metric
+    review_visits_median: Metric
+    review_visits_p95: Metric
+    author_response_median: Metric
+    author_response_p95: Metric
+    # Open work is every ready PR until merge or closure. Its sample at arrivals is `arrivals`.
+    wip_time_average: float
+    arrival_wip_median: Metric
+    arrival_wip_p95: Metric
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +114,13 @@ class MetricSummary:
 
 def _quantile(values: list[float], q: float, reason: str) -> Metric:
     return Metric(float(np.quantile(values, q))) if values else Metric(None, reason)
+
+
+def _median_p95(values: list[float], reason: str) -> tuple[Metric, Metric]:
+    if not values:
+        return Metric(None, reason), Metric(None, reason)
+    median, p95 = np.quantile(values, (0.5, 0.95))
+    return Metric(float(median)), Metric(float(p95))
 
 
 def summarize_metrics(metrics: Iterable[Metric]) -> MetricSummary:
@@ -159,14 +195,29 @@ class Measurement:
             arrivals = sum(p.ready_at >= window.start for p in selected)
             carry = sum(p.ready_at < window.start for p in selected)
             unresolved = len(selected) - len(merged) - abandoned
-            review_delays = [
-                p.first_review_at - p.ready_at
+            first_reviews = [
+                (p.first_review_at - p.ready_at, self.first_completed[p.pr_id] - p.ready_at)
                 for p in selected
                 if p.first_review_at is not None
                 and p.pr_id in self.first_completed
                 and window.start <= self.first_completed[p.pr_id] < window.end
             ]
+            review_delays = [start for start, _ in first_reviews]
             merge_delays = [p.terminal_at - p.ready_at for p in merged if p.terminal_at is not None]
+            reviewed = [
+                (p, p.first_review_at, p.terminal_at)
+                for p in merged
+                if p.first_review_at is not None and p.terminal_at is not None
+            ]
+
+            def clock(values: list[float]) -> tuple[Metric, Metric]:
+                return _median_p95(values, "no_reviewed_merges")
+
+            spans = [(p.ready_at, p.terminal_at) for p in selected if p.terminal_at is not None]
+            ready = sorted(start for start, _ in spans)
+            ended = sorted(end for _, end in spans)
+            # Strict comparisons leave out every event at the arrival's own time, on both sides.
+            seen = [float(bisect_left(ready, t) - bisect_left(ended, t)) for t in ready if t >= window.start]
 
             def share(review: bool) -> HorizonShare:
                 # A deadline exactly at the half-open end is not observable.
@@ -208,6 +259,20 @@ class Measurement:
                 else Metric(None, "no_declared_review_capacity"),
                 self.changes[level],
                 sum(p.first_review_at is None for p in merged),
+                len(first_reviews),
+                *_median_p95([decision for _, decision in first_reviews], "no_completed_reviews"),
+                len(reviewed),
+                *clock([end - p.ready_at for p, _, end in reviewed]),
+                *clock([start - p.ready_at for p, start, _ in reviewed]),
+                *clock([end - start for _, start, end in reviewed]),
+                *clock([p.initial_verification_seconds for p, _, _ in reviewed]),
+                *clock([p.first_queue_wait_seconds for p, _, _ in reviewed]),
+                *clock([p.repeat_queue_wait_seconds for p, _, _ in reviewed]),
+                *clock([p.active_review_seconds for p, _, _ in reviewed]),
+                *clock([float(p.review_visit_count) for p, _, _ in reviewed]),
+                *clock([p.author_response_seconds for p, _, _ in reviewed]),
+                math.fsum(end - max(start, window.start) for start, end in spans) / (window.end - window.start),
+                *_median_p95(seen, "no_arrivals"),
             )
 
         return RunMetrics(dictionary(0), dictionary(1))

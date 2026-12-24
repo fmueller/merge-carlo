@@ -268,6 +268,50 @@ transition trace is needed. Definitions are:
   gives `None` with `no_declared_review_capacity`; idle declared capacity gives
   zero. Unreviewed merges have no human-review start.
 
+### Review clocks and open work
+
+Both populations also report these measures. Medians and p95s use linear
+interpolation, and all times are elapsed seconds unless stated.
+
+- `first_decision_*` is readiness to the first completed human decision, an approval
+  or requested changes, for decisions in the window. It covers the same pull requests
+  as `first_review_*`; `first_decisions` is the sample size of both. Neither is the
+  time to a first human comment.
+- `reviewed_merges` counts merges in the window after human review.
+  `reviewed_merge_*` is their readiness to merge, split at the first review start
+  into `ready_to_first_review_*` and `first_review_to_merge_*`. The two parts add up
+  for each pull request, but their quantiles need not. Bypassed merges have no review
+  start: `unreviewed_merges` counts them, and only `ready_to_merge_*` includes them.
+- The same reviewed merges supply per-pull-request totals from readiness to merge,
+  including any part before the window:
+  - `initial_verification_*`: checks before the first review, including repeated ones.
+  - `first_queue_wait_*` and `repeat_queue_wait_*`: waiting for the first visit, and
+    for all later ones. One visit gives a repeat wait of zero, which counts.
+  - `active_review_*`: reviewer service consumed, without off-duty time.
+  - `review_visits_*`: completed visits, a count.
+  - `author_response_*`: fixes after failed checks and after requested changes. Fixes
+    for checks that fail before the first review come before the first review start.
+
+  They need not add up to the time to merge. Rechecks after a review, off-duty time
+  during a visit, and the coordination delay make up the rest. Never use the time
+  after the first review start as review effort.
+- `wip_time_average` is open work averaged over the window. Open work is every ready
+  pull request until merge or closure, whether or not it is in the review queue;
+  reaching the horizon leaves it open.
+- `arrival_wip_*` is the open work that arrivals in the window see, with `arrivals`
+  as its sample size. Each arrival sees the count just before any event at its own
+  time, so simultaneous arrivals see the same number and not each other. If two pull
+  requests arrive while three are open, both see three, even if one of the three
+  merges at that moment.
+- All-work open work includes carry-in. New-ready open work counts only pull requests
+  that became ready in the window.
+
+Without a sample, the reason is `no_completed_reviews`, `no_reviewed_merges` or
+`no_arrivals`. The clocks cover only completed first reviews or reviewed merges, so
+read them beside bypassed merges, abandonments and `wip_end`.
+
+### Run summaries
+
 `summarize_metrics` consumes one selected scalar per replication and returns its
 median, 5th and 95th percentiles, plus total/defined/excluded run counts. Feed it
 run medians or run p95s separately, never pooled PR delays, and keep assumption
@@ -276,7 +320,8 @@ sets, scenarios and population levels separate. An all-undefined selection gives
 consumer; the runner does not accumulate them or PR diagnostics. Persisted
 reports use these summaries and add 95% Wilson intervals for run-level backlog
 exceedance and paired runs with more merges. Zero observed events do not imply
-certainty. Paired artifact deltas cover all-work merges, arrivals, open work, queue length,
+certainty. Paired artifact deltas cover all-work merges, arrivals, open work at the
+end of the window, queue length,
 median first-review and ready-to-merge time, and utilization. A difference between
 two run medians is not the change for any one pull request.
 

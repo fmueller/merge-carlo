@@ -250,6 +250,58 @@ def test_reject_probability_denominator_mismatch(tmp_path: Path, paired: bool) -
         render_report(tmp_path)
 
 
+def test_report_shows_review_clocks_with_samples_counts_and_missing_measures(tmp_path: Path) -> None:
+    counts = {"first_decisions": 7, "reviewed_merges": 4, "unreviewed_merges": 2, "abandonments": 1, "wip_end": 6}
+    clocks = {
+        "first review start to merge": ("first_review_to_merge", 11),
+        "initial verification": ("initial_verification", 12),
+        "repeat queue waits": ("repeat_queue_wait", 13),
+        "active review": ("active_review", 14),
+        "author response": ("author_response", 15),
+    }
+    medians = {f"{name}_median": value for name, value in clocks.values()}
+    split = MetricSummary(10, 5, 5, Metric(30), Metric(20), Metric(50))
+    summary = fixture()
+    rows = [
+        SummaryRow(
+            assumption="low",
+            scenario="load",
+            metric=f"all_work.{name}",
+            summary=MetricSummary(10, 8, 2, Metric(value), Metric(value), Metric(value)),
+            undefined_reasons={"engine_truncated": 2},
+        )
+        for name, value in {**counts, **medians}.items()
+    ] + [
+        SummaryRow(
+            assumption="low",
+            scenario="load",
+            metric=f"all_work.ready_to_first_review_{name}",
+            summary=split,
+            undefined_reasons={"engine_truncated": 2, "no_reviewed_merges": 3},
+        )
+        for name in ("median", "p95")
+    ]
+    (tmp_path / "summary.json").write_text(
+        summary.model_copy(update={"rows": [*summary.rows, *rows]}).model_dump_json()
+    )
+    report = render_report(tmp_path).replace("&#95;", "_")
+    assert (
+        "| low | load | all_work | Reviewed merges: ready to first review start | 30 [20, 50] | 30 [20, 50] "
+        "| 4 [4, 4] | 5 of 10 (engine_truncated: 2, no_reviewed_merges: 3) |"
+    ) in report
+    # Every measure the saved file lacks says so, and is neither zero nor left out.
+    missing = "null (not_recorded)"
+    assert (
+        f"| low | load | all_work | Ready to first human decision | {missing} | {missing} | 7 [7, 7] "
+        "| 10 of 10 (not_recorded: 10) |"
+    ) in report
+    assert f"| low | load | all_work | 4 [4, 4] | 2 [2, 2] | 1 [1, 1] | 6 [6, 6] | {missing} |" in report
+    assert f"| low | load | new_ready | Reviewed merges: author response | {missing} |" in report
+    for label, (_, value) in clocks.items():
+        assert f"| low | load | all_work | Reviewed merges: {label} | {value} [{value}, {value}] |" in report
+    assert "all_work&#46;ready_to_first_review" not in report  # not repeated in the table of other metrics
+
+
 def compared(medians: dict[str, dict[str, float | None]]) -> Summary:
     """Return a saved summary with these median paired deltas per scenario and assumption set."""
 
@@ -367,4 +419,14 @@ def test_reject_inconsistent_saved_comparison(mutate: Callable[[dict[str, Any]],
     data = fixture().model_dump(mode="json")
     mutate(data["comparisons"][0])
     with pytest.raises(ValidationError, match=message):
+        Summary.model_validate(data)
+
+
+@pytest.mark.parametrize("reasons", [{"engine_truncated": 3}, {"engine_truncated": 3, "no_merges": -1}])
+def test_reject_row_reasons_that_do_not_account_for_undefined_runs(reasons: dict[str, int]) -> None:
+    data = fixture().model_dump(mode="json")
+    data["rows"][0]["undefined_reasons"] = {"engine_truncated": 2}
+    Summary.model_validate(data)
+    data["rows"][0]["undefined_reasons"] = reasons
+    with pytest.raises(ValidationError, match="undefined reasons must account"):
         Summary.model_validate(data)

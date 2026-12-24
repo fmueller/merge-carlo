@@ -102,6 +102,11 @@ class PullRequest:
     abandonment_deadline: float | None = None
     _last_transition_at: float | None = None
     first_review_completed_at: float | None = None
+    # Elapsed time by stage. Checks count until the first review; author response covers failed checks and reviews.
+    initial_verification_seconds: float = 0.0
+    first_queue_wait_seconds: float = 0.0
+    repeat_queue_wait_seconds: float = 0.0
+    author_response_seconds: float = 0.0
 
     _TRANSITIONS: ClassVar[dict[PullRequestState, dict[LifecycleEvent, PullRequestState]]] = {
         PullRequestState.READY: {
@@ -167,6 +172,10 @@ class PullRequest:
         for name, value in (
             ("queue_wait_seconds", self.queue_wait_seconds),
             ("active_review_seconds", self.active_review_seconds),
+            ("initial_verification_seconds", self.initial_verification_seconds),
+            ("first_queue_wait_seconds", self.first_queue_wait_seconds),
+            ("repeat_queue_wait_seconds", self.repeat_queue_wait_seconds),
+            ("author_response_seconds", self.author_response_seconds),
         ):
             self._validate_duration(name, value)
         for name, value in (
@@ -250,6 +259,23 @@ class PullRequest:
         ):
             raise TransitionError("merge requires current verification and review approval or bypass")
 
+        return self._account_stage(at)._apply(event, target=target, at=at)
+
+    def _account_stage(self, at: float) -> PullRequest:
+        """Add the time since the latest transition to the stage that ends now."""
+
+        elapsed = at - self.last_transition_at
+        if self.state is PullRequestState.VERIFYING and self.review_visit_count == 0:
+            return replace(self, initial_verification_seconds=self.initial_verification_seconds + elapsed)
+        if self.state is PullRequestState.QUEUED_FOR_REVIEW:
+            if self.review_visit_count == 0:
+                return replace(self, first_queue_wait_seconds=self.first_queue_wait_seconds + elapsed)
+            return replace(self, repeat_queue_wait_seconds=self.repeat_queue_wait_seconds + elapsed)
+        if self.state is PullRequestState.AUTHOR_RESPONSE:
+            return replace(self, author_response_seconds=self.author_response_seconds + elapsed)
+        return self
+
+    def _apply(self, event: LifecycleEvent, *, target: PullRequestState, at: float) -> PullRequest:
         if event in _TERMINAL_REASONS:
             return self._terminate(event, target=target, at=at)
         if event is LifecycleEvent.START_VERIFICATION:
