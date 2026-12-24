@@ -13,7 +13,7 @@ updated_at: "2026-12-24T09:47:12Z"
 
 ## Description
 
-The end-to-end check of T-072 found the numbers in "Review clocks and open work" correct, but four places where a reader of `report.md` could misunderstand them. The end-to-end check of T-074 added two more in the tables that follow. Change what the report shows, not the measures, their saved names or their values.
+The end-to-end check of T-072 found the numbers in "Review clocks and open work" correct, but four places where a reader of `report.md` could misunderstand them. The end-to-end check of T-074 added two more in the tables that follow, and the check of T-076 added wording that is unclear once a report has a merge queue. Change what the report shows, not the measures, their saved names or their values.
 
 ## Acceptance
 
@@ -23,6 +23,9 @@ The end-to-end check of T-072 found the numbers in "Review clocks and open work"
 - The introduction is a short list instead of one 225-word paragraph, and the two "ready to first review start" clocks have labels that name their different populations.
 - In "Work balance and reviewer service", a cell whose value is undefined in some usable runs shows how many runs it covers and the reason. Today it shows a median, or a bare `null`, as if it covered all of them.
 - The text above "Merge difference per added arrival" names every difference that makes a pair undefined, including replacement demand, and says that an absence or bypass that changes nothing still counts.
+- In a report with a merge queue, "Work balance and reviewer service" says that the queue its visits enter is the review queue, and the clock introduction says that the coordination delay comes before a pull request enters the merge queue.
+- "Fit diagnostics" says where it lists merge queues that the validation replay never uses one, so it does not seem to contradict the merge queue scenarios in the same report.
+- The first mention of trunk breakage in a report explains the term, and "red build" is replaced by plain words.
 - Reports from v0.1.1 bundles still render.
 
 ## Verification Notes
@@ -33,3 +36,5 @@ The end-to-end check of T-072 found the numbers in "Review clocks and open work"
 ## Implementation Notes
 
 - Text and labels: `_clocks` and `CLOCKS` in `src/merge_carlo/reporting.py`. The golden reports are in `tests/unit/fixtures/`.
+- Merge queue wording: `_clocks`, `_workload`, `_trunk_breakage` and `_queue_comparisons` in `reporting.py`, and
+  `_STRUCTURAL_FIT_LIMITATION_LABELS` in `src/merge_carlo/validation.py`.
