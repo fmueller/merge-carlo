@@ -22,6 +22,8 @@ Make queue policies configurable in scenario files and report the queue metrics 
 - An override changes only queue policy, so latent work and failure draws stay shared.
 - Every listed queue metric has a denominator, eligibility, censoring and undefined reason.
 - Every queue versus no-queue comparison states that trunk breakage is not modeled, and never presents queue cost as a net loss.
+- When build durations vary, the scenario documentation and the report say that group sizes mostly draw different durations, so a single paired run can favor either size by chance.
+- An invalid queue value names its field and says what is allowed, and the documentation warns that a minimum group size has no effect with the default wait of zero.
 - `oracle_isolation` is labeled an optimistic bound, and build-concurrency utilization is not called runner utilization.
 
 ## Verification Notes
@@ -47,3 +49,10 @@ Make queue policies configurable in scenario files and report the queue metrics 
 - The Python policy has no basis field, like the other Python parameters. The scenario file must record a basis for each
   queue parameter.
 - `_only_demand_added` in `artifacts.py` must compare the queue policy too, or a queue would count as added demand.
+- The end-to-end check of T-075 found no wrong queue result in 33,600 random runs. It measured the effect of varying
+  durations: 40 entries, one slot, 400 seeds, mean build 600 seconds. Going from group size 4 to 5 saved 1,200 seconds
+  in every run with constant builds. With builds of 300 or 900 seconds it saved 1,166 on average, but the larger size was
+  slower in 8.5% of the runs; with 60 or 1,140 seconds, in 22%. Constant durations or many replications avoid a wrong
+  reading.
+- The same check found messages of `MergeQueuePolicy` that cover several fields at once, a bare `TypeError` for
+  `build_seconds=600`, and an unknown isolation rule described as "not supported yet".
