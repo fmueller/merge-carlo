@@ -1,9 +1,9 @@
 """Merge queue: entry order, speculative group builds, isolation and ejection.
 
 An entry is an item and a revision; the queue does not know what the item is.
-Times are exact seconds from the run start. At one time, the caller enters every due
-item and calls advance. After each departure, it enters the items that have become
-due and calls advance again, until nothing leaves.
+Times are exact seconds from the run start. At one time, the caller withdraws items, then
+enters every due item and calls advance. After each departure, it enters the items that
+have become due and calls advance again, until nothing leaves.
 """
 
 import math
@@ -19,6 +19,11 @@ from merge_carlo.simulation.randomness import random_stream
 # Item, revision, and the attempt of that revision, counted from one.
 type EntryKey = tuple[str, int, int]
 
+# Why a build started. After an ejection, member_left marks the rest of the build that lost a member
+# and earlier_ejection a later group.
+type BuildCause = Literal["new_group", "bisect", "flaky_retry", "member_left", "earlier_ejection"]
+type BuildOutcome = Literal["passed", "failed", "flaked", "invalidated"]
+
 
 class QueueOutcome(StrEnum):
     """How an entry left the queue; every value except merged is an ejection reason."""
@@ -26,6 +31,8 @@ class QueueOutcome(StrEnum):
     MERGED = "merged"
     MEMBER_FAILURE = "member_failure"
     MERGE_CONFLICT = "merge_conflict"
+    RETRY_EXHAUSTED = "retry_exhausted"
+    ABANDONED = "abandoned"
     SUPERSEDED = "superseded"
 
 
@@ -36,7 +43,9 @@ class MergeQueuePolicy:
     Build durations are equally weighted elapsed-second samples without runner
     capacity; a singleton is constant. Never supply observed enqueue-to-merge delay.
     `oracle_isolation` finds every failing member at once, which is an optimistic bound.
-    Limits are inclusive per item across all revisions.
+    `bisect` rebuilds the halves of a failed group one after the other until each failing
+    member has failed alone. `max_build_attempts` counts the first build and its retries.
+    `max_queue_attempts` and `max_builds` are inclusive per item across all revisions.
     """
 
     build_seconds: tuple[float, ...]
@@ -48,24 +57,25 @@ class MergeQueuePolicy:
     merge_conflict_probability: float = 0
     isolation: Literal["oracle_isolation", "bisect"] = "oracle_isolation"
     flake_probability: float = 0
+    max_build_attempts: int = 3
     max_queue_attempts: int = 100
     max_builds: int = 100
 
     def __post_init__(self) -> None:
-        if self.isolation != "oracle_isolation":
-            raise ValueError(f"isolation rule {self.isolation!r} is not supported yet; use 'oracle_isolation'")
-        if self.flake_probability != 0:
-            raise ValueError("flaky builds are not supported yet; leave the flake probability at zero")
+        if self.isolation not in ("oracle_isolation", "bisect"):
+            raise ValueError("isolation must be 'oracle_isolation' or 'bisect'")
         if not self.build_seconds or any(not math.isfinite(t) or t < 0 for t in self.build_seconds):
             raise ValueError("build durations must be nonempty, finite and nonnegative")
         if not math.isfinite(self.max_wait_seconds) or self.max_wait_seconds < 0:
             raise ValueError("minimum-size wait must be finite and nonnegative")
-        if not 0 <= self.member_failure_probability <= 1 or not 0 <= self.merge_conflict_probability <= 1:
-            raise ValueError("queue probabilities must be between zero and one")
+        for probability in (self.member_failure_probability, self.merge_conflict_probability, self.flake_probability):
+            if not 0 <= probability <= 1:
+                raise ValueError("queue probabilities must be between zero and one")
         for limit in (
             self.max_group_size,
             self.min_group_size,
             self.max_concurrent_builds,
+            self.max_build_attempts,
             self.max_queue_attempts,
             self.max_builds,
         ):
@@ -89,17 +99,20 @@ class QueueVisit:
 
 @dataclass(frozen=True, slots=True)
 class QueueBuild:
-    """One build of a group; without an outcome it was still running at the end.
+    """One build of a group or, under bisect, of a part of it.
 
-    An invalidated build ended without a result because an earlier group lost a member.
-    A passed group that has to build again keeps its passed build.
+    Without an outcome it was still running at the end. A failed build has a failing member, a
+    flaked one has none. An invalidated build ended without a result because one of its members
+    or a member of an earlier group left. A passed group that has to build again keeps its
+    passed build.
     """
 
     group: int
     members: tuple[EntryKey, ...]
     started_at: float
+    cause: BuildCause
     ended_at: float | None = None
-    outcome: Literal["passed", "failed", "invalidated"] | None = None
+    outcome: BuildOutcome | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,11 +139,20 @@ class _Entry:
 @dataclass(slots=True)
 class _Group:
     number: int
-    entries: list[_Entry]
+    # What still has to pass, in queue order: the whole group or, under bisect, its open halves.
+    # Only the first part builds.
+    parts: list[list[_Entry]]
+    # Members that passed and wait for earlier entries.
+    passed: list[_Entry] = field(default_factory=list)
+    # The cause of the first part's next build, and how many of its builds flaked in a row.
+    cause: BuildCause = "new_group"
+    flakes: int = 0
     # The index of the running build in the log and its end; both are None while no build runs.
     build: int | None = None
     ends_at: Fraction | None = None
-    passed: bool = False
+
+    def entries(self) -> list[_Entry]:
+        return [*self.passed, *(entry for part in self.parts for entry in part)]
 
 
 class MergeQueue:
@@ -160,30 +182,29 @@ class MergeQueue:
         self._entered[item_id] += 1
         self._attempts[item_id, revision] += 1
         key = (item_id, revision, self._attempts[item_id, revision])
-
-        def fires(purpose: str, probability: float) -> bool:
-            # Keyed by the entry alone, so that every group size and concurrency shares the draw.
-            return random_stream(*self._seed, *key, purpose).random() < probability
-
+        # Keyed by the entry alone, so that every group size, concurrency and isolation rule shares the draws.
         entry = _Entry(
             at,
             *key,
-            conflicts=fires("queue-conflict", self._policy.merge_conflict_probability),
-            fails=fires("queue-failure", self._policy.member_failure_probability),
+            conflicts=self._fires(self._policy.merge_conflict_probability, *key, "queue-conflict"),
+            fails=self._fires(self._policy.member_failure_probability, *key, "queue-failure"),
         )
         insort(self._waiting, entry)
         self._visits[key] = QueueVisit(*key, float(at))
 
-    def supersede(self, item_id: str, at: Fraction) -> None:
-        """Remove a waiting entry because its item has a new revision."""
-        for entry in self._waiting:
-            if entry.item_id == item_id:
-                self._waiting.remove(entry)
-                self._leave(entry, QueueOutcome.SUPERSEDED, at)
-                return
-        if any(entry.item_id == item_id for entry in self._entries()):
-            raise ValueError(f"replacing {item_id!r} after its group has started is not supported yet")
-        raise ValueError(f"{item_id!r} is not queued")
+    def withdraw(
+        self, item_id: str, reason: Literal[QueueOutcome.ABANDONED, QueueOutcome.SUPERSEDED], at: Fraction
+    ) -> None:
+        """Remove an item's entry, if it is queued. Call this before advance at the same time."""
+        entry = next((entry for entry in self._entries() if entry.item_id == item_id), None)
+        if entry is None:
+            return
+        if entry in self._waiting:
+            self._waiting.remove(entry)
+        else:
+            group = next(group for group in self._groups if entry in group.entries())
+            self._eject(group, [entry], "invalidated", at)
+        self._leave(entry, reason, at)
 
     def advance(self, at: Fraction) -> tuple[tuple[str, QueueOutcome], ...]:
         """Finish due builds and, if nothing leaves, start builds; return what leaves, in queue order.
@@ -209,7 +230,10 @@ class MergeQueue:
         return MergeQueueLog(tuple(self._visits.values()), tuple(self._builds))
 
     def _entries(self) -> list[_Entry]:
-        return [entry for group in self._groups for entry in group.entries] + self._waiting
+        return [entry for group in self._groups for entry in group.entries()] + self._waiting
+
+    def _fires(self, probability: float, *key: str | int) -> bool:
+        return random_stream(*self._seed, *key).random() < probability
 
     def _slot_free(self) -> bool:
         return sum(group.ends_at is not None for group in self._groups) < self._policy.max_concurrent_builds
@@ -221,32 +245,79 @@ class MergeQueue:
         self._visits[entry.key()] = replace(self._visits[entry.key()], left_at=float(at), outcome=outcome)
 
     def _finish_builds(self, at: Fraction) -> list[tuple[_Entry, QueueOutcome]]:
-        ejected: list[_Entry] = []
-        for index, group in enumerate(self._groups):
+        ejected: list[tuple[_Entry, QueueOutcome]] = []
+        for group in self._groups:
             if group.ends_at is None or group.ends_at > at:
                 continue
-            ejected = [entry for entry in group.entries if entry.fails]
-            self._stop(group, "failed" if ejected else "passed", at)
-            group.passed = not ejected
-            if ejected:
-                group.entries = [entry for entry in group.entries if not entry.fails]
-                # Later groups built on the ejected members, even those that passed or end now.
-                for later in self._groups[index + 1 :]:
-                    self._stop(later, "invalidated", at)
-                    later.passed = False
-                if not group.entries:
-                    del self._groups[index]
+            part = group.parts[0]
+            failing = [entry for entry in part if entry.fails]
+            if failing and self._policy.isolation == "bisect" and len(part) > 1:
+                self._stop(group, "failed", at)
+                middle = (len(part) + 1) // 2
+                self._replace_part(group, [part[:middle], part[middle:]])
+            elif failing:
+                self._eject(group, failing, "failed", at)
+                ejected = [(entry, QueueOutcome.MEMBER_FAILURE) for entry in failing]
+                break
+            elif not self._flakes(part[0].key()):
+                self._stop(group, "passed", at)
+                group.passed += part
+                self._replace_part(group, [])
+            elif group.flakes + 1 < self._policy.max_build_attempts:
+                self._stop(group, "flaked", at)
+                group.flakes += 1
+                group.cause = "flaky_retry"
+            else:
+                self._eject(group, part, "flaked", at)
+                ejected = [(entry, QueueOutcome.RETRY_EXHAUSTED) for entry in part]
                 break
         merged: list[_Entry] = []
-        while self._groups and self._groups[0].passed:
-            merged += self._groups.pop(0).entries
-        return [(entry, QueueOutcome.MERGED) for entry in merged] + [
-            (entry, QueueOutcome.MEMBER_FAILURE) for entry in ejected
-        ]
+        while self._groups:
+            first = self._groups[0]
+            merged += first.passed
+            first.passed = []
+            if first.parts:
+                break
+            del self._groups[0]
+        return [(entry, QueueOutcome.MERGED) for entry in merged] + ejected
+
+    def _flakes(self, head: EntryKey) -> bool:
+        """Whether the latest build that this entry headed flakes; keyed like the build's duration."""
+        return self._fires(self._policy.flake_probability, *head, self._headed_builds[head], "queue-flake")
+
+    def _replace_part(self, group: _Group, parts: list[list[_Entry]]) -> None:
+        """Put these parts in place of the first one; the part that is now first has not built yet."""
+        group.parts[:1] = parts
+        group.cause = "bisect"
+        group.flakes = 0
+
+    def _eject(self, group: _Group, leaving: list[_Entry], outcome: BuildOutcome, at: Fraction) -> None:
+        """Take entries out of a group, ending its build with this outcome if that build includes them."""
+        if group.parts and leaving[0] in group.parts[0]:
+            if leaving == group.parts[0]:
+                # Nothing of this part is left, so the next build is of another half.
+                group.cause = "bisect"
+            elif group.build is not None:
+                group.cause = "member_left"
+            group.flakes = 0
+            self._stop(group, outcome, at)
+        group.passed = [entry for entry in group.passed if entry not in leaving]
+        remaining = [[entry for entry in part if entry not in leaving] for part in group.parts]
+        group.parts = [part for part in remaining if part]
+        # Later groups built on the entries that left, even those that passed or end now.
+        index = self._groups.index(group)
+        for later in self._groups[index + 1 :]:
+            self._stop(later, "invalidated", at)
+            later.parts = [later.entries()]
+            later.passed = []
+            later.cause = "earlier_ejection"
+            later.flakes = 0
+        if not group.entries():
+            del self._groups[index]
 
     def _start_builds(self, at: Fraction) -> list[tuple[_Entry, QueueOutcome]]:
         for group in self._groups:
-            if group.ends_at is None and not group.passed and self._slot_free() and not self.limit_reached:
+            if group.ends_at is None and group.parts and self._slot_free() and not self.limit_reached:
                 self._build(group, at)
         while (
             self._waiting
@@ -260,7 +331,7 @@ class MergeQueue:
             mergeable = [entry for entry in entries if not entry.conflicts]
             if mergeable:
                 self._formed += 1
-                group = _Group(self._formed, mergeable)
+                group = _Group(self._formed, [mergeable])
                 self._groups.append(group)
                 self._build(group, at)
             if conflicting:
@@ -268,19 +339,20 @@ class MergeQueue:
         return []
 
     def _build(self, group: _Group, at: Fraction) -> None:
-        if any(self._item_builds[entry.item_id] >= self._policy.max_builds for entry in group.entries):
+        part = group.parts[0]
+        if any(self._item_builds[entry.item_id] >= self._policy.max_builds for entry in part):
             self.limit_reached = True
             return
-        self._item_builds.update(entry.item_id for entry in group.entries)
-        head = group.entries[0].key()
+        self._item_builds.update(entry.item_id for entry in part)
+        head = part[0].key()
         self._headed_builds[head] += 1
         durations = self._policy.build_seconds
         stream = random_stream(*self._seed, *head, self._headed_builds[head], "queue-build")
         group.ends_at = at + Fraction(durations[int(stream.integers(len(durations)))])
         group.build = len(self._builds)
-        self._builds.append(QueueBuild(group.number, tuple(entry.key() for entry in group.entries), float(at)))
+        self._builds.append(QueueBuild(group.number, tuple(entry.key() for entry in part), float(at), group.cause))
 
-    def _stop(self, group: _Group, outcome: Literal["passed", "failed", "invalidated"], at: Fraction) -> None:
+    def _stop(self, group: _Group, outcome: BuildOutcome, at: Fraction) -> None:
         if group.build is not None:
             self._builds[group.build] = replace(self._builds[group.build], ended_at=float(at), outcome=outcome)
         group.build = group.ends_at = None

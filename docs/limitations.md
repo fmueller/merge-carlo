@@ -291,8 +291,8 @@ interpolation, and all times are elapsed seconds unless stated.
     for all later ones. One visit gives a repeat wait of zero, which counts.
   - `active_review_*`: reviewer service consumed, without off-duty time.
   - `review_visits_*`: completed visits, a count.
-  - `author_response_*`: fixes after failed checks, requested changes and merge queue
-    ejections. Fixes for checks that fail before the first review come before the first
+  - `author_response_*`: fixes after failed checks, requested changes, and merge queue
+    failures and conflicts. Fixes for checks that fail before the first review come before the first
     review start.
 
   They need not add up to the time to merge. Rechecks after a review, off-duty time
@@ -456,7 +456,7 @@ human-review evidence, never merge as a substitute.
 audited counts, unreviewed merges and their fraction of all merges (`None` with
 `no_merges` when undefined), and modeled active-review demand avoided. Avoided
 effort counts one rounded-up assumed constant visit at each bypass transition,
-including work later abandoned or censored during coordination. It is not
+including work later abandoned or censored during coordination or in a merge queue. It is not
 paired baseline effort saved and does not invent counterfactual repeat visits.
 Truncated runs are rejected. `render_bypass_report(summary)` renders these
 aggregates and the qualifications below without rerunning the simulation.
@@ -486,47 +486,92 @@ A pull request enters the queue after review or bypass and the coordination dela
   once the oldest waiting entry was enqueued `max_wait_seconds` ago. That wait also runs
   while no build slot is free.
 - **Builds.** Up to `max_concurrent_builds` groups build at once, each on trunk plus every
-  earlier unmerged group. A group that passed holds no slot while it waits. Members merge
-  together, after every earlier group. Durations are equally weighted samples of
-  `build_seconds`. Each build draws anew, keyed by replication, the group's first entry,
-  how many builds that entry has headed, and purpose (`queue-build`). Never use observed
-  enqueue-to-merge delay as a build duration.
-- **Failures.** `member_failure_probability` ejects an entry when its build ends. All
-  failing members of a group leave together, and the others build again at once as one
-  group. Later groups also build again, even if they had already passed, as slots allow.
+  earlier unmerged group. A group that passed holds no slot while it waits. Members
+  that passed in one build merge together, once every earlier entry has merged or left.
+  Durations are equally weighted samples of `build_seconds`. Each build draws anew, keyed
+  by replication, its first entry, how many builds that entry has headed, and purpose
+  (`queue-build`). Never use observed enqueue-to-merge delay as a build duration.
+- **Failures.** `member_failure_probability` makes every build with the entry fail. The
+  isolation rule decides when the entry is ejected. Later groups then build again without
+  it, even if they had already passed, as slots allow. A failing member in an earlier
+  group does not make a later group fail.
+- **Isolation.** Under `oracle_isolation`, all failing members of a group leave when its
+  build ends, and the others build again at once as one group. Under `bisect`, the failed
+  group splits into halves, the first one larger if the size is odd. They build one after
+  the other in the group's own slot. A half that fails splits again before the next half
+  starts, and an entry is ejected only after it has failed alone.
+- **Flaky builds.** `flake_probability` makes a build without a failing member fail for no
+  reason. The same members build again at once in the same slot. `max_build_attempts`
+  (3 by default) counts these builds, the first included. When the last one flakes too,
+  its members return to the queue at that moment as `retry_exhausted`. They keep their
+  revision, approval and checks, wait for no coordination delay, and get a new attempt
+  and a new minimum-size wait. The new attempt draws failure and conflict again, so an
+  unchanged revision can fail later.
+- **Abandonment.** A deadline removes a queued pull request, also when it would merge at
+  that moment. `MergeQueue.withdraw` removes an entry with a new revision the same way, as
+  `superseded`; in `run_fifo`, a queued pull request never gets a new revision. If the
+  entry is in the running build, the rest of that group or half builds again at once.
 - **Conflicts.** `merge_conflict_probability` ejects an entry when its group starts,
   before the build. The rest of the group builds at once. No waiting entry fills the gap.
-- **After an ejection.** The author responds, and the new revision needs new checks and a
-  new review or bypass. The next review is a repeat visit, but an ejection is not a
-  requested change.
+- **After a failure or conflict.** The author responds, and the new revision needs new
+  checks and a new review or bypass. The next review is a repeat visit, but an ejection is
+  not a requested change.
 
 Failure and conflict draws are keyed by replication, pull request, revision, attempt of
 that revision, and purpose (`queue-failure`, `queue-conflict`). Attempts count from one
-for each revision. Group size and concurrency therefore do not change an entry's draws,
-but they can change which failures happen before the horizon.
+for each revision. Group size, concurrency and isolation therefore do not change the draws
+of an attempt, but they can change which failures happen before the horizon. Each build
+also draws whether it flakes, keyed like its duration with purpose `queue-flake`. Flakes
+therefore depend on the grouping, and exhausted retries can add attempts whose failures
+another scenario does not have. A failing member takes precedence, and such a build uses
+up no flaky attempt. Abandonment deadlines are drawn at readiness and do not depend on the
+queue.
 
-At one time, all other due events are processed first, so that a pull request approved
-at that time can join a group. Due builds then finish in group order: an earlier failure
-invalidates a later build that ends at the same moment. Next, passed groups merge. An
-ejected pull request whose delays are all zero re-enters now. Then builds start, first
-the groups that must build again and then new groups. A pull request ejected for a
-conflict leaves as its group starts, so with zero delays it can only join a later group.
-Reviews are assigned last. Work that ends exactly at the horizon is censored, like every
-queued or building entry.
+The spec does not settle these cases in full. The model resolves them as follows:
+
+- While an earlier group is in `bisect`, later groups keep building and may pass, but
+  wait. They restart only when an entry of the earlier group is ejected or withdrawn.
+- A later group that restarts builds as a whole, even if it was already split.
+- When an entry is withdrawn from a group or half that has passed and waits, the other
+  members keep their pass, although nothing was built without that entry. If another half
+  of the group is building, it continues. Later groups restart.
+- When the attempts of a half run out, only that half returns to the queue, not the whole
+  group. An earlier half may already have merged.
+- Flaky attempts are counted anew when the members of a build change or an earlier group
+  loses an entry. They are not when another half of the same group loses one.
+
+At one time, deadlines come first. A build has no result, so it neither fails nor flakes,
+if one of its members or an entry of an earlier group is abandoned at the moment it would
+end. All other due events follow, so that a pull request approved at that time can join a
+group. Due builds then finish in group order: an earlier ejection invalidates a later
+build that ends at the same moment. Next, passed groups and halves merge. A pull request
+whose retries ran out, or whose delays after an ejection are all zero, re-enters now. Then
+builds start, first the groups that must build again or have another half to build, and
+then new groups. A pull request ejected for a conflict leaves as its group starts, so with
+zero delays it can only join a later group. Reviews are assigned last. Work that ends
+exactly at the horizon is censored, like every queued or building entry.
 
 `max_queue_attempts` limits how often a pull request enters the queue. `max_builds` limits
-the builds that include it, also those repeated because another entry failed. Both count
-across all its revisions and default to 100. One more entry or build stops the
-replication with `engine_truncated`. Work due at that moment may then stay unfinished.
+the builds that include it, also flaky retries, halves and those repeated because another
+entry left. Both count across all its revisions and default to 100. One more entry or
+build stops the replication with `engine_truncated`. Work due at that moment may then stay
+unfinished.
 
-`result.merge_queue` lists every entry with its outcome and every build with its members.
+`result.merge_queue` lists every entry with its outcome and every build with its members,
+outcome and cause. The outcomes of a build are `passed`, `failed`, `flaked` and
+`invalidated`, which means that it stopped without a result. The cause is `new_group`,
+`bisect` for the first build of a half, `flaky_retry`, `member_left` for the rest of a
+build that lost members, or `earlier_ejection` when an entry of an earlier group left.
+
 An entry without an outcome was still in the queue at the end: waiting, building, or
 passed behind an earlier group. Open work includes queued pull requests, and the time in
 the queue is part of `first_review_to_merge_*`.
 
 `oracle_isolation` finds every failing member at once, without extra builds to locate it.
-It is an optimistic bound. These are rejected until they are supported: `bisect`, flaky
-builds, abandonment together with a queue, and replacing an entry whose group has started.
+It is an optimistic bound. Both rules also know whether a red build flaked or has a
+failing member. A flaky build is never split, and a failing one is never retried first. A
+real queue cannot tell, so `bisect` too can understate the time and builds that isolation
+takes.
 
 Neither side of a comparison with a run without a queue models trunk breakage, which a
 queue exists to prevent. Do not read the added latency or builds as a net loss.

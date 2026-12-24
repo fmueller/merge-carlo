@@ -7,7 +7,7 @@ from fractions import Fraction
 from typing import Any, cast
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from numpy.random import Generator
 
@@ -21,7 +21,7 @@ from merge_carlo.simulation.engine import (
     RevisionLoops,
     run_fifo,
 )
-from merge_carlo.simulation.merge_queue import MergeQueue, MergeQueueLog, MergeQueuePolicy
+from merge_carlo.simulation.merge_queue import MergeQueue, MergeQueueLog, MergeQueuePolicy, QueueOutcome
 from merge_carlo.simulation.metrics import Metric, MetricWindow, ReviewService
 from merge_carlo.simulation.randomness import random_stream
 from tests.unit.simulation.engine_test import pr, span
@@ -47,12 +47,20 @@ def fire(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
         def stream(seed: int, replication: int, *key: str | int) -> Generator:
             return cast(Generator, Draw(key))
 
-        monkeypatch.setattr("merge_carlo.simulation.merge_queue.random_stream", stream)
+        for module in ("merge_queue", "engine"):
+            monkeypatch.setattr(f"merge_carlo.simulation.{module}.random_stream", stream)
 
     return install
 
 
-def simulate(policy: MergeQueuePolicy, ready: dict[str, float], *, until: float = 5000, response: float = 0) -> Any:
+def simulate(
+    policy: MergeQueuePolicy,
+    ready: dict[str, float],
+    *,
+    until: float = 5000,
+    response: float = 0,
+    abandonment: Abandonment | None = None,
+) -> Any:
     """Bypass review without delays, so each pull request enters the queue when it is ready."""
     return run_fifo(
         tuple(pr(name, ready=at) for name, at in ready.items()),
@@ -61,6 +69,7 @@ def simulate(policy: MergeQueuePolicy, ready: dict[str, float], *, until: float 
         service_seconds=1,
         loops=RevisionLoops(author_response_seconds=response),
         bypass=ReviewBypass(1, 0),
+        abandonment=abandonment,
         merge_queue=policy,
     )
 
@@ -213,7 +222,7 @@ def test_superseding_a_waiting_entry_moves_the_wait_to_the_next_oldest() -> None
     merge_queue = queue(policy, a=0, b=100)
     assert merge_queue.advance(Fraction(100)) == ()
     assert merge_queue.next_event() == 300
-    merge_queue.supersede("a", Fraction(200))
+    merge_queue.withdraw("a", QueueOutcome.SUPERSEDED, Fraction(200))
     assert merge_queue.next_event() == 400
     assert departures(merge_queue.log()) == {("a", 1): ("superseded", 200), ("b", 1): (None, None)}
     # The new revision is a new entry behind B, and its attempts start at one.
@@ -223,22 +232,35 @@ def test_superseding_a_waiting_entry_moves_the_wait_to_the_next_oldest() -> None
     assert merge_queue.log().builds[0].members == (("b", 1, 1), ("a", 2, 1))
 
 
-def test_unsupported_replacement_and_duplicate_entries_are_rejected() -> None:
+def test_superseding_a_building_entry_restarts_the_rest_of_its_group() -> None:
+    merge_queue = queue(MergeQueuePolicy((600,), max_group_size=2), a=0, b=0)
+    merge_queue.advance(Fraction(0))
+    with pytest.raises(ValueError, match="'a' is already queued"):
+        merge_queue.enqueue("a", 2, Fraction(100))
+    merge_queue.withdraw("a", QueueOutcome.SUPERSEDED, Fraction(100))
+    merge_queue.enqueue("a", 2, Fraction(100))
+    assert merge_queue.advance(Fraction(100)) == ()
+    assert merge_queue.next_event() == 700
+    assert merge_queue.advance(Fraction(700)) == (("b", "merged"),)
+    assert merge_queue.advance(Fraction(700)) == ()
+    assert merge_queue.advance(Fraction(1300)) == (("a", "merged"),)
+    assert departures(merge_queue.log())["a", 1] == ("superseded", 100)
+
+
+def test_withdrawing_an_item_that_is_not_queued_changes_nothing() -> None:
     merge_queue = queue(MergeQueuePolicy((600,)), a=0)
     merge_queue.advance(Fraction(0))
-    with pytest.raises(ValueError, match=r"replacing 'a' after its group has started is not supported yet"):
-        merge_queue.supersede("a", Fraction(1))
-    with pytest.raises(ValueError, match="'b' is not queued"):
-        merge_queue.supersede("b", Fraction(1))
-    with pytest.raises(ValueError, match="'a' is already queued"):
-        merge_queue.enqueue("a", 2, Fraction(1))
+    before = merge_queue.log()
+    merge_queue.withdraw("b", QueueOutcome.ABANDONED, Fraction(1))
+    assert merge_queue.log() == before and merge_queue.next_event() == 600
 
 
 @pytest.mark.parametrize(
     "change,message",
     [
-        ({"isolation": "bisect"}, "'bisect' is not supported yet; use 'oracle_isolation'"),
-        ({"flake_probability": 0.1}, "flaky builds are not supported yet"),
+        ({"isolation": "guess"}, "isolation must be 'oracle_isolation' or 'bisect'"),
+        ({"flake_probability": 1.1}, "probabilities"),
+        ({"max_build_attempts": 0}, "positive integers"),
         ({"build_seconds": ()}, "build durations"),
         ({"build_seconds": (600, -1)}, "build durations"),
         ({"build_seconds": (float("inf"),)}, "build durations"),
@@ -255,21 +277,9 @@ def test_unsupported_replacement_and_duplicate_entries_are_rejected() -> None:
         ({"min_group_size": 2}, "minimum group size"),
     ],
 )
-def test_policy_rejects_unsupported_and_invalid_settings(change: dict[str, Any], message: str) -> None:
+def test_policy_rejects_invalid_settings(change: dict[str, Any], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         MergeQueuePolicy(**{"build_seconds": (600,), **change})
-
-
-def test_abandonment_with_a_queue_is_rejected() -> None:
-    with pytest.raises(ValueError, match="abandonment with a merge queue is not supported yet"):
-        run_fifo(
-            (),
-            (),
-            span=span(0, 10),
-            service_seconds=1,
-            abandonment=Abandonment(1, (5,)),
-            merge_queue=MergeQueuePolicy((600,)),
-        )
 
 
 @pytest.mark.parametrize("limits", [{"max_queue_attempts": 2}, {"max_builds": 2}])
@@ -282,6 +292,30 @@ def test_safety_limits_are_inclusive_and_stop_the_run(limits: dict[str, int], bu
     assert (a.state, a.revision, a.terminal_at) == ("approved_waiting_merge", 3, None)
     assert len(result.merge_queue.builds) == 2
     assert result.boundaries[-1].at == 2 * build_seconds
+
+
+@pytest.mark.parametrize("limits,builds", [({"max_queue_attempts": 2}, 6), ({"max_builds": 2}, 2)])
+@pytest.mark.parametrize("build_seconds", [0, 600])
+def test_safety_limits_stop_builds_that_always_flake(limits: dict[str, int], builds: int, build_seconds: float) -> None:
+    # An entry builds three times, the default number of attempts, unless max_builds stops it first.
+    policy = MergeQueuePolicy((build_seconds,), flake_probability=1, **cast(Any, limits))
+    result = simulate(policy, {"a": 0})
+    (a,) = result.pull_requests
+    assert result.engine_truncated
+    assert (a.state, a.revision, a.terminal_at) == ("approved_waiting_merge", 1, None)
+    assert [build.outcome for build in result.merge_queue.builds] == ["flaked"] * builds
+    assert result.boundaries[-1].at == builds * build_seconds
+
+
+def test_the_build_limit_counts_each_half(fire: Callable[..., None]) -> None:
+    fire(("b", 1, 1, "queue-failure"))
+    policy = MergeQueuePolicy(
+        (600,), max_group_size=2, isolation="bisect", member_failure_probability=0.1, max_builds=2
+    )
+    result = simulate(policy, {"a": 0, "b": 0})
+    # B fails with A at 600 and alone at 1800. Its next revision would need a third build.
+    assert result.engine_truncated and result.boundaries[-1].at == 1800
+    assert [build.started_at for build in result.merge_queue.builds] == [0, 600, 1200]
 
 
 def test_no_build_starts_after_the_limit_stops_the_run(fire: Callable[..., None]) -> None:
@@ -357,6 +391,442 @@ def test_each_bypass_after_an_ejection_avoids_another_visit(fire: Callable[..., 
     assert (summary.merges_without_human_review, summary.modeled_review_effort_avoided_seconds) == (2, 4)
 
 
+@pytest.mark.parametrize(
+    "options,ready,firing,abandoned_at,left,builds",
+    [
+        pytest.param(
+            {"max_group_size": 4},
+            {"a": 0, "b": 0, "c": 0, "d": 0},
+            [("d", 1, 1, "queue-failure")],
+            None,
+            {"a": ("merged", 1200), "b": ("merged", 1200), "c": ("merged", 2400), "d": ("member_failure", 3000)},
+            [
+                "abcd 0-600 failed new_group",
+                "ab 600-1200 passed bisect",
+                "cd 1200-1800 failed bisect",
+                "c 1800-2400 passed bisect",
+                "d 2400-3000 failed bisect",
+            ],
+            id="last member fails",
+        ),
+        pytest.param(
+            {"max_group_size": 4},
+            {"a": 0, "b": 0, "c": 0, "d": 0},
+            [("b", 1, 1, "queue-failure"), ("d", 1, 1, "queue-failure")],
+            None,
+            {
+                "a": ("merged", 1800),
+                "b": ("member_failure", 2400),
+                "c": ("merged", 3600),
+                "d": ("member_failure", 4200),
+            },
+            [
+                "abcd 0-600 failed new_group",
+                "ab 600-1200 failed bisect",
+                "a 1200-1800 passed bisect",
+                "b 1800-2400 failed bisect",
+                "cd 2400-3000 failed bisect",
+                "c 3000-3600 passed bisect",
+                "d 3600-4200 failed bisect",
+            ],
+            id="a member of each half fails",
+        ),
+        pytest.param(
+            {"max_group_size": 4},
+            {"a": 0, "b": 0, "c": 0, "d": 0},
+            [("a", 1, 1, "queue-failure"), ("b", 1, 1, "queue-failure")],
+            None,
+            {
+                "a": ("member_failure", 1800),
+                "b": ("member_failure", 2400),
+                "c": ("merged", 3000),
+                "d": ("merged", 3000),
+            },
+            [
+                "abcd 0-600 failed new_group",
+                "ab 600-1200 failed bisect",
+                "a 1200-1800 failed bisect",
+                "b 1800-2400 failed bisect",
+                "cd 2400-3000 passed bisect",
+            ],
+            id="every member of a half fails alone",
+        ),
+        pytest.param(
+            {"max_group_size": 4},
+            {"a": 0, "b": 0, "c": 0, "d": 0},
+            [("d", 1, 1, "queue-failure"), ("a", "abandonment-occurrence")],
+            900,
+            {
+                "a": ("abandoned", 900),
+                "b": ("merged", 1500),
+                "c": ("merged", 2700),
+                "d": ("member_failure", 3300),
+            },
+            [
+                "abcd 0-600 failed new_group",
+                "ab 600-900 invalidated bisect",
+                "b 900-1500 passed member_left",
+                "cd 1500-2100 failed bisect",
+                "c 2100-2700 passed bisect",
+                "d 2700-3300 failed bisect",
+            ],
+            id="abandoned in the half that builds",
+        ),
+        pytest.param(
+            {"max_group_size": 3},
+            {"a": 0, "b": 0, "c": 0},
+            [("b", 1, 1, "queue-failure"), ("c", "abandonment-occurrence")],
+            900,
+            {"a": ("merged", 1800), "b": ("member_failure", 2400), "c": ("abandoned", 900)},
+            [
+                "abc 0-600 failed new_group",
+                "ab 600-1200 failed bisect",
+                "a 1200-1800 passed bisect",
+                "b 1800-2400 failed bisect",
+            ],
+            id="the first half is larger and a waiting half loses its only member",
+        ),
+        pytest.param(
+            {"max_group_size": 2},
+            {"a": 0, "b": 0},
+            [("b", 1, 1, "queue-failure"), ("a", "abandonment-occurrence")],
+            900,
+            {"a": ("abandoned", 900), "b": ("member_failure", 1500)},
+            [
+                "ab 0-600 failed new_group",
+                "a 600-900 invalidated bisect",
+                "b 900-1500 failed bisect",
+            ],
+            id="the half that builds loses its only member",
+        ),
+        pytest.param(
+            {"max_group_size": 2, "max_concurrent_builds": 2},
+            {"a": 0, "b": 0, "c": 0, "d": 0, "e": 700},
+            [("b", 1, 1, "queue-failure")],
+            None,
+            {
+                "a": ("merged", 1200),
+                "b": ("member_failure", 1800),
+                "c": ("merged", 2400),
+                "d": ("merged", 2400),
+                "e": ("merged", 2400),
+            },
+            [
+                "ab 0-600 failed new_group",
+                "cd 0-600 passed new_group",
+                "a 600-1200 passed bisect",
+                "e 700-1300 passed new_group",
+                "b 1200-1800 failed bisect",
+                "cd 1800-2400 passed earlier_ejection",
+                "e 1800-2400 passed earlier_ejection",
+            ],
+            id="later groups restart only when the bisected group ejects",
+        ),
+        pytest.param(
+            {"max_group_size": 2, "max_concurrent_builds": 2},
+            {"a": 0, "b": 0, "c": 0, "d": 0},
+            [("b", 1, 1, "queue-failure"), ("d", 1, 1, "queue-failure")],
+            None,
+            {
+                "a": ("merged", 1200),
+                "b": ("member_failure", 1800),
+                "c": ("merged", 3000),
+                "d": ("member_failure", 3600),
+            },
+            [
+                "ab 0-600 failed new_group",
+                "cd 0-600 failed new_group",
+                "a 600-1200 passed bisect",
+                "c 600-1200 passed bisect",
+                "b 1200-1800 failed bisect",
+                "d 1200-1800 invalidated bisect",
+                "cd 1800-2400 failed earlier_ejection",
+                "c 2400-3000 passed bisect",
+                "d 3000-3600 failed bisect",
+            ],
+            id="a later group in bisect restarts whole",
+        ),
+        pytest.param(
+            {"max_group_size": 2, "max_build_attempts": 2},
+            {"a": 0, "b": 0},
+            # The first build fails and flakes at once: the failure counts, and the flake uses up no attempt.
+            [("b", 1, 1, "queue-failure"), ("a", 1, 1, 1, "queue-flake"), ("a", 1, 1, 2, "queue-flake")],
+            None,
+            {"a": ("merged", 1800), "b": ("member_failure", 2400)},
+            [
+                "ab 0-600 failed new_group",
+                "a 600-1200 flaked bisect",
+                "a 1200-1800 passed flaky_retry",
+                "b 1800-2400 failed bisect",
+            ],
+            id="a flake in a half is retried",
+        ),
+        pytest.param(
+            {"max_group_size": 2, "max_concurrent_builds": 2, "build_seconds": (400, 900, 300)},
+            {"a": 0, "b": 0, "c": 0, "d": 0},
+            [("d", 1, 1, "queue-failure")],
+            None,
+            {"a": ("merged", 900), "b": ("merged", 900), "c": ("merged", 900), "d": ("member_failure", 1100)},
+            [
+                "ab 0-900 passed new_group",
+                "cd 0-300 failed new_group",
+                "c 300-700 passed bisect",
+                "d 700-1100 failed bisect",
+            ],
+            id="a passed half merges while the other half builds",
+        ),
+        pytest.param(
+            {"max_group_size": 3, "max_concurrent_builds": 2, "build_seconds": (600, 3200, 600)},
+            {"a": 0, "b": 100, "c": 100, "d": 100},
+            [("c", 1, 1, "queue-failure")],
+            None,
+            {"a": ("merged", 3200), "b": ("merged", 3200), "c": ("member_failure", 2500), "d": ("merged", 3200)},
+            [
+                "a 0-3200 passed new_group",
+                "bcd 100-700 failed new_group",
+                "bc 700-1300 failed bisect",
+                "b 1300-1900 passed bisect",
+                "c 1900-2500 failed bisect",
+                "d 2500-3100 passed bisect",
+            ],
+            id="several passed halves wait for an earlier group",
+        ),
+        pytest.param(
+            {"max_group_size": 2, "max_concurrent_builds": 2, "build_seconds": (400, 900, 300)},
+            {"a": 0, "b": 0, "c": 0, "d": 0},
+            [("d", 1, 1, "queue-failure"), ("c", "abandonment-occurrence")],
+            800,
+            {"a": ("merged", 900), "b": ("merged", 900), "c": ("abandoned", 800), "d": ("member_failure", 1100)},
+            [
+                "ab 0-900 passed new_group",
+                "cd 0-300 failed new_group",
+                "c 300-700 passed bisect",
+                "d 700-1100 failed bisect",
+            ],
+            id="abandoned in a passed half while the other half builds",
+        ),
+        pytest.param(
+            {"max_group_size": 2, "max_build_attempts": 2},
+            {"a": 0, "b": 0},
+            [("a", 1, 1, 1, "queue-flake"), ("b", 1, 1, 1, "queue-flake"), ("a", "abandonment-occurrence")],
+            900,
+            {"a": ("abandoned", 900), "b": ("merged", 2100)},
+            [
+                "ab 0-600 flaked new_group",
+                "ab 600-900 invalidated flaky_retry",
+                "b 900-1500 flaked member_left",
+                "b 1500-2100 passed flaky_retry",
+            ],
+            id="flaky attempts start again after a member leaves",
+        ),
+        pytest.param(
+            {"max_concurrent_builds": 2, "max_build_attempts": 2, "build_seconds": (600, 900, 300)},
+            {"a": 0, "b": 0},
+            [("a", 1, 1, "queue-failure"), ("b", 1, 1, 1, "queue-flake"), ("b", 1, 1, 3, "queue-flake")],
+            None,
+            {"a": ("member_failure", 900), "b": ("merged", 2100)},
+            [
+                "a 0-900 failed new_group",
+                "b 0-600 flaked new_group",
+                "b 600-900 invalidated flaky_retry",
+                "b 900-1500 flaked earlier_ejection",
+                "b 1500-2100 passed flaky_retry",
+            ],
+            id="flaky attempts start again after an earlier ejection",
+        ),
+        pytest.param(
+            {"max_group_size": 3, "max_build_attempts": 2},
+            {"a": 0, "b": 0, "c": 0},
+            [("a", 1, 1, "queue-failure"), ("b", 1, 1, 1, "queue-flake"), ("c", 1, 1, 1, "queue-flake")],
+            None,
+            {"a": ("member_failure", 1800), "b": ("merged", 3000), "c": ("merged", 4200)},
+            [
+                "abc 0-600 failed new_group",
+                "ab 600-1200 failed bisect",
+                "a 1200-1800 failed bisect",
+                "b 1800-2400 flaked bisect",
+                "b 2400-3000 passed flaky_retry",
+                "c 3000-3600 flaked bisect",
+                "c 3600-4200 passed flaky_retry",
+            ],
+            id="flaky attempts start again for the next half",
+        ),
+        pytest.param(
+            {"max_group_size": 2, "max_concurrent_builds": 2},
+            {"a": 0, "b": 0, "c": 0, "d": 0},
+            [("a", "abandonment-occurrence"), ("c", "abandonment-occurrence")],
+            200,
+            {"a": ("abandoned", 200), "b": ("merged", 800), "c": ("abandoned", 200), "d": ("merged", 800)},
+            [
+                "ab 0-200 invalidated new_group",
+                "cd 0-200 invalidated new_group",
+                "b 200-800 passed member_left",
+                "d 200-800 passed earlier_ejection",
+            ],
+            id="two groups lose a member at once",
+        ),
+        pytest.param(
+            {"max_group_size": 2, "max_build_attempts": 1, "isolation": "oracle_isolation"},
+            {"a": 0, "b": 0},
+            [("a", 1, 1, 1, "queue-flake"), ("a", "abandonment-occurrence")],
+            600,
+            # The build ends without a result, so B has not used its only attempt.
+            {"a": ("abandoned", 600), "b": ("merged", 1200)},
+            ["ab 0-600 invalidated new_group", "b 600-1200 passed member_left"],
+            id="abandoned as the build flakes",
+        ),
+        pytest.param(
+            {"max_group_size": 2, "max_concurrent_builds": 3, "build_seconds": (600, 900, 300)},
+            {"a": 0, "b": 0, "c": 0, "d": 0, "e": 0},
+            [("c", "abandonment-occurrence")],
+            500,
+            {
+                "a": ("merged", 900),
+                "b": ("merged", 900),
+                "c": ("abandoned", 500),
+                "d": ("merged", 900),
+                "e": ("merged", 1100),
+            },
+            [
+                "ab 0-900 passed new_group",
+                "cd 0-300 passed new_group",
+                "e 0-500 invalidated new_group",
+                "e 500-1100 passed earlier_ejection",
+            ],
+            id="abandoned after its group passed",
+        ),
+        pytest.param(
+            {"max_concurrent_builds": 2},
+            {"a": 0, "b": 0, "c": 0},
+            [("a", "abandonment-occurrence")],
+            200,
+            {"a": ("abandoned", 200), "b": ("merged", 800), "c": ("merged", 800)},
+            [
+                "a 0-200 invalidated new_group",
+                "b 0-200 invalidated new_group",
+                "b 200-800 passed earlier_ejection",
+                "c 200-800 passed new_group",
+            ],
+            id="the last member of a group is abandoned",
+        ),
+        pytest.param(
+            {"max_group_size": 2},
+            {"a": 0, "b": 100, "c": 100, "d": 100},
+            [("b", "abandonment-occurrence")],
+            200,
+            {"a": ("merged", 600), "b": ("abandoned", 300), "c": ("merged", 1200), "d": ("merged", 1200)},
+            ["a 0-600 passed new_group", "cd 600-1200 passed new_group"],
+            id="abandoned while it waits for a group",
+        ),
+        pytest.param(
+            {},
+            {"a": 0},
+            [("a", "abandonment-occurrence")],
+            600,
+            {"a": ("abandoned", 600)},
+            ["a 0-600 invalidated new_group"],
+            id="abandoned at the moment it would merge",
+        ),
+    ],
+)
+def test_bisect_flakes_and_abandonment(
+    options: dict[str, Any],
+    ready: dict[str, float],
+    firing: list[tuple[str | int, ...]],
+    abandoned_at: float | None,
+    left: dict[str, tuple[str, float]],
+    builds: list[str],
+    fire: Callable[..., None],
+) -> None:
+    fire(*firing, durations={("a", 1, 1, 1, "queue-build"): 1, ("c", 1, 1, 1, "queue-build"): 2})
+    policy = MergeQueuePolicy(
+        **{
+            "build_seconds": (600,) * 3,
+            "isolation": "bisect",
+            "member_failure_probability": 0.1,
+            "flake_probability": 0.1,
+            **options,
+        }
+    )
+    abandonment = None if abandoned_at is None else Abandonment(0.1, (abandoned_at,))
+    result = simulate(policy, ready, response=9000, abandonment=abandonment)
+    assert {item: value for (item, _), value in departures(result.merge_queue).items()} == left
+    assert [
+        f"{''.join(item for item, _, _ in b.members)} {b.started_at:g}-{b.ended_at:g} {b.outcome} {b.cause}"
+        for b in result.merge_queue.builds
+    ] == builds
+    assert {p.pr_id: p.terminal_at for p in result.pull_requests if p.terminal_reason in ("merged", "abandoned")} == {
+        item: at for item, (outcome, at) in left.items() if outcome != "member_failure"
+    }
+
+
+def test_an_exhausted_retry_returns_to_the_tail_with_its_approval(fire: Callable[..., None]) -> None:
+    """100 s review, 5 s coordination, 600 s builds, two attempts; both builds of A's first entry flake.
+
+    A is reviewed 0-100, queued 105 and builds 105-705 and 705-1305. It returns behind C, which waits since 300,
+    without another review, check or coordination delay. C builds 1305-1905 and A 1905-2505.
+    """
+    fire(("a", 1, 1, 1, "queue-flake"), ("a", 1, 1, 2, "queue-flake"))
+    result = run_fifo(
+        (pr("a"), pr("c", ready=195)),
+        (Reviewer("r", (span(0, 4000),)),),
+        span=span(0, 4000),
+        service_seconds=100,
+        coordination_seconds=5,
+        merge_queue=MergeQueuePolicy((600,), flake_probability=0.1, max_build_attempts=2),
+        measurement=MetricWindow(0, 4000, 100, 0),
+    )
+    a, c = result.pull_requests
+    assert (a.terminal_at, a.revision, a.review_visit_count, a.verification_count) == (2505, 1, 1, 1)
+    assert c.terminal_at == 1905
+    assert result.merge_queue is not None and result.metrics is not None
+    assert [
+        (v.item_id, v.revision, v.attempt, v.enqueued_at, v.left_at, v.outcome) for v in result.merge_queue.visits
+    ] == [
+        ("a", 1, 1, 105, 1305, "retry_exhausted"),
+        ("c", 1, 1, 300, 1905, "merged"),
+        ("a", 1, 2, 1305, 2505, "merged"),
+    ]
+    assert result.metrics.review_service == ReviewService(4000, Metric(200), 200, 0)
+
+
+def test_an_exhausted_half_returns_alone_and_restarts_later_groups(fire: Callable[..., None]) -> None:
+    fire(("d", 1, 1, "queue-failure"), ("a", 1, 1, 2, "queue-flake"))
+    policy = MergeQueuePolicy(
+        (600,),
+        max_group_size=4,
+        max_concurrent_builds=2,
+        isolation="bisect",
+        member_failure_probability=0.1,
+        flake_probability=0.1,
+        max_build_attempts=1,
+    )
+    result = simulate(policy, {"a": 0, "b": 0, "c": 0, "d": 0, "e": 100}, response=9000)
+    # A and B leave at 1200. C and D, not built yet, continue in their slot; E restarts at 1200 and again at 3000,
+    # when D leaves. A and B form the next group once a slot is free at 1800.
+    assert [(v.item_id, v.attempt, v.enqueued_at, v.left_at, v.outcome) for v in result.merge_queue.visits] == [
+        ("a", 1, 0, 1200, "retry_exhausted"),
+        ("b", 1, 0, 1200, "retry_exhausted"),
+        ("c", 1, 0, 2400, "merged"),
+        ("d", 1, 0, 3000, "member_failure"),
+        ("e", 1, 100, 3600, "merged"),
+        ("a", 2, 1200, 3600, "merged"),
+        ("b", 2, 1200, 3600, "merged"),
+    ]
+    assert [(b.group, "".join(item for item, _, _ in b.members), b.started_at) for b in result.merge_queue.builds] == [
+        (1, "abcd", 0),
+        (2, "e", 100),
+        (1, "ab", 600),
+        (1, "cd", 1200),
+        (2, "e", 1200),
+        (1, "c", 1800),
+        (3, "ab", 1800),
+        (1, "d", 2400),
+        (2, "e", 3000),
+        (3, "ab", 3000),
+    ]
+
+
 ready_times = st.lists(st.integers(0, 3000), min_size=1, max_size=8)
 policies = st.builds(
     lambda build_seconds, sizes, **options: MergeQueuePolicy(
@@ -370,8 +840,23 @@ policies = st.builds(
     merge_conflict_probability=st.sampled_from([0, 0.3]),
 )
 
+full_policies = st.builds(
+    replace,
+    policies,
+    isolation=st.sampled_from(["oracle_isolation", "bisect"]),
+    flake_probability=st.sampled_from([0, 0.4]),
+    max_build_attempts=st.integers(1, 3),
+)
 
-def reviewed_run(ready: list[int], policy: MergeQueuePolicy | None, seed: int, *, until: float) -> FIFOResult:
+
+def reviewed_run(
+    ready: list[int],
+    policy: MergeQueuePolicy | None,
+    seed: int,
+    *,
+    until: float,
+    abandonment: Abandonment | None = None,
+) -> FIFOResult:
     return run_fifo(
         tuple(pr(str(index), ready=at) for index, at in enumerate(ready)),
         (Reviewer("r", (span(0, until),)), Reviewer("s", (span(100, until),))),
@@ -380,6 +865,7 @@ def reviewed_run(ready: list[int], policy: MergeQueuePolicy | None, seed: int, *
         loops=RevisionLoops(7, 30, 0.2, 0.3, 0.2),
         coordination_seconds=3,
         bypass=ReviewBypass(0.3, 0.2),
+        abandonment=abandonment,
         root_seed=seed,
         replication=3,
         measurement=MetricWindow(500, until, 1000, 1),
@@ -387,53 +873,83 @@ def reviewed_run(ready: list[int], policy: MergeQueuePolicy | None, seed: int, *
     )
 
 
+# One example can take longer than the default deadline on a slow machine.
+@settings(deadline=None)
 @pytest.mark.property
-@given(ready_times, policies, st.integers(0, 1000), st.sampled_from([2500, 4000, 100_000]))
-def test_queue_invariants(ready: list[int], policy: MergeQueuePolicy, seed: int, until: float) -> None:
-    result = reviewed_run(ready, policy, seed, until=until)
+@given(ready_times, full_policies, st.integers(0, 1000), st.sampled_from([2500, 4000, 100_000]), st.booleans())
+def test_queue_invariants(
+    ready: list[int], policy: MergeQueuePolicy, seed: int, until: float, abandoning: bool
+) -> None:
+    abandonment = Abandonment(0.5, (400, 900, 2000)) if abandoning else None
+    result = reviewed_run(ready, policy, seed, until=until, abandonment=abandonment)
     log, metrics = result.merge_queue, result.metrics
     assert log is not None and metrics is not None
     work = metrics.all_work
-    assert work.wip_end == work.wip_start + work.arrivals - work.merges == result.boundaries[-1].unresolved
+    assert (
+        work.wip_end
+        == work.wip_start + work.arrivals - work.merges - work.abandonments
+        == result.boundaries[-1].unresolved
+    )
+    visits = {(v.item_id, v.revision, v.attempt): v for v in log.visits}
+    assert len(visits) == len(log.visits)
     # Every merged pull request left the queue once as merged, with its current revision and at that time.
-    merged = {(v.item_id, v.revision, v.attempt): v.left_at for v in log.visits if v.outcome == "merged"}
+    merged = {key: v.left_at for key, v in visits.items() if v.outcome == "merged" and v.left_at is not None}
     assert {(key[0], key[1]): at for key, at in merged.items()} == {
         (p.pr_id, p.revision): p.terminal_at for p in result.pull_requests if p.state is PullRequestState.MERGED
     }
-    keys = [(v.item_id, v.revision, v.attempt) for v in log.visits]
-    assert len(set(keys)) == len(keys)
-    outcomes = {key: v.outcome for key, v in zip(keys, log.visits, strict=True)}
-    # A merge comes from the last build of its group, which passed no later than the merge.
-    last = {build.group: build for build in log.builds}
-    group_of = {member: build for build in last.values() for member in build.members}
-    for key, at in merged.items():
-        assert at is not None
-        build = group_of[key]
-        assert build.outcome == "passed" and build.ended_at is not None and build.ended_at <= at
-    # Members merge together, and no group merges before an earlier one.
-    order = sorted((group_of[key].group, at) for key, at in merged.items() if at is not None)
-    assert [at for _, at in order] == sorted(at for _, at in order)
-    assert len(set(order)) == len({group for group, _ in order})
-    merged_groups = {group for group, _ in order}
-    # The only earlier groups without a merge are those whose members all failed.
-    assert all(
-        group in merged_groups or all(outcomes[member] == "member_failure" for member in build.members)
-        for group, build in last.items()
-        if group < max(merged_groups, default=0)
-    )
-    # No later group merges from a build that started before an earlier group lost a member.
-    formed = {member: build.group for build in log.builds for member in build.members}
-    for v, key in zip(log.visits, keys, strict=True):
-        if v.outcome == "member_failure" and v.left_at is not None:
-            assert all(last[group].started_at >= v.left_at for group in merged_groups if group > formed[key])
-    # Each build draws its own duration, keyed by its first entry and how many builds that entry has headed.
+    # A deadline ends the visit in the queue and wins against a merge.
+    for p in result.pull_requests:
+        if p.abandonment_deadline is not None and p.abandonment_deadline < until:
+            assert p.terminal_at is not None and (
+                p.terminal_at < p.abandonment_deadline or p.terminal_reason == "abandoned"
+            )
+        if p.terminal_reason == "abandoned":
+            own = [v for key, v in visits.items() if key[0] == p.pr_id]
+            assert all(v.outcome is not None and v.left_at is not None for v in own)
+            assert all(v.outcome != "abandoned" or v.left_at == p.terminal_at for v in own)
+    # A merge comes from the last build with the entry, which passed.
+    last = {member: build for build in log.builds for member in build.members}
+    group = {member: build.group for member, build in last.items()}
+    assert all(last[key].outcome == "passed" for key in merged)
+    # An entry merges as soon as its build has passed and every entry ahead of it has left, also within a group.
+    ahead_left = 0.0
+    for key in sorted(group, key=lambda key: (group[key], visits[key].enqueued_at, key)):
+        left_at = visits[key].left_at
+        assert key not in merged or merged[key] == max(ahead_left, last[key].ended_at or 0)
+        ahead_left = max(ahead_left, until if left_at is None else left_at)
+    for key, v in visits.items():
+        if key not in group or v.outcome == "merged":
+            continue
+        # A later group merges only from a build that started when the entry left or later.
+        for other in merged:
+            if group[other] > group[key]:
+                assert v.left_at is not None and last[other].started_at >= v.left_at
+        # A failing member is confirmed by its own build under bisect. No half is inferred to fail.
+        if v.outcome == "member_failure":
+            assert (last[key].outcome, last[key].ended_at) == ("failed", v.left_at)
+            assert policy.isolation == "oracle_isolation" or last[key].members == (key,)
+        if v.outcome == "retry_exhausted":
+            tries = [build for build in log.builds if key in build.members][-policy.max_build_attempts :]
+            assert [(build.outcome, build.members) for build in tries] == [
+                ("flaked", last[key].members)
+            ] * policy.max_build_attempts
+            assert last[key].ended_at == v.left_at
+
+    def fires(probability: float, *key: str | int) -> bool:
+        return random_stream(seed, 3, *key).random() < probability
+
+    # Each build draws its own duration and flake, keyed by its first entry and how many builds that entry has headed.
     headed: Counter[tuple[str, int, int]] = Counter()
     for build in log.builds:
-        headed[build.members[0]] += 1
+        head = build.members[0]
+        headed[head] += 1
         if build.ended_at is not None and build.outcome != "invalidated":
-            stream = random_stream(seed, 3, *build.members[0], headed[build.members[0]], "queue-build")
+            stream = random_stream(seed, 3, *head, headed[head], "queue-build")
             duration = policy.build_seconds[int(stream.integers(len(policy.build_seconds)))]
             assert build.ended_at - build.started_at == duration
+            fails = any(fires(policy.member_failure_probability, *key, "queue-failure") for key in build.members)
+            flakes = fires(policy.flake_probability, *head, headed[head], "queue-flake")
+            assert build.outcome == ("failed" if fails else "flaked" if flakes else "passed")
     for at in {build.started_at for build in log.builds}:
         running = [b for b in log.builds if b.started_at <= at and (b.ended_at is None or b.ended_at > at)]
         assert len(running) <= policy.max_concurrent_builds

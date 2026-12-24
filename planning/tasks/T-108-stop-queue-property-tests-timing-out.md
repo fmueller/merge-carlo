@@ -33,3 +33,6 @@ mutant. A slow CI runner could fail the build the same way.
 - Compare the suite time before and after.
 
 ## Implementation Notes
+
+- T-093 extended `test_queue_invariants` with bisect, flaky builds and abandonment and set `deadline=None` there. The
+  other two queue property tests still use the default deadline.

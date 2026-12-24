@@ -43,8 +43,9 @@ Notable user-facing changes are recorded here using
   there is none. See
   [added demand and changed effort](docs/configuration.md#cross-added-demand-with-changed-effort).
 - Simulate a merge queue between approval and merge from Python, with batched groups,
-  speculative parallel builds, member failures and merge conflicts. Scenario files and
-  reports do not support it yet, and it cannot be combined with abandonment. The model
+  speculative parallel builds, member failures, merge conflicts, flaky builds with
+  bounded retries, and abandonment. Failing members are found at once or by `bisect`,
+  which costs time and builds. Scenario files and reports do not support it yet. The model
   leaves out trunk breakage, so it does not show the main benefit of a queue. See
   [merge queue](docs/limitations.md#merge-queue).
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
