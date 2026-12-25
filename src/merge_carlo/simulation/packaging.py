@@ -56,6 +56,11 @@ class WorkIncrement:
         )
 
 
+def check_basis(values: Iterable[str]) -> None:
+    if any(basis not in get_args(ProvenanceBasis) for basis in values):
+        raise ValueError(f"basis must be one of {', '.join(get_args(ProvenanceBasis))}")
+
+
 @dataclass(frozen=True, slots=True)
 class PackagingBasis:
     """Where each value of a bounded rule comes from; packaging never reads it."""
@@ -67,8 +72,7 @@ class PackagingBasis:
     cadence_seconds: ProvenanceBasis
 
     def __post_init__(self) -> None:
-        if any(basis not in get_args(ProvenanceBasis) for basis in astuple(self)):
-            raise ValueError(f"basis must be one of {', '.join(get_args(ProvenanceBasis))}")
+        check_basis(astuple(self))
 
 
 @dataclass(frozen=True, slots=True)

@@ -374,8 +374,8 @@ certainty. Paired artifact deltas cover all-work merges, arrivals, open work at 
 end of the window, queue length,
 median first-review and ready-to-merge time, utilization, demanded and consumed
 review service, verification attempts per merge, two [merge queue
-measures](#merge-queue-measures) and four [integration
-measures](#what-compares-with-a-pull-request-run). A difference between
+measures](#merge-queue-measures), and four integration and five pipeline
+[measures](#what-compares-with-a-pull-request-run). A difference between
 two run medians is not the change for any one pull request.
 
 Three kinds of uncertainty stay separate: random workflow variation under fixed
@@ -697,10 +697,11 @@ arrivals instead.
 `simulation.integration.run_integration` takes packaged batches through verification and
 integration into trunk, with human review before, after or not at all. It is a separate model beside `run_fifo`. Scenario files
 [choose it with `integration`](configuration.md#compare-integration-policies), and a run without
-that key stays a pull-request run. Integration is neither deployment nor release.
+that key stays a pull-request run. Integration is neither deployment nor release. An optional
+[pipeline](#deployment-pipeline) deploys what has integrated.
 
 An `IntegrationWorkflow` names an integration policy, a packaging rule, a gate and a review
-policy, and optionally a review bypass. Each is chosen separately:
+policy, and optionally a review bypass and a pipeline. Each is chosen separately:
 
 - **Runs today.** With the `direct_verification` gate, `short_lived_pull_request` and
   `long_lived_pull_request` run with `blocking_review`, with or without a review bypass, and all
@@ -713,7 +714,7 @@ policy, and optionally a review bypass. Each is chosen separately:
   Creating the workflow fails.
 
 **The two pull-request policies differ only in their name and the packaging you declare for
-them.** With the same packaging, review and bypass they give the same result. The model neither checks that a
+them.** With the same packaging, review, bypass and pipeline they give the same result. The model neither checks that a
 "short-lived" batch is small nor adds a duration or risk for a long-lived branch.
 `direct_to_trunk` is also only a name for declared choices, except that it has no pull-request
 branch and therefore no branch lifetime. With the same packaging, review and bypass, its work
@@ -818,6 +819,70 @@ batches, before or after integration. It cannot be combined with continuous revi
 - **`direct_to_trunk`** accepts a bypass only with an eligible fraction of one and an audit fraction of
   zero.
 
+### Deployment pipeline
+
+A scenario with an integration policy can add a [deployment
+pipeline](configuration.md#add-a-deployment-pipeline). `simulation.pipeline.run_pipeline` reads the
+batches that integrated and decides when each reaches production. It runs after the integration model
+has finished, so **no deployment changes an integration, a review or any of their draws.** A run of
+pull requests cannot have a pipeline. To deploy single pull requests, use an integration policy with
+one increment per batch.
+
+- **Start.** One run is in progress at a time. With `per_integration`, a run starts when a batch
+  integrates and the pipeline is free, or when the pipeline becomes free while work waits. The pipeline
+  is free when no run is in progress and no fix-forward delay is running. With `scheduled`, a run can
+  start only at a declared time. A time that falls in a run or a delay is skipped, and so is one at
+  which nothing waits.
+- **Content.** A run carries every batch that has integrated and is not deployed when the run starts.
+  Batches that integrate later wait for the next run, also while the run retries. Batches are ordered by
+  integration time, then by identifier.
+- **Duration.** Each attempt of a run draws an equally likely value from `duration_seconds`. This is
+  elapsed time. It uses no reviewer, and there is no limit on runner capacity.
+- **Increment failure.** Each increment draws whether it fails when a run first carries it. One failure
+  fails the run at the end of its first attempt, after the full duration and without a retry, even if
+  that attempt also flakes. Only the increments that failed draw again, in the next run. The others keep
+  their result.
+- **Flake.** An attempt without a failing increment can flake. The run then retries at once with the same
+  batches and a new duration, up to `max_run_attempts` attempts, which include the first. A run whose last
+  attempt flakes ends as `retry_exhausted`. No increment draws its failure again because of a flake.
+- **Fix-forward.** A failed run deploys nothing. The pipeline then waits `fix_forward_seconds`, and the
+  next run carries everything that waits. The delay is elapsed time. It is **not modeled coding effort**
+  and uses no review capacity.
+- **Limit.** `max_deployment_attempts` limits how many attempts can carry one increment. Failed attempts
+  and flaky retries count. When the next attempt would exceed it, the replication is
+  `engine_truncated` and has no usable outcome, including its integration measures. A requested trace
+  keeps the finished integration. If the horizon comes first, the work is censored instead.
+
+At one time, everything that integrates then is settled first, a run or a delay that ends then ends
+next, and a run starts last. A run that starts at 600 therefore carries a batch that integrates at 600.
+A declared time that falls exactly on the end of a run or a delay starts a run, but each declared time starts
+at most one, also if a failed run and its delay take no time. Decimal seconds that add up to a declared
+time can miss it by rounding. The next run then waits for the declared time after it, so use whole seconds
+if that matters. As in the rest of the model, nothing happens at the horizon itself: a run that would end
+there is unfinished, and what it carries is not deployed.
+
+Declared calendar times are local times on a weekday. Like the [duty
+calendars](calendars.md), they follow the timezone across a daylight-saving change, and a time
+that does not exist or occurs twice on a date in the run is rejected before anything runs. A cadence
+counts elapsed seconds from the start of the run, warm-up included. The start itself is not a boundary.
+
+**Random draws.** No key holds a run, a batch, a policy or a scenario:
+
+| Draw | Key, after the seed and the replication | Shared by paired scenarios |
+| --- | --- | --- |
+| Increment failure | increment, number of its draw, `deployment-failure` | Always. The number grows by one each time the increment fails a run. With the same probability, an increment therefore fails the same number of runs before it passes, whatever the packaging, trigger, durations or flakes. |
+| Duration | leading increment, attempts that have carried it, `deployment-duration` | Only for an attempt that has the same leading increment with the same count. |
+| Flake | leading increment, attempts that have carried it, `deployment-flake` | As for the duration. |
+
+The leading increment of a run is the first increment of its first batch. Scenarios that group the work
+differently, start runs at other times or fail differently mostly have other leading increments, so
+their durations and flakes differ by chance. With varying durations or flakes, compare them over many
+replications.
+
+**Not modeled:** rollback, runner capacity, staged rollouts, several environments and feature
+activation. Reaching production does not mean that users received the change. A failed run is a
+workflow event, not evidence of a defect.
+
 ### Differences from pull-request runs
 
 With blocking review, with or without a bypass, a batch of one increment behaves like a pull request in
@@ -902,7 +967,7 @@ Read the measures with these limits in mind:
 - The time from ready to integration weighs every increment equally, and branch lifetime every
   batch. Of these two, use the first to compare policies.
 - Lifetime ends at integration. It says nothing about deployment, release or conflicts, which
-  are not part of it.
+  are not part of it. [Pipeline measures](#pipeline-measures) cover the time after it.
 
 ### Measures of review after integration
 
@@ -941,6 +1006,38 @@ demands its effort when it is created.
   blocking review, nor one of pull requests, and are never compared with either.
 - The measures do not show that unreviewed work is safe, or that a finding is a defect.
 
+### Pipeline measures
+
+Each run with a pipeline saves these measures once, as `pipeline.*`, over all work in the measurement
+window, including work that integrated and runs that started before it. The window rule is the one
+[above](#integration-measures). A run without a pipeline gives the reason `no_pipeline`, never a zero,
+and a truncated run gives `engine_truncated`.
+
+| Measure | What it covers | Undefined |
+| --- | --- | --- |
+| `undeployed_increments_start` | Increments that integrated before the window and were not deployed before it. One that is deployed exactly when the window starts still counts. | - |
+| `deployed_increments` | Increments deployed in the window, whenever they integrated. It is the sample of the two times and of the attempts below. | - |
+| `undeployed_increments_end` | Increments that have integrated and are not deployed at the horizon, waiting or in a run. They are censored: neither deployed nor failed. | - |
+| `ready_to_deployment_*` | Seconds from the readiness of an increment to its deployment, for each of the `deployed_increments`. | `no_deployed_increments` |
+| `integration_to_deployment_*` | Seconds from the integration of an increment to its deployment, for each of the `deployed_increments`. | `no_deployed_increments` |
+| `attempts_per_deployed_increment` | Mean number of attempts that carried an increment until it was deployed, over the `deployed_increments`. Failed runs and flaky retries count, also those before the window. | `no_deployed_increments` |
+| `finished_runs` | Runs that end in the window, successful or failed, whenever they started. A run that is unfinished at the horizon has no result and does not count. | - |
+| `increment_failure_runs`, `retry_exhausted_runs` | Those of the `finished_runs` that failed, by reason. | - |
+| `run_failure_rate` | `increment_failure_runs` + `retry_exhausted_runs`, divided by `finished_runs`. | `no_finished_runs` |
+| `increments_per_successful_run` | `deployed_increments` divided by the `finished_runs` that did not fail. | `no_successful_runs` |
+| `blocked_seconds` | Seconds of the window that fall in a fix-forward delay, also if the delay began before the window. A delay that is still running at the horizon counts up to it. | - |
+
+In every run, `undeployed_increments_start` + `integration.integrated_increments` =
+`deployed_increments` + `undeployed_increments_end`.
+
+- **Read the times beside the undeployed work.** Work that is not deployed has no time to deployment. When
+  the pipeline is blocked or slow, these times can stay short or have no value while undeployed work grows.
+- **The failure rate depends on what a run carries.** A run fails if any of its increments fails, so runs
+  that carry more fail more often at the same probability per increment.
+- **Blocked time is not all waiting time.** Work also waits for a run in progress and, with `scheduled`,
+  for the next declared time. A run blocks once, however many of its increments fail, so larger runs can
+  block for less time in total.
+
 ### What compares with a pull-request run
 
 Each comparison saves paired deltas. A run with an integration policy, on either side, has these:
@@ -958,6 +1055,18 @@ Each comparison saves paired deltas. A run with an integration policy, on either
 The [measures of review after integration](#measures-of-review-after-integration) have no paired
 deltas. The report shows them for each run, and lists the review debt of the runs again beside the
 comparisons.
+
+Two runs that both have a [pipeline](#pipeline-measures) also compare these. If either has none, the pair
+is undefined with the reason `no_pipeline`:
+
+- **Increments** (`deployed_increments`, `undeployed_increments_end`) and **times to deployment**
+  (`ready_to_deployment_median`, `integration_to_deployment_median`). Each increment is the same unit in
+  every run. A run that deploys less has a smaller sample of times, so read both together.
+- **Blocked time** (`blocked_seconds`). Every run has one pipeline and the same window.
+
+The other pipeline measures have no paired delta. A deployment run can carry any number of increments, so
+`finished_runs`, the failed runs, `run_failure_rate` and `increments_per_successful_run` count different
+units, like batches do. `attempts_per_deployed_increment` counts attempts, which are such units too.
 
 Counts of pull requests and batches are different units. Their differences are undefined with the
 reason `different_units`, which includes merges, arrivals, open pull requests and the merge

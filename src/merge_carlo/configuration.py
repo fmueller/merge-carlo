@@ -4,6 +4,7 @@ import json
 import math
 import shutil
 import tempfile
+from dataclasses import fields
 from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -22,6 +23,7 @@ from pydantic import (
 )
 
 from merge_carlo.calibration import Basis, DurationDistribution, LognormalDuration, service_distribution
+from merge_carlo.simulation.calendars import WeeklySchedule, WeeklyTime
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import ReviewBypass
 from merge_carlo.simulation.integration import (
@@ -32,6 +34,7 @@ from merge_carlo.simulation.integration import (
     check_supported,
 )
 from merge_carlo.simulation.packaging import BoundedPackaging, OneIncrementPerBatch, PackagingBasis
+from merge_carlo.simulation.pipeline import PipelineBasis, PipelinePolicy, PipelineTrigger
 from merge_carlo.simulation.runner import active_service_seconds
 
 _MAX_CONFIG_BYTES = 1_000_000
@@ -407,6 +410,98 @@ class IntegrationConfig(_ConfigModel):
     review: ReviewPolicy
 
 
+class WeeklyTimeConfig(_ConfigModel):
+    weekday: int = Field(strict=True, ge=0, le=6, description="Monday is 0 and Sunday is 6.")
+    at: time = Field(json_schema_extra={"pattern": r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$"})
+
+    @field_validator("at")
+    @classmethod
+    def local_time(cls, value: time) -> time:
+        # YAML reads 15:00 without quotes as a number, which pydantic takes for a time in UTC.
+        if value.tzinfo is not None:
+            raise ValueError('write a local time in quotes and without an offset, such as "15:00:00"')
+        return value
+
+
+class PipelineCalendarConfig(_ConfigModel):
+    timezone: str = Field(min_length=1)
+    times: tuple[WeeklyTimeConfig, ...] = Field(min_length=1, max_length=1_000)
+
+
+type PipelineParameter = Literal[
+    "trigger",
+    "cadence_seconds",
+    "calendar",
+    "duration_seconds",
+    "increment_failure_probability",
+    "flake_probability",
+    "max_run_attempts",
+    "fix_forward_seconds",
+    "max_deployment_attempts",
+]
+
+
+class PipelineConfig(_ConfigModel):
+    """Deployment of integrated batches to production. Speed and reliability have no default."""
+
+    trigger: PipelineTrigger = Field(description="scheduled needs either cadence_seconds or calendar.")
+    cadence_seconds: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        description="Runs can start at whole multiples of this time after the run start.",
+    )
+    calendar: PipelineCalendarConfig | None = Field(
+        default=None, description="Runs can start at these local times of every week."
+    )
+    duration_seconds: Annotated[
+        tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...],
+        Field(
+            min_length=1,
+            max_length=100_000,
+            description="Equally likely elapsed times of one attempt. One value is constant. "
+            "Never use the time from integration to deployment, which includes waiting.",
+        ),
+        BeforeValidator(_listed),
+    ]
+    increment_failure_probability: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
+    flake_probability: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
+    max_run_attempts: int = Field(strict=True, ge=1, description="First attempt of a run and its flaky retries.")
+    fix_forward_seconds: float = Field(
+        strict=True,
+        ge=0,
+        allow_inf_nan=False,
+        description="Elapsed time after a failed run in which nothing deploys. It is not coding effort.",
+    )
+    max_deployment_attempts: int = Field(
+        default=100, strict=True, ge=1, description="Safety limit on the attempts that carry one increment."
+    )
+    basis: dict[PipelineParameter, Basis] = Field(
+        default={},
+        description="Where the declared values come from. A parameter left out is assumed.",
+    )
+
+    @model_validator(mode="after")
+    def basis_of_declared_values(self) -> Self:
+        for name in self.basis:
+            if name not in self.model_fields_set or getattr(self, name) is None:
+                raise ValueError(f"basis names {name}, which this pipeline does not set")
+        return self
+
+    def policy(self) -> PipelinePolicy:
+        """Resolve the policy; a schedule that does not fit the trigger raises ValueError."""
+        bases = {str(name): basis for name, basis in self.basis.items()}
+        return PipelinePolicy(
+            **self.model_dump(exclude={"basis", "calendar"}),
+            calendar=None
+            if self.calendar is None
+            else WeeklySchedule(
+                self.calendar.timezone, tuple(WeeklyTime(item.weekday, item.at) for item in self.calendar.times)
+            ),
+            basis=PipelineBasis(**{field.name: bases.get(field.name, "assumed") for field in fields(PipelineBasis)}),
+        )
+
+
 class ScenarioEntryConfig(_ConfigModel):
     name: str = Field(min_length=1)
     demand: DemandConfig | None = None
@@ -416,6 +511,9 @@ class ScenarioEntryConfig(_ConfigModel):
     merge_queue: MergeQueueConfig | None = Field(default=None, description="Leave out to merge without a queue.")
     integration: IntegrationConfig | None = Field(
         default=None, description="Leave out to simulate every arrival as its own pull request."
+    )
+    pipeline: PipelineConfig | None = Field(
+        default=None, description="Needs integration. Leave out to model no deployment."
     )
 
     @model_validator(mode="after")
@@ -431,6 +529,11 @@ class ScenarioEntryConfig(_ConfigModel):
     @model_validator(mode="after")
     def supported_integration(self) -> Self:
         workflow = self.integration_workflow()
+        if workflow is None and self.pipeline is not None:
+            raise ValueError(
+                "pipeline deploys what an integration policy integrates, so this scenario also needs integration; "
+                "one_increment_per_batch packages every pull request on its own"
+            )
         if workflow is not None:
             if self.merge_queue is not None and workflow.gate != "merge_queue":
                 raise ValueError(f"merge_queue cannot be combined with the integration gate {workflow.gate}")
@@ -441,7 +544,7 @@ class ScenarioEntryConfig(_ConfigModel):
         return None if self.bypass is None else ReviewBypass(self.bypass.eligible_fraction, self.bypass.audit_fraction)
 
     def integration_workflow(self) -> IntegrationWorkflow | None:
-        """Resolve the workflow, with the bypass of this scenario; an invalid combination raises ValueError."""
+        """Resolve the workflow with this scenario's bypass and pipeline; an invalid combination raises ValueError."""
         if self.integration is None:
             return None
         declared = self.integration.packaging
@@ -452,7 +555,12 @@ class ScenarioEntryConfig(_ConfigModel):
             basis = PackagingBasis(**{name: bases.get(name, "assumed") for name in values})
             packaging = BoundedPackaging(**values, basis=basis)
         return IntegrationWorkflow(
-            self.integration.policy, packaging, self.integration.gate, self.integration.review, self.review_bypass()
+            self.integration.policy,
+            packaging,
+            self.integration.gate,
+            self.integration.review,
+            self.review_bypass(),
+            None if self.pipeline is None else self.pipeline.policy(),
         )
 
 

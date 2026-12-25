@@ -17,6 +17,7 @@ MODEL_EFFORT_REPLACED = "model_review_effort_replaced"
 ONLY_DECLARED_COMPARISONS = "only_declared_comparisons"
 TRUNK_BREAKAGE_NOT_MODELED = "trunk_breakage_not_modeled"
 REMEDIATION_NOT_MODELED = "post_integration_remediation_not_modeled"
+DEPLOYMENT_LIMITS_NOT_MODELED = "rollback_runner_capacity_and_activation_not_modeled"
 MERGES_PER_ADDED_ARRIVAL = "merges_per_added_arrival"
 # Measures compared besides merges, and what a difference is in. Counts need the same work unit on both sides.
 # Increments do not: they are the same unit in every run, because a pull request is one increment.
@@ -36,6 +37,11 @@ COMPARED_MEASURES: dict[str, Literal["count", "increments", "seconds", "share"]]
     "integration.open_increments_end": "increments",
     "integration.ready_to_integration_median": "seconds",
     "integration.branch_lifetime_median": "seconds",
+    "pipeline.deployed_increments": "increments",
+    "pipeline.undeployed_increments_end": "increments",
+    "pipeline.ready_to_deployment_median": "seconds",
+    "pipeline.integration_to_deployment_median": "seconds",
+    "pipeline.blocked_seconds": "seconds",
 }
 # Compared measures that have a value for a run with an integration policy.
 BATCH_MEASURES = (
@@ -47,6 +53,8 @@ BATCH_MEASURES = (
     "review_service.demanded_seconds",
     "review_service.consumed_seconds",
 )
+# Compared measures that have a value for a run with a pipeline.
+PIPELINE_MEASURES = tuple(name for name in COMPARED_MEASURES if name.startswith("pipeline."))
 
 # Label, saved name without its `_median` or `_p95` ending, and the saved count of its sample.
 CLOCKS = (
@@ -278,6 +286,29 @@ class ReviewBypassSettings(Contract):
     audit_fraction: float = Field(ge=0, le=1)
 
 
+class PipelineSettings(Contract):
+    trigger: Literal["per_integration", "scheduled"]
+    # At most one kind of schedule: a cadence, or a number of weekly times in one timezone.
+    cadence_seconds: int | None = Field(ge=1, strict=True)
+    weekly_times: int | None = Field(ge=1, strict=True)
+    timezone: str | None
+    shortest_attempt_seconds: float = Field(ge=0, allow_inf_nan=False)
+    longest_attempt_seconds: float = Field(ge=0, allow_inf_nan=False)
+    increment_failure_probability: float = Field(ge=0, le=1)
+    flake_probability: float = Field(ge=0, le=1)
+    max_run_attempts: int = Field(ge=1, strict=True)
+    fix_forward_seconds: float = Field(ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_schedule(self) -> Self:
+        schedules = (self.cadence_seconds is not None) + (self.weekly_times is not None)
+        if schedules != (self.trigger == "scheduled") or (self.weekly_times is None) != (self.timezone is None):
+            raise ValueError("a scheduled pipeline needs one schedule, and another pipeline none")
+        if self.shortest_attempt_seconds > self.longest_attempt_seconds:
+            raise ValueError("attempt durations must be ordered")
+        return self
+
+
 class IntegrationSettings(Contract):
     """What the report says about one scenario's integration; resolved-scenarios.json holds the whole workflow."""
 
@@ -289,6 +320,8 @@ class IntegrationSettings(Contract):
     packaging: BoundedPackagingSettings | None = None
     # None means no bypass, also in older files, whose batches could not have one.
     bypass: ReviewBypassSettings | None = None
+    # None means no pipeline, also in older files, whose runs could not have one.
+    pipeline: PipelineSettings | None = None
 
 
 class Summary(Contract):
@@ -745,6 +778,10 @@ def _bypassing(summary: Summary) -> set[str]:
     return {item.scenario for item in summary.integration_policies if item.bypass is not None}
 
 
+def _deploying(summary: Summary) -> set[str]:
+    return {item.scenario for item in summary.integration_policies if item.pipeline is not None}
+
+
 def _integration(summary: Summary) -> str:
     """Show the measures of runs with an integration policy; empty when none has one."""
     if not summary.integration_policies:
@@ -765,7 +802,7 @@ def _integration(summary: Summary) -> str:
         "model. It is neither a deployment nor a release.\n\n"
         "short&#95;lived&#95;pull&#95;request and long&#95;lived&#95;pull&#95;request are names for the packaging "
         "declared here, and differ in nothing else. With the same packaging, review and bypass they give the same "
-        "results. "
+        + ("integration results. " if _deploying(summary) else "results. ")
         + (
             "direct&#95;to&#95;trunk has no pull-request branch, and so no branch lifetime. With the same packaging, "
             "review and bypass it integrates work at the same times as they do. "
@@ -902,6 +939,87 @@ def _post_integration_review(summary: Summary) -> str:
     )
 
 
+def _schedule(item: PipelineSettings) -> str:
+    if item.cadence_seconds is not None:
+        return f"every {_exact(item.cadence_seconds)} s"
+    if item.timezone is not None:
+        return f"weekly times: {item.weekly_times}, {markdown(item.timezone)}"
+    return "none"
+
+
+def _pipeline(summary: Summary) -> str:
+    """Show the deployments of runs with a pipeline; empty when none has one."""
+    scenarios = _deploying(summary)
+    if not scenarios:
+        return ""
+    rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    runs = list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario in scenarios))
+
+    def table(*columns: tuple[str, str]) -> str:
+        return _run_table(runs, columns, lambda key: _reasoned_cell(rows, key))
+
+    def settings(scenario: str, item: PipelineSettings) -> str:
+        shortest, longest = _exact(item.shortest_attempt_seconds), _exact(item.longest_attempt_seconds)
+        return (
+            f"| {markdown(scenario)} | {markdown(item.trigger)} | {_schedule(item)} | "
+            f"{shortest if shortest == longest else f'{shortest} to {longest}'} | "
+            f"{_exact(item.increment_failure_probability)} | {_exact(item.flake_probability)} | "
+            f"{item.max_run_attempts} | {_exact(item.fix_forward_seconds)} |"
+        )
+
+    return (
+        "\n\n### Deployment pipeline\n\n"
+        "After a batch integrates, a deployment run takes it to production. Integration and deployment are separate "
+        "events, and no deployment changes an integration. One run is in progress at a time, and it carries every "
+        "integrated batch that is not yet deployed when it starts. Deployed work has reached production. That does "
+        "not mean that users received it.\n\n"
+        "A failed run deploys nothing and blocks every later run for the fix-forward delay. **Fix-forward is not "
+        "modeled as coding effort.** It is a declared elapsed delay and takes no reviewer time. A failed run is a "
+        "workflow event, not evidence of a defect. Rollback, runner capacity and feature activation are not modeled. "
+        "All values in this table are declared or calibrated inputs, with their source in model-card&#46;json. "
+        "Durations are elapsed seconds.\n\n"
+        "| Scenario | Trigger | Schedule | Duration of one attempt | Failure probability per increment | "
+        "Flake probability per attempt | Attempts per run, at most | Fix-forward delay |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            settings(item.scenario, item.pipeline) for item in summary.integration_policies if item.pipeline is not None
+        )
+        + "\n\nThe next table accounts for every integrated increment seen in the measurement window. In every run, "
+        "undeployed at the start plus integrated equals deployed plus undeployed at the end. The cells give the median "
+        "[5%, 95%] over the runs where a value is defined, which need not add up. Work that is undeployed at the end "
+        "is neither deployed nor failed. It has no time to deployment, so a slow or blocked pipeline can show short "
+        "times. Times have one sample per deployed increment and are in seconds.\n\n"
+        + table(
+            ("Undeployed at the start", "pipeline.undeployed_increments_start"),
+            ("Integrated", "integration.integrated_increments"),
+            ("Deployed", "pipeline.deployed_increments"),
+            ("Undeployed at the end", "pipeline.undeployed_increments_end"),
+            ("Ready to deployment, median", "pipeline.ready_to_deployment_median"),
+            ("Ready to deployment, p95", "pipeline.ready_to_deployment_p95"),
+            ("Integration to deployment, median", "pipeline.integration_to_deployment_median"),
+            ("Integration to deployment, p95", "pipeline.integration_to_deployment_p95"),
+        )
+        + "\n\nRuns finished are those that end in the window, successful or failed. They are the denominator of the "
+        "run failure rate. A run that is unfinished at the end has no result and does not count. A run fails for a "
+        "failing increment, or when every allowed attempt flakes. A run with more increments fails more often at the "
+        "same probability per increment, so the rate also depends on packaging and trigger. Increments per successful "
+        "run divides the deployed increments by the runs that did not fail. Attempts per deployed increment is a mean "
+        "and counts failed runs and flaky retries, also those before the window. Blocked time is the part of the "
+        "window that falls in a fix-forward delay, in seconds. Work also waits for runs in progress and, with a "
+        "schedule, for the next time. A replication in which an increment would need more attempts than "
+        "its limit allows is engine-truncated. It has no result at all, not even for its integration.\n\n"
+        + table(
+            ("Runs finished", "pipeline.finished_runs"),
+            ("Failed for an increment", "pipeline.increment_failure_runs"),
+            ("Failed with retries exhausted", "pipeline.retry_exhausted_runs"),
+            ("Run failure rate", "pipeline.run_failure_rate"),
+            ("Increments per successful run", "pipeline.increments_per_successful_run"),
+            ("Attempts per deployed increment", "pipeline.attempts_per_deployed_increment"),
+            ("Blocked time", "pipeline.blocked_seconds"),
+        )
+    )
+
+
 def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
     """Show the integrated work without a completed review beside the comparisons that involve such runs."""
     compared = set(runs)
@@ -942,7 +1060,7 @@ def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
 
 
 def _integration_comparisons(summary: Summary) -> str:
-    batched = _batched(summary)
+    batched, deploying = _batched(summary), _deploying(summary)
     pairs = [pair for pair in summary.comparisons if batched & {scenario for _, scenario in pair.sides}]
     if not pairs:
         return ""
@@ -966,6 +1084,14 @@ def _integration_comparisons(summary: Summary) -> str:
         "compares because it describes the reviewers. A difference between two medians is not the change for any one "
         "increment. More integrated increments or shorter times are results of the declared assumptions, not a "
         "ranking of policies."
+        + (
+            " Deployed and undeployed increments, the times to deployment and the blocked time of the one pipeline "
+            "compare if both runs have a pipeline. Counts of runs, the run failure rate and the averages per run or "
+            "attempt do not, because runs carry different numbers of increments. Runs that package or start "
+            "differently mostly draw other durations and flakes, so compare them over many replications."
+            if deploying & {scenario for pair in pairs for _, scenario in pair.sides}
+            else ""
+        )
         + (f" {_ACROSS_ASSUMPTION_SETS}" if any(pair.sides[0][0] != pair.sides[1][0] for pair in pairs) else "")
         + "\n\n"
         "| Assumption | Scenario | Compared with | Measure | Paired delta | Undefined pairs |\n"
@@ -973,7 +1099,10 @@ def _integration_comparisons(summary: Summary) -> str:
         + "\n".join(
             row(pair, measure, pair.other_measures[measure])
             for pair in pairs
-            for measure in BATCH_MEASURES
+            for measure in (
+                *BATCH_MEASURES,
+                *(PIPELINE_MEASURES if deploying & {scenario for _, scenario in pair.sides} else ()),
+            )
             if measure in pair.other_measures
         )
         + _unreviewed_work(summary, (side for pair in pairs for side in pair.sides))
@@ -1062,7 +1191,7 @@ def _comparisons(summary: Summary) -> str:
             f"{_undefined(pair, measure, stats.excluded)} |"
             for pair in pairs
             for measure, stats in pair.other_measures.items()
-            if not measure.startswith("integration.")
+            if not measure.startswith(("integration.", "pipeline."))
             and (summary.merge_queues or not measure.startswith("merge_queue."))
         )
     )
@@ -1244,14 +1373,17 @@ def render_report(
             f"{markdown(row.metric)} | {_range(row.summary)} |"
             for row in summary.rows
             if row.metric.split(".", 1)[-1] not in clocked
-            and not row.metric.startswith(("review_service.", "merge_queue.", "integration.", "post_integration_"))
+            and not row.metric.startswith(
+                ("review_service.", "merge_queue.", "integration.", "post_integration_", "pipeline.")
+            )
             and row.scenario not in batched
         )
         + _clocks(summary)
         + _workload(summary)
         + _merge_queue(summary)
         + _integration(summary)
-        + _post_integration_review(summary),
+        + _post_integration_review(summary)
+        + _pipeline(summary),
         f"## Uncertainty and robustness — {label}\n\n"
         "Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. "
         "Named assumption sets are not a probability distribution. All probabilities below are conditional "
@@ -1299,6 +1431,12 @@ def render_report(
             "With a review bypass, a batch gets no human review if every increment in it is eligible and none is "
             "audited. "
             if _bypassing(summary)
+            else ""
+        )
+        + (
+            "A pipeline then deploys integrated batches, one run at a time. It has no rollback, no runner capacity and "
+            "no feature activation, and its fix-forward delay is not coding effort. "
+            if _deploying(summary)
             else ""
         )
         + "Latencies are completion-conditioned; read them alongside "

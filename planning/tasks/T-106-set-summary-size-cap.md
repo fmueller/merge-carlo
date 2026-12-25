@@ -43,3 +43,5 @@ updated_at: "2026-12-24T14:15:28Z"
   239 and 229 for one set with integration policies, and 234 to 248 and 221 to 232 with several sets.
 - After T-079 the cap allows about 210 pairs with 10-character names and about 195 with 30. Measured with 1 to 20
   assumption sets: 200 to 215 and 190 to 200. The new rows are saved in every run.
+- After T-080 the cap allows about 190 pairs with 10-character names and about 180 with 30. Measured with 1 to 20
+  assumption sets: 180 to 195 and 179 to 180. The new rows are saved in every run, also without a pipeline.

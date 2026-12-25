@@ -36,6 +36,14 @@ from merge_carlo.simulation.metrics import (
     review_service,
 )
 from merge_carlo.simulation.packaging import Batch, PackagingRule, WorkIncrement, package_increments
+from merge_carlo.simulation.pipeline import (
+    IntegratedBatch,
+    PipelineLog,
+    PipelineMetrics,
+    PipelinePolicy,
+    measure_pipeline,
+    run_pipeline,
+)
 from merge_carlo.simulation.randomness import random_stream
 
 IntegrationPolicy = Literal["direct_to_trunk", "short_lived_pull_request", "long_lived_pull_request"]
@@ -45,7 +53,7 @@ ReviewPolicy = Literal["blocking_review", "continuous_post_integration_review"]
 
 @dataclass(frozen=True, slots=True)
 class IntegrationWorkflow:
-    """Separate choices of how work is packaged, verified, reviewed and integrated.
+    """Separate choices of how work is packaged, verified, reviewed, integrated and then deployed.
 
     An invalid combination raises ValueError here. The two pull-request policies are names for
     declared packaging: the model derives no duration or other behavior from them.
@@ -56,6 +64,8 @@ class IntegrationWorkflow:
     gate: IntegrationGate
     review: ReviewPolicy
     bypass: ReviewBypass | None = None
+    # None models no deployment.
+    pipeline: PipelinePolicy | None = None
 
     def __post_init__(self) -> None:
         for name, value, allowed in (
@@ -197,11 +207,16 @@ class BatchRunMetrics:
     review_service: ReviewService
     # None without review after integration.
     post_integration_review: PostIntegrationReviewMetrics | None = None
+    # None without a pipeline.
+    pipeline: PipelineMetrics | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class IntegrationResult:
-    """Batches in the order of packaging. A truncated run is a diagnostic without a usable outcome."""
+    """Batches in the order of packaging. A truncated run is a diagnostic without a usable outcome.
+
+    The pipeline can truncate a run whose integration is complete.
+    """
 
     batches: tuple[BatchResult, ...]
     reviewers: tuple[ReviewerAccounting, ...]
@@ -211,6 +226,8 @@ class IntegrationResult:
     metrics: BatchRunMetrics | None = None
     # In the order of their batches; None without review after integration.
     review_items: tuple[ReviewItem, ...] | None = None
+    # None without a pipeline, and in a run that was truncated before it.
+    pipeline: PipelineLog | None = None
 
 
 @dataclass(slots=True)
@@ -375,7 +392,8 @@ def run_integration(
     response is the rework delay, and the limits apply per batch. Failures, requested changes,
     findings and a bypass are drawn per increment, so packaging does not change which work they hit.
     A finding of a review after integration is the first requested change of its increment, and
-    has no consequence. The merge queue gate raises ValueError as not yet supported. An increment
+    has no consequence. A pipeline deploys what has integrated once the integration is complete,
+    and changes nothing about it. The merge queue gate raises ValueError as not yet supported. An increment
     that is ready at or after the horizon also raises ValueError.
     """
     check_supported(workflow)
@@ -480,6 +498,23 @@ def run_integration(
                 if (item := run.item) is not None
             )
         )
+        policy = workflow.pipeline
+        log = (
+            None
+            if policy is None or truncated
+            else run_pipeline(
+                (
+                    IntegratedBatch(result.batch.batch_id, result.ended_at, result.increments)
+                    for result in batches
+                    if result.state is BatchState.INTEGRATED and result.ended_at is not None
+                ),
+                policy,
+                span=span,
+                root_seed=root_seed,
+                replication=replication,
+            )
+        )
+        truncated = truncated or (log is not None and log.engine_truncated)
         return IntegrationResult(
             batches,
             capacity.accounting(),
@@ -496,8 +531,10 @@ def run_integration(
                 _measure(increments, batches, measurement, workflow),
                 review_service(capacity.duty_within(measurement), demanded, consumed, repeat_visits),
                 None if items is None else _measure_items(items, batches, measurement),
+                None if policy is None or log is None else measure_pipeline(log, policy, measurement),
             ),
             items,
+            log,
         )
 
     previous = Fraction(0)

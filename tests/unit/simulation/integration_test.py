@@ -17,6 +17,7 @@ from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, ReviewBypass, Reviewer, RevisionLoops, run_fifo
 from merge_carlo.simulation.integration import (
+    BatchState,
     IntegrationMetrics,
     IntegrationResult,
     IntegrationWorkflow,
@@ -34,6 +35,7 @@ from merge_carlo.simulation.packaging import (
     WorkIncrement,
     package_increments,
 )
+from merge_carlo.simulation.pipeline import PipelineBasis, PipelinePolicy
 
 pytestmark = pytest.mark.unit
 
@@ -1030,3 +1032,38 @@ def test_packaging_does_not_change_which_work_fails(
         visits = max(m.review_visit_count for m in members)
         assert batch.review_visit_count == visits
         assert batch.verification_count == visits + max(m.verification_count - m.review_visit_count for m in members)
+
+
+@pytest.mark.parametrize("workflow", [pull_requests, direct])
+@pytest.mark.parametrize("limit", [100, 1])
+def test_a_pipeline_changes_nothing_about_the_integration(
+    workflow: Callable[[PackagingRule], IntegrationWorkflow], limit: int
+) -> None:
+    policy = PipelinePolicy(
+        "per_integration", (300, 900), 0.5, 0.5, 2, 700, PipelineBasis(*("assumed",) * 9), max_deployment_attempts=limit
+    )
+
+    def run(pipeline: PipelinePolicy | None) -> IntegrationResult:
+        return simulate(
+            *(work(f"i{index}", 100 * index, 100 * index + 3000, author=f"a{index % 3}") for index in range(20)),
+            work("late", 89_999),
+            loops=RevisionLoops(400, 100, 0.3, 0.3, 0.3),
+            measurement=MetricWindow(1000, 90_000, 1, 0),
+            until=90_000,
+            workflow=lambda rule: replace(workflow(rule), pipeline=pipeline),
+        )
+
+    plain, deployed = run(None), run(policy)
+    assert plain.pipeline is None and plain.metrics is not None and plain.metrics.pipeline is None
+    assert deployed.pipeline is not None
+    if limit == 1:  # The pipeline reaches its limit, and the finished integration stays as a diagnostic.
+        assert deployed.engine_truncated and deployed.metrics is None
+        assert replace(deployed, engine_truncated=False, metrics=plain.metrics, pipeline=None) == plain
+        return
+    assert deployed.metrics is not None and deployed.metrics.pipeline is not None
+    assert replace(deployed, metrics=replace(deployed.metrics, pipeline=None), pipeline=None) == plain
+    integrated = [i.increment_id for b in plain.batches if b.state is BatchState.INTEGRATED for i in b.increments]
+    assert "late" not in integrated
+    assert sorted(item.increment_id for item in deployed.pipeline.increments) == sorted(integrated) != []
+    # The run is long enough to deploy everything that integrates.
+    assert deployed.metrics.pipeline.undeployed_increments_end == 0

@@ -31,6 +31,10 @@ configuration/result artifacts remain separate tracked work.
   during materialization. Materialize all calendars before starting a run.
   Valid boundaries on either side of a DST transition are allowed: elapsed
   duty seconds then differ from the wall-clock duration.
+- A `WeeklySchedule` holds `WeeklyTime` values, each a weekday and one naive local time, in one timezone. Its
+  `materialize` returns the UTC times within a half-open span, sorted. It applies the same rejection of
+  ambiguous and nonexistent local times. [Scheduled
+  deployments](configuration.md#add-a-deployment-pipeline) use it.
 - `materialize_run_bounds` takes a naive local observation start, a timezone,
   positive integer `horizon_days`, and nonnegative integer `warmup_days`.
   The observation end is that many local days after the start; the warm-up

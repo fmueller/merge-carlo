@@ -1,0 +1,126 @@
+# Every number in this file is invented. Replace the batch limits, the pipeline and the duty with your own
+# before you read anything into the results.
+schema_version: 1
+execution:
+  observation_start: "2026-09-07T00:00:00"
+  horizon_days: 28
+  warmup_days: 14
+  root_seed: 42
+  replications: 100
+  calendars:
+    - name: review-duty
+      timezone: Europe/Berlin
+      windows:
+        - {name: monday, weekday: 0, start: "09:00:00", end: "12:00:00"}
+        - {name: tuesday, weekday: 1, start: "09:00:00", end: "12:00:00"}
+        - {name: wednesday, weekday: 2, start: "09:00:00", end: "12:00:00"}
+        - {name: thursday, weekday: 3, start: "09:00:00", end: "12:00:00"}
+        - {name: friday, weekday: 4, start: "09:00:00", end: "12:00:00"}
+  reviewers:
+    - {name: reviewer-a, calendar: review-duty}
+    - {name: reviewer-b, calendar: review-duty}
+scenarios:
+  - name: small-each
+    integration: &small
+      policy: short_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 3
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        basis: &invented
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+      gate: direct_verification
+      review: blocking_review
+    pipeline: &each
+      trigger: per_integration
+      duration_seconds: [900, 1200, 1800]
+      increment_failure_probability: 0.03
+      flake_probability: 0.05
+      max_run_attempts: 3
+      fix_forward_seconds: 7200
+      basis: &invented-pipeline
+        trigger: synthetic
+        duration_seconds: synthetic
+        increment_failure_probability: synthetic
+        flake_probability: synthetic
+        max_run_attempts: synthetic
+        fix_forward_seconds: synthetic
+  # The same integrations, deployed on weekday mornings and afternoons, or once a day.
+  - name: small-weekdays
+    integration: *small
+    pipeline: &weekdays
+      <<: *each
+      trigger: scheduled
+      calendar:
+        timezone: Europe/Berlin
+        times:
+          - {weekday: 0, at: "10:00:00"}
+          - {weekday: 0, at: "15:00:00"}
+          - {weekday: 1, at: "10:00:00"}
+          - {weekday: 1, at: "15:00:00"}
+          - {weekday: 2, at: "10:00:00"}
+          - {weekday: 2, at: "15:00:00"}
+          - {weekday: 3, at: "10:00:00"}
+          - {weekday: 3, at: "15:00:00"}
+          - {weekday: 4, at: "10:00:00"}
+          - {weekday: 4, at: "15:00:00"}
+      basis: {<<: *invented-pipeline, calendar: synthetic}
+  - name: small-daily
+    integration: *small
+    pipeline:
+      <<: *each
+      trigger: scheduled
+      cadence_seconds: 86400
+      basis: {<<: *invented-pipeline, cadence_seconds: synthetic}
+  # The same work in larger batches, and integrated before its review.
+  - name: large-each
+    integration: &large
+      <<: *small
+      policy: long_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [4, 6, 8]
+        max_batch_size: 8
+        batch_age_seconds: [259200, 604800]
+        max_batch_age_seconds: 604800
+        basis: *invented
+    pipeline: *each
+  - name: trunk-each
+    integration: &trunk
+      <<: *small
+      policy: direct_to_trunk
+      review: continuous_post_integration_review
+    pipeline: *each
+  # A pipeline that is slower and fails more often, for each of these policies.
+  - name: small-slow
+    integration: *small
+    pipeline: &slow
+      <<: *each
+      duration_seconds: [3600, 4800, 7200]
+      increment_failure_probability: 0.1
+  - name: large-slow
+    integration: *large
+    pipeline: *slow
+  - name: trunk-slow
+    integration: *trunk
+    pipeline: *slow
+comparisons:
+  - run: {assumption: base, scenario: small-weekdays}
+    compared_with: {assumption: base, scenario: small-each}
+  - run: {assumption: base, scenario: small-daily}
+    compared_with: {assumption: base, scenario: small-each}
+  - run: {assumption: base, scenario: small-each}
+    compared_with: {assumption: base, scenario: large-each}
+  - run: {assumption: base, scenario: trunk-each}
+    compared_with: {assumption: base, scenario: small-each}
+  - run: {assumption: base, scenario: small-slow}
+    compared_with: {assumption: base, scenario: small-each}
+  - run: {assumption: base, scenario: large-slow}
+    compared_with: {assumption: base, scenario: large-each}
+  - run: {assumption: base, scenario: trunk-slow}
+    compared_with: {assumption: base, scenario: trunk-each}
