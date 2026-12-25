@@ -8,7 +8,7 @@ proposals, not saved runs.
 
 import heapq
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
@@ -54,6 +54,13 @@ class Abandonment:
             raise ValueError("abandonment probability must be between zero and one")
         if not self.elapsed_seconds or any(not math.isfinite(t) or t <= 0 for t in self.elapsed_seconds):
             raise ValueError("abandonment durations must be nonempty, finite and positive")
+
+    def draw(self, item_id: str, *, root_seed: int, replication: int) -> float | None:
+        """Return the seconds from readiness until this item is given up, or None if it never is."""
+        if random_stream(root_seed, replication, item_id, "abandonment-occurrence").random() >= self.probability:
+            return None
+        stream = random_stream(root_seed, replication, item_id, "abandonment-duration")
+        return self.elapsed_seconds[int(stream.integers(len(self.elapsed_seconds)))]
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +136,110 @@ class ReviewerAccounting:
 
 
 @dataclass(frozen=True, slots=True)
+class WaitingReview:
+    """An item that is ready for review, with the active seconds that one visit takes."""
+
+    item_id: str
+    author_id: str
+    effort_seconds: int
+
+
+@dataclass(slots=True)
+class _Review:
+    item_id: str
+    effort_seconds: int
+    served: Fraction = Fraction(0)
+
+
+class ReviewCapacity:
+    """Mutable capacity of one replication: who reviews which item, and for how long.
+
+    Reviewers work only on duty, never on their own item, and on one item at a time. They keep an
+    interrupted review until they are on duty again. An item is whatever the caller has reviewed.
+    Times are exact seconds from the run start.
+    """
+
+    def __init__(self, reviewers: Iterable[Reviewer], span: UTCInterval) -> None:
+        ordered = sorted(reviewers, key=lambda r: r.reviewer_id)
+        if len({r.reviewer_id for r in ordered}) != len(ordered):
+            raise ValueError("reviewer identifiers must be unique")
+        horizon = Fraction(span.seconds)
+        self.duty = {
+            r.reviewer_id: tuple(
+                (
+                    max(Fraction(0), Fraction((i.start - span.start).total_seconds())),
+                    min(horizon, Fraction((i.end - span.start).total_seconds())),
+                )
+                for i in r.duty
+                if i.start < span.end and i.end > span.start
+            )
+            for r in ordered
+        }
+        self._active = dict.fromkeys(self.duty, Fraction(0))
+        # The review of each busy reviewer, in the order in which they started.
+        self._reviews: dict[str, _Review] = {}
+
+    def serve(self, since: Fraction, until: Fraction) -> dict[str, Fraction]:
+        """Account active service between two consecutive events; return it for each item on which work continued."""
+        served = {}
+        for reviewer_id, review in self._reviews.items():
+            if self._duty_end(reviewer_id, since) is None:
+                continue
+            seconds = min(until - since, review.effort_seconds - review.served)
+            review.served += seconds
+            self._active[reviewer_id] += seconds
+            served[review.item_id] = seconds
+        return served
+
+    def withdraw(self, item_id: str) -> None:
+        """End the review of this item without a result, if there is one."""
+        self._reviews = {reviewer: review for reviewer, review in self._reviews.items() if review.item_id != item_id}
+
+    def finish(self) -> list[str]:
+        """End the reviews that have received their full effort; return their items in start order."""
+        finished = [review.item_id for review in self._reviews.values() if review.served >= review.effort_seconds]
+        for item_id in finished:
+            self.withdraw(item_id)
+        return finished
+
+    def start(self, at: Fraction, queue: Iterable[WaitingReview]) -> list[str]:
+        """Give each free reviewer on duty, by identifier, the first item in the queue that is not their own.
+
+        Return the items whose review starts, in that order.
+        """
+        waiting = list(queue)
+        started = []
+        for reviewer_id in self.duty:
+            if reviewer_id in self._reviews or self._duty_end(reviewer_id, at) is None:
+                continue
+            item = next((item for item in waiting if item.author_id != reviewer_id), None)
+            if item is not None:
+                waiting.remove(item)
+                self._reviews[reviewer_id] = _Review(item.item_id, item.effort_seconds)
+                started.append(item.item_id)
+        return started
+
+    def next_events(self, at: Fraction) -> list[Fraction]:
+        """When each review that is being worked on finishes, or stops because duty ends."""
+        return [
+            min(duty_end, at + review.effort_seconds - review.served)
+            for reviewer_id, review in self._reviews.items()
+            if (duty_end := self._duty_end(reviewer_id, at)) is not None
+        ]
+
+    def accounting(self) -> tuple[ReviewerAccounting, ...]:
+        return tuple(
+            ReviewerAccounting(
+                reviewer_id, float(self._active[reviewer_id]), float(sum(end - start for start, end in intervals))
+            )
+            for reviewer_id, intervals in self.duty.items()
+        )
+
+    def _duty_end(self, reviewer_id: str, at: Fraction) -> Fraction | None:
+        return next((end for start, end in self.duty[reviewer_id] if start <= at < end), None)
+
+
+@dataclass(frozen=True, slots=True)
 class Boundary:
     at: float
     arrivals: int
@@ -186,6 +297,19 @@ def summarize_replications(results: tuple[FIFOResult, ...]) -> ReplicationSummar
     )
 
 
+def resolve_service(service_seconds: float | Mapping[str, float], item_ids: set[str]) -> dict[str, int]:
+    """Return whole active seconds per visit for every item, from one constant or one value per item."""
+    if isinstance(service_seconds, Mapping):
+        if set(service_seconds) != item_ids:
+            raise ValueError("per-proposal service must cover exactly the supplied proposals")
+        if any(isinstance(value, bool) or not math.isfinite(value) or value < 1 for value in service_seconds.values()):
+            raise ValueError("service must be finite and at least one second")
+        return {item_id: math.ceil(value) for item_id, value in service_seconds.items()}
+    if isinstance(service_seconds, bool) or not math.isfinite(service_seconds) or service_seconds < 1:
+        raise ValueError("constant service must be finite and at least one second")
+    return dict.fromkeys(item_ids, math.ceil(service_seconds))
+
+
 def run_fifo(
     proposals: tuple[PullRequest, ...],
     reviewers: tuple[Reviewer, ...],
@@ -226,21 +350,8 @@ def run_fifo(
         raise ValueError("root seed and replication must be non-negative")
     if len({p.pr_id for p in proposals}) != len(proposals):
         raise ValueError("pull request identifiers must be unique")
-    if isinstance(service_seconds, Mapping):
-        if set(service_seconds) != {p.pr_id for p in proposals}:
-            raise ValueError("per-proposal service must cover exactly the supplied proposals")
-        service_by_pr = {}
-        for pr_id, value in service_seconds.items():
-            if isinstance(value, bool) or not math.isfinite(value) or value < 1:
-                raise ValueError("service must be finite and at least one second")
-            service_by_pr[pr_id] = math.ceil(value)
-    else:
-        if isinstance(service_seconds, bool) or not math.isfinite(service_seconds) or service_seconds < 1:
-            raise ValueError("constant service must be finite and at least one second")
-        constant_service = math.ceil(service_seconds)
-        service_by_pr = {p.pr_id: constant_service for p in proposals}
-    if len({r.reviewer_id for r in reviewers}) != len(reviewers):
-        raise ValueError("reviewer identifiers must be unique")
+    service_by_pr = resolve_service(service_seconds, {p.pr_id for p in proposals})
+    capacity = ReviewCapacity(reviewers, span)
     for p in proposals:
         fresh = PullRequest(
             p.pr_id,
@@ -257,32 +368,17 @@ def run_fifo(
     # Exact internal arithmetic prevents a fractional completion from rounding
     # back to the same event time with a tiny positive amount of service left.
     horizon = Fraction(span.seconds)
-    reviewers = tuple(sorted(reviewers, key=lambda r: r.reviewer_id))
-    duty = {
-        r.reviewer_id: tuple(
-            (
-                max(Fraction(0), Fraction((i.start - span.start).total_seconds())),
-                min(horizon, Fraction((i.end - span.start).total_seconds())),
-            )
-            for i in r.duty
-            if i.start < span.end and i.end > span.start
-        )
-        for r in reviewers
-    }
     arrivals: dict[Fraction, list[PullRequest]] = {}
     for p in sorted(proposals, key=lambda p: p.pr_id):
         if p.ready_at < horizon:
             arrivals.setdefault(Fraction(p.ready_at), []).append(p)
     times = {Fraction(0), horizon, *arrivals}
-    for intervals in duty.values():
+    for intervals in capacity.duty.values():
         for start, end in intervals:
             times.update((start, end))
     events = list(times)
     heapq.heapify(events)
     states: dict[str, PullRequest] = {}
-    assigned: dict[str, str] = {}
-    active = dict.fromkeys(duty, Fraction(0))
-    service_used: dict[str, Fraction] = {}
     total_service: dict[str, Fraction] = {}
     pending: dict[Fraction, list[str]] = {}
     deadlines: dict[Fraction, list[str]] = {}
@@ -327,21 +423,14 @@ def run_fifo(
         # traces and metrics. Let the horizon event account for the full interval.
         if now < horizon and float(now) == horizon:
             continue
-        active_assignments = {
-            reviewer_id: pr_id
-            for reviewer_id, pr_id in assigned.items()
-            if any(start <= previous < end for start, end in duty[reviewer_id])
-        }
+        served = capacity.serve(previous, now)
         if meter is not None:
-            meter.advance(states, float(previous), float(now), set(active_assignments.values()))
-        for reviewer_id, pr_id in active_assignments.items():
-            seconds = min(now - previous, service_by_pr[pr_id] - service_used[pr_id])
-            service_used[pr_id] += seconds
+            meter.advance(states, float(previous), float(now), set(served))
+        for pr_id, seconds in served.items():
             total_service[pr_id] += seconds
             states[pr_id] = states[pr_id].consume_review_service(
                 float(total_service[pr_id]) - states[pr_id].active_review_seconds
             )
-            active[reviewer_id] += seconds
         if now == horizon:
             for pr_id, p in states.items():
                 if not p.terminal:
@@ -351,32 +440,24 @@ def run_fifo(
                 p = states[pr_id]
                 if not p.terminal:
                     states[pr_id] = p.transition(Event.ABANDONED, at=float(now))
+                    capacity.withdraw(pr_id)
                     if trunk_queue is not None:
                         trunk_queue.withdraw(pr_id, QueueOutcome.ABANDONED, now)
-            for reviewer_id, pr_id in list(assigned.items()):
+            for pr_id in capacity.finish():
                 p = states[pr_id]
-                if p.terminal:
-                    del assigned[reviewer_id]
-                    continue
-                if service_used[pr_id] >= service_by_pr[pr_id]:
-                    changes = origin_overrides.get(p.origin, loops)
-                    probability = (
-                        changes.first_change_probability
-                        if p.review_visit_count == 1
-                        else changes.repeat_change_probability
-                    )
-                    draw = random_stream(
-                        root_seed, replication, pr_id, p.review_visit_count, "requested-change"
-                    ).random()
-                    if meter is not None:
-                        meter.completed_review(p, float(now), draw < probability)
-                    if draw < probability:
-                        states[pr_id] = p.transition(Event.CHANGES_REQUESTED, at=float(now))
-                        schedule(pr_id, now, loops.author_response_seconds)
-                    else:
-                        states[pr_id] = p.transition(Event.REVIEW_APPROVED, at=float(now))
-                        schedule(pr_id, now, coordination_seconds)
-                    del assigned[reviewer_id]
+                changes = origin_overrides.get(p.origin, loops)
+                probability = (
+                    changes.first_change_probability if p.review_visit_count == 1 else changes.repeat_change_probability
+                )
+                draw = random_stream(root_seed, replication, pr_id, p.review_visit_count, "requested-change").random()
+                if meter is not None:
+                    meter.completed_review(p, float(now), draw < probability)
+                if draw < probability:
+                    states[pr_id] = p.transition(Event.CHANGES_REQUESTED, at=float(now))
+                    schedule(pr_id, now, loops.author_response_seconds)
+                else:
+                    states[pr_id] = p.transition(Event.REVIEW_APPROVED, at=float(now))
+                    schedule(pr_id, now, coordination_seconds)
             for p in arrivals.get(now, []):
                 if bypass is not None:
                     eligible = (
@@ -391,15 +472,10 @@ def run_fifo(
                     p = replace(p, bypass_eligible=eligible, bypass_audited=audited)
                 if (
                     abandonment is not None
-                    and random_stream(root_seed, replication, p.pr_id, "abandonment-occurrence").random()
-                    < abandonment.probability
+                    and (patience := abandonment.draw(p.pr_id, root_seed=root_seed, replication=replication))
+                    is not None
                 ):
-                    index = int(
-                        random_stream(root_seed, replication, p.pr_id, "abandonment-duration").integers(
-                            len(abandonment.elapsed_seconds)
-                        )
-                    )
-                    deadline = now + Fraction(abandonment.elapsed_seconds[index])
+                    deadline = now + Fraction(patience)
                     p = replace(p, abandonment_deadline=float(deadline))
                     if deadline < horizon:
                         deadlines.setdefault(deadline, []).append(p.pr_id)
@@ -442,25 +518,15 @@ def run_fifo(
                 (p for p in states.values() if p.state is PullRequestState.QUEUED_FOR_REVIEW),
                 key=lambda p: (p.queue_entered_at, p.pr_id, p.revision),
             )
-            for r in reviewers:
-                if engine_truncated:
-                    break
-                duty_end = next((end for start, end in duty[r.reviewer_id] if start <= now < end), None)
-                if duty_end is None:
-                    continue
-                if r.reviewer_id not in assigned:
-                    candidate = next((p for p in queue if p.author_id != r.reviewer_id), None)
-                    if candidate is None:
-                        continue
-                    if candidate.review_visit_count >= loops.max_review_visits:
+            if not engine_truncated:
+                waiting = [WaitingReview(p.pr_id, p.author_id, service_by_pr[p.pr_id]) for p in queue]
+                for pr_id in capacity.start(now, waiting):
+                    if states[pr_id].review_visit_count >= loops.max_review_visits:
                         engine_truncated = True
                         break
-                    queue.remove(candidate)
-                    states[candidate.pr_id] = candidate.transition(Event.REVIEW_STARTED, at=float(now))
-                    assigned[r.reviewer_id] = candidate.pr_id
-                    service_used[candidate.pr_id] = Fraction(0)
-                remaining = service_by_pr[assigned[r.reviewer_id]] - service_used[assigned[r.reviewer_id]]
-                heapq.heappush(events, min(duty_end, now + remaining))
+                    states[pr_id] = states[pr_id].transition(Event.REVIEW_STARTED, at=float(now))
+                for due in capacity.next_events(now):
+                    heapq.heappush(events, due)
         merged = sum(p.state is PullRequestState.MERGED for p in states.values())
         closed = sum(p.state is PullRequestState.CLOSED_WITHOUT_MERGE for p in states.values())
         unresolved = sum(p.censored for p in states.values())
@@ -473,22 +539,15 @@ def run_fifo(
     queue_log = trunk_queue.log() if trunk_queue is not None else None
     return FIFOResult(
         tuple(states[key] for key in sorted(states)),
-        tuple(
-            ReviewerAccounting(
-                r.reviewer_id,
-                float(active[r.reviewer_id]),
-                float(sum(end - start for start, end in duty[r.reviewer_id])),
-            )
-            for r in reviewers
-        ),
+        capacity.accounting(),
         tuple(boundaries),
         tuple(
             f"no_eligible_reviewer:{p.pr_id}"
             for p in sorted(states.values(), key=lambda p: p.pr_id)
             if not (bypass is not None and p.bypass_eligible and not p.bypass_audited)
             and not any(
-                r.reviewer_id != p.author_id and any(end > p.ready_at for _, end in duty[r.reviewer_id])
-                for r in reviewers
+                reviewer_id != p.author_id and any(end > p.ready_at for _, end in intervals)
+                for reviewer_id, intervals in capacity.duty.items()
             )
         ),
         engine_truncated,
@@ -498,7 +557,7 @@ def run_fifo(
             float(
                 sum(
                     max(Fraction(0), min(end, Fraction(meter.window.end)) - max(start, Fraction(meter.window.start)))
-                    for intervals in duty.values()
+                    for intervals in capacity.duty.values()
                     for start, end in intervals
                 )
             ),
