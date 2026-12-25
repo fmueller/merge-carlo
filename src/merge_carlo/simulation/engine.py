@@ -195,6 +195,12 @@ class ReviewCapacity:
         """End the review of this item without a result, if there is one."""
         self._reviews = {reviewer: review for reviewer, review in self._reviews.items() if review.item_id != item_id}
 
+    def change_effort(self, item_id: str, effort_seconds: int) -> None:
+        """Set the effort of a running review; service already spent counts toward it, even if it is more."""
+        for review in self._reviews.values():
+            if review.item_id == item_id:
+                review.effort_seconds = effort_seconds
+
     def finish(self) -> list[str]:
         """End the reviews that have received their full effort; return their items in start order."""
         finished = [review.item_id for review in self._reviews.values() if review.served >= review.effort_seconds]

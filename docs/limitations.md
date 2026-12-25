@@ -633,14 +633,15 @@ and verification attempts per merge. The first two have no value when either run
 ## Work increments and batches
 
 `simulation.packaging.package_increments` groups latent work increments into integration
-batches. It is a Python API only. No scenario field, saved file or report uses it yet, and
-nothing simulates the verification, review or integration of a batch. Pull-request runs do
-not change.
+batches. It is a Python API only. No scenario field, saved file or report uses it yet.
+[Integration policies](#integration-policies) simulate what happens to a batch after it closes.
+Pull-request runs do not change.
 
 `WorkIncrement.from_arrival` turns each pull-request arrival into one increment with the same
 identifier, author, origin, readiness and abandonment deadline. Generated arrivals have no
 deadline, because `run_fifo` draws it when a pull request enters a run. Without deadlines, no
-increment leaves. Every increment ends up in exactly one batch, either in
+increment leaves, so use `simulation.integration.draw_increments`, which draws them with the
+same keys. Every increment ends up in exactly one batch, either in
 `increments` or, if it was abandoned while the batch was open, in `abandoned`. A batch holds
 one author's increments, and each author has at most one open batch. The batch takes the
 identifier of the increment that opened it.
@@ -680,6 +681,90 @@ Nothing happens at the horizon itself. A batch that is open there, or due exactl
 keeps its increments and has no closing time. An increment that is ready at or after the
 horizon raises `ValueError`, so that no work disappears unnoticed. `run_fifo` leaves out such
 arrivals instead.
+
+## Integration policies
+
+`simulation.integration.run_integration` takes packaged batches through verification, human
+review and integration into trunk. It is a Python API only, a separate model beside `run_fifo`.
+Integration is neither deployment nor release.
+
+An `IntegrationWorkflow` names an integration policy, a packaging rule, a gate and a review
+policy, and optionally a review bypass. Each is chosen separately:
+
+- **Runs today.** `short_lived_pull_request` and `long_lived_pull_request`, each with
+  `direct_verification` and `blocking_review`.
+- **Valid, but not yet supported.** The `merge_queue` gate, `continuous_post_integration_review`
+  and review bypass. `direct_to_trunk` needs one of the last two. `run_integration` rejects these.
+- **Invalid.** `direct_to_trunk` with blocking review, unless a bypass with eligible fraction one
+  and audit fraction zero removes every review; and review bypass with continuous review.
+  Creating the workflow fails.
+
+**The two pull-request policies differ only in their name and the packaging you declare for
+them.** With the same packaging they give the same result. The model neither checks that a
+"short-lived" batch is small nor adds a duration or risk for a long-lived branch.
+
+### What happens to a batch
+
+A batch is verified, reviewed and then integrates at once. If verification fails, it is
+verified again after the rework delay (`author_response_seconds`). If a review requests changes,
+it is verified and reviewed again after the same delay.
+
+- **Verification.** Each increment draws whether it fails, and one failure fails the batch.
+  Only the increments that failed draw again. The others keep their result, also after requested
+  changes, when verification takes its time again but cannot fail.
+  **One verification takes the same time for one increment as for ten**, and so does one
+  rework. Real checks can take longer for larger batches, so this can favor them. Larger
+  batches do fail more often, because one failing increment is enough.
+- **Review.** Active effort is the sum over the increments, each rounded up to whole seconds, at
+  every visit. A review requests changes if any increment draws them. Only those increments
+  draw again, with the repeat probability. The author of a batch never reviews it. Batches are
+  reviewed in the order in which they passed their latest verification, then by identifier, so a
+  reworked batch goes to the back of the queue. Anyone else can take the next visit.
+- **Random draws.** Keys hold the increment, the number of its draw and the purpose
+  (`verification`, `requested-change`), never the batch or the policy. The first draw of an
+  increment therefore has the same result in every packaging, and so has each later one.
+- **Limits.** `max_verification_attempts` and `max_review_visits` apply per batch. A batch that
+  would exceed one sets `engine_truncated`, and the whole run has no usable outcome, including
+  batches that integrated before. If the horizon comes first, the batch is censored instead.
+
+An increment whose deadline arrives leaves its batch, and the batch closes when none is left:
+
+- During verification, the verification starts again without it and takes its full time. A
+  restart is not an attempt.
+- While the batch waits for review, it keeps its place and its verification result, and the
+  review takes less effort.
+- During review, its effort is removed and the time already spent counts. If that covers the
+  remaining effort, the review ends at that moment, even if the reviewer is off duty.
+- During rework, the delay continues, and the batch then goes on as usual, even if the increment
+  that caused the rework is the one that left.
+
+At one time, events apply in this order: abandoned increments leave, reviews finish, batches
+that packaging closed start verification, verification and rework end, reviews start. An
+increment that leaves exactly when a verification would end therefore restarts it. One that
+leaves when a review ends is not integrated, and its result does not count. If the last one
+leaves, the batch closes and does not integrate. Nothing happens at the horizon itself: what is
+due then is censored, including a batch that packaging still holds open. A batch that integrated,
+was abandoned completely or was censored never changes again.
+
+### Differences from pull-request runs
+
+A batch of one increment behaves like a pull request in `run_fifo` with the same seed, except:
+
+- After requested changes, a pull request draws its verification again and can fail. A batch
+  cannot. Results differ only if both failures and requested changes occur.
+- There is no coordination delay between approval and integration.
+- Probabilities and effort factors for a declared origin do not apply.
+- An increment stores its deadline as a rounded floating-point number, while `run_fifo` compares
+  exact sums. With fractional seconds, when a review or rework ends at almost the same moment as
+  the deadline, either model can count the deadline first. One can then integrate or reach a
+  limit while the other abandons the work.
+- A pull request that arrives with a revision above one uses that number in its verification
+  draws. An increment always starts with its first draw. Generated arrivals have revision one.
+- An arrival at or after the horizon raises `ValueError` instead of being left out.
+- The result has no metrics and does not name work that nobody can review
+  (`no_eligible_reviewer`). Such a batch is only censored.
+
+Trunk breakage is not modeled: a batch verified against an old base always integrates cleanly.
 
 ## Validation
 
