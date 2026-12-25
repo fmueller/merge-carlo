@@ -26,6 +26,13 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 - "Review after integration" says that a batch integrates earlier than with blocking review only for the same batch and packaging, states trunk breakage in its own section, and does not read as if utilization were in seconds.
 - A value that is undefined in every run for one reason shows as plain words, such as "none", with the reason, instead of `null [null, null]`.
 - Tests fail when `post_integration_remediation_not_modeled` marks a bundle whose batches all have blocking review, when `integration_policies` in `summary.json` is not sorted by scenario name, and when the report reader accepts a bypass fraction above one.
+- The report and docs say that how many duration and flake draws two scenarios with a pipeline share depends on the load.
+  Today they say that runs which package or start differently mostly draw others, which the shipped example contradicts.
+- Where the pipeline section names the attempt limit per increment, it also shows the scenario's `max_deployment_attempts`.
+- The report reader refuses a bundle whose `pipeline.*` rows have values but whose pipeline settings are missing.
+- Tests fail when the longest attempt shown is the last listed duration instead of the largest, when
+  `rollback_runner_capacity_and_activation_not_modeled` marks a bundle without a pipeline, when pipeline deltas are shown
+  only if the named run has a pipeline, and when `pipeline.*` rows appear in the pull-request comparison table.
 - Reports without an integration policy do not change, and older bundles still render.
 
 ## Verification Notes
@@ -42,3 +49,6 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 - The check put faults into a scratch copy, and the tests missed each one named in the acceptance.
 - The end-to-end check of T-079 added the points about review after integration and the last test gaps. The current code is
   correct in each of those places.
+- The end-to-end check of T-080 added the pipeline points. In `examples/deployment-pipeline.yaml` with 20 replications,
+  `trunk-each` shared the draw of 519 of 525 attempts with `small-each`. Under heavy load, 119 of 605 were shared. The
+  saved numbers are correct, and so is the current code at each named test gap.
