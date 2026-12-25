@@ -673,10 +673,12 @@ assert result.pull_requests[0].active_review_seconds == 2
     subprocess.run([sys.executable, "-c", script], check=True, timeout=3)
 
 
-@pytest.mark.parametrize("service", [0, -1, float("nan"), float("inf")])
+@pytest.mark.parametrize("service", [0, -1, float("nan"), float("inf"), True])
 def test_invalid_service(service: float) -> None:
-    with pytest.raises(ValueError, match="constant service"):
+    with pytest.raises(ValueError, match="constant service must be finite and at least one second"):
         run_fifo((), (), span=span(0, 10), service_seconds=service)
+    with pytest.raises(ValueError, match="^service must be finite and at least one second"):
+        run_fifo((pr("a"), pr("b")), (), span=span(0, 10), service_seconds={"a": 1, "b": service})
 
 
 def test_invalid_inputs() -> None:

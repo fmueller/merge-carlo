@@ -428,6 +428,18 @@ def test_unsupported_splits_write_nothing(tmp_path: Path, change: Row, cutoff: s
     assert list(tmp_path.iterdir()) == []
 
 
+def test_duty_outside_the_validation_interval_is_not_checked(tmp_path: Path) -> None:
+    # The skipped time is after the held-out interval, in the run that only simulate starts.
+    scenarios = scenario()
+    execution = scenarios["execution"]
+    (calendar,) = execution["calendars"]
+    execution["observation_start"] = "2026-03-30T00:00:00"
+    calendar["timezone"] = "Europe/Berlin"
+    calendar["windows"] = [{"name": "early", "weekday": 6, "start": "02:30:00", "end": "05:00:00"}]
+    dataset().prepare(tmp_path / "out", scenarios=scenarios)
+    assert evidence(tmp_path / "out")
+
+
 @pytest.mark.parametrize(
     ("scenarios", "message"),
     [

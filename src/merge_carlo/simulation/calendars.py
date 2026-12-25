@@ -27,9 +27,15 @@ def _local_to_utc(local: datetime, zone: ZoneInfo) -> datetime:
         if candidate.astimezone(zone).replace(tzinfo=None) == local:
             candidates.add(candidate)
     if not candidates:
-        raise ValueError(f"nonexistent local boundary {local.isoformat()} in {zone.key}")
+        raise ValueError(
+            f"nonexistent local boundary {local.isoformat()} in {zone.key}; "
+            "a time change skips it, so choose another time"
+        )
     if len(candidates) > 1:
-        raise ValueError(f"ambiguous local boundary {local.isoformat()} in {zone.key}")
+        raise ValueError(
+            f"ambiguous local boundary {local.isoformat()} in {zone.key}; "
+            "a time change repeats it, so choose another time"
+        )
     return candidates.pop()
 
 

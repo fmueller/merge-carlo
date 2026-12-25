@@ -2,12 +2,15 @@
 
 import json
 import math
+import re
 import shutil
 import tempfile
+from collections.abc import Hashable
+from contextlib import suppress
 from dataclasses import fields
 from datetime import datetime, time, timezone
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
@@ -19,6 +22,7 @@ from pydantic import (
     Field,
     Tag,
     ValidationError,
+    ValidationInfo,
     WithJsonSchema,
     field_validator,
     model_validator,
@@ -60,6 +64,11 @@ _MAX_REVIEWERS = 10_000
 _MAX_SCENARIOS = 1_000
 _MAX_COMPARISONS = 1_000
 _MAX_ADDITIVE_FRACTION = 1_000
+# The next two are measured in docs/configuration.md, "Limits on attempts and aliases".
+_MAX_ATTEMPTS = 10_000
+_MAX_EXPANDED_VALUES = 3_000_000
+# Far more than any block can use, so that unknown keys, which are errors, stay few however often aliases repeat them.
+_MAX_BLOCK_KEYS = 100
 _EFFORT_COMPOSITION = (
     "Effective service is ceil(sampled active-service seconds × effort_multiplier × effort_factor of the origin), "
     "with a minimum of one second. "
@@ -68,7 +77,11 @@ _EFFORT_COMPOSITION = (
 
 
 class _ConfigModel(BaseModel):
-    """Input contract; "When a file version changes" in docs/configuration.md says how it may change."""
+    """Input contract; "When a file version changes" in docs/configuration.md says how it may change.
+
+    Lists stop at their first invalid entry: only the first error is reported, and one list that many
+    aliases repeat would otherwise hold a record per entry and alias.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -79,13 +92,15 @@ class RevisionLoopsConfig(_ConfigModel):
     verification_failure_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
     first_change_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
     repeat_change_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
-    max_review_visits: int = Field(default=100, strict=True, ge=1)
-    max_verification_attempts: int = Field(default=100, strict=True, ge=1)
+    max_review_visits: int = Field(default=100, strict=True, ge=1, le=_MAX_ATTEMPTS)
+    max_verification_attempts: int = Field(default=100, strict=True, ge=1, le=_MAX_ATTEMPTS)
 
 
 class AbandonmentConfig(_ConfigModel):
     probability: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
-    elapsed_seconds: tuple[Annotated[float, Field(strict=True)], ...] = Field(min_length=1, max_length=100_000)
+    elapsed_seconds: tuple[Annotated[float, Field(strict=True)], ...] = Field(
+        fail_fast=True, min_length=1, max_length=100_000
+    )
 
     @model_validator(mode="after")
     def finite_positive_durations(self) -> Self:
@@ -144,6 +159,7 @@ class AssumptionSetConfig(_ConfigModel):
         description="Elapsed coordination delay; zero is permitted because this is not active review service.",
     )
     origin_overrides: tuple[OriginOverrideConfig, ...] = Field(
+        fail_fast=True,
         default=(),
         max_length=len(WorkOrigin),
         description="At most one entry per origin. Other origins use the shared values.",
@@ -161,14 +177,18 @@ class AssumptionSetConfig(_ConfigModel):
         """Reject declared effort that no run could use, before anything is written."""
         parameters = service_distribution(self.active_service).parameters
         largest = parameters[0] if isinstance(self.active_service, LognormalDuration) else max(parameters)
-        for factor in (1, *(item.effort_factor for item in self.origin_overrides)):
-            active_service_seconds(largest, self.effort_multiplier, factor)
+        active_service_seconds(largest, self.effort_multiplier, 1)
+        for item in self.origin_overrides:
+            try:
+                active_service_seconds(largest, self.effort_multiplier, item.effort_factor)
+            except ValueError as exc:
+                raise ValueError(f"effort_factor of origin {item.origin}: {exc}") from None
         return self
 
 
 class AssumptionConfig(_ConfigModel):
     schema_version: Literal[1]
-    assumptions: tuple[AssumptionSetConfig, ...] = Field(min_length=1, max_length=1_000)
+    assumptions: tuple[AssumptionSetConfig, ...] = Field(fail_fast=True, min_length=1, max_length=1_000)
 
     @model_validator(mode="after")
     def unique_names(self) -> Self:
@@ -191,11 +211,25 @@ class ReplacementDemandConfig(_ConfigModel):
 type DemandConfig = Annotated[AdditiveDemandConfig | ReplacementDemandConfig, Field(discriminator="kind")]
 
 
+def _local_time(decimals: str, limit: str = "") -> tuple[object, ...]:
+    """Accept only text that the exported pattern allows; pydantic alone also reads numbers and other forms."""
+    pattern = rf"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{decimals})?)?$"
+
+    def check(value: object) -> object:
+        # YAML reads 15:00 without quotes as a number, which pydantic takes for a time in UTC.
+        if not isinstance(value, time) and not (isinstance(value, str) and re.fullmatch(pattern, value, re.ASCII)):
+            raise ValueError(f'write a local time in quotes and without an offset, such as "15:00:00"{limit}')
+        return value
+
+    return Field(json_schema_extra={"pattern": pattern}), BeforeValidator(check)
+
+
 class WeeklyWindowConfig(_ConfigModel):
     name: str = Field(min_length=1)
     weekday: int = Field(strict=True, ge=0, le=6, description="Monday is 0 and Sunday is 6.")
-    start: time = Field(json_schema_extra={"pattern": r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$"})
-    end: time = Field(json_schema_extra={"pattern": r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$"})
+    # Version 1 has always accepted, and dropped, digits beyond microseconds here.
+    start: Annotated[time, *_local_time("+")]
+    end: Annotated[time, *_local_time("+")]
 
     @model_validator(mode="after")
     def distinct_boundaries(self) -> Self:
@@ -204,9 +238,21 @@ class WeeklyWindowConfig(_ConfigModel):
         return self
 
 
+def _not_a_number(value: object) -> object:
+    """Reject numbers, also quoted ones, which would be read as seconds since 1970."""
+    if isinstance(value, str):
+        try:
+            float(value)
+        except ValueError:
+            return value
+    elif not isinstance(value, (int, float)):
+        return value
+    raise ValueError("must be a date and time, such as 2026-01-31T09:00:00")
+
+
 class AbsenceConfig(_ConfigModel):
-    start: datetime
-    end: datetime
+    start: Annotated[datetime, BeforeValidator(_not_a_number)]
+    end: Annotated[datetime, BeforeValidator(_not_a_number)]
 
     @field_validator("start", "end")
     @classmethod
@@ -224,8 +270,8 @@ class AbsenceConfig(_ConfigModel):
 class CalendarConfig(_ConfigModel):
     name: str = Field(min_length=1)
     timezone: str = Field(min_length=1)
-    windows: tuple[WeeklyWindowConfig, ...] = Field(max_length=1_000)
-    absences: tuple[AbsenceConfig, ...] = Field(default=(), max_length=100_000)
+    windows: tuple[WeeklyWindowConfig, ...] = Field(fail_fast=True, max_length=1_000)
+    absences: tuple[AbsenceConfig, ...] = Field(fail_fast=True, default=(), max_length=100_000)
 
     @model_validator(mode="after")
     def valid_calendar(self) -> Self:
@@ -241,7 +287,7 @@ class CalendarConfig(_ConfigModel):
 
 class ReviewerAbsencesConfig(_ConfigModel):
     reviewer: str = Field(min_length=1)
-    absences: tuple[AbsenceConfig, ...] = Field(min_length=1)
+    absences: tuple[AbsenceConfig, ...] = Field(fail_fast=True, min_length=1)
 
 
 class ReviewerConfig(_ConfigModel):
@@ -257,11 +303,11 @@ class ExecutionConfig(_ConfigModel):
     warmup_days: int = Field(default=7, strict=True, ge=0, le=_MAX_HORIZON_DAYS)
     root_seed: int = Field(default=42, strict=True, ge=0)
     replications: int = Field(default=200, strict=True, ge=1, le=_MAX_REPLICATIONS)
-    trace_replications: tuple[int, ...] = Field(default=(), max_length=_MAX_TRACE_REPLICATIONS)
+    trace_replications: tuple[int, ...] = Field(fail_fast=True, default=(), max_length=_MAX_TRACE_REPLICATIONS)
     fixed_horizon_seconds: float = Field(default=86_400, gt=0, le=31_536_000, allow_inf_nan=False)
     backlog_threshold: int = Field(default=0, strict=True, ge=0, le=1_000_000_000)
-    calendars: tuple[CalendarConfig, ...] = Field(default=(), max_length=_MAX_CALENDARS)
-    reviewers: tuple[ReviewerConfig, ...] = Field(default=(), max_length=_MAX_REVIEWERS)
+    calendars: tuple[CalendarConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_CALENDARS)
+    reviewers: tuple[ReviewerConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_REVIEWERS)
 
     @model_validator(mode="after")
     def valid_execution(self) -> Self:
@@ -285,9 +331,10 @@ class ReviewBypassConfig(_ConfigModel):
     audit_fraction: float = Field(ge=0, le=1, allow_inf_nan=False)
 
 
-def _listed(value: object) -> object:
+def _listed(value: object, info: ValidationInfo) -> object:
     if not isinstance(value, (list, tuple)):
-        raise ValueError("must be a list, such as [600]")
+        kind = "whole numbers, such as [3]" if info.field_name == "batch_sizes" else "seconds, such as [600]"
+        raise ValueError(f"must be a list of {kind}")
     return value
 
 
@@ -316,11 +363,16 @@ class MergeQueueConfig(_ConfigModel):
     With an integration policy, an entry is a batch, and its failures, flakes and conflicts are declared elsewhere.
     """
 
-    build_seconds: tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...] = Field(
-        min_length=1,
-        max_length=100_000,
-        description="Equally likely elapsed build times. One value is constant. Never use enqueue-to-merge delays.",
-    )
+    build_seconds: Annotated[
+        tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...],
+        Field(
+            fail_fast=True,
+            min_length=1,
+            max_length=100_000,
+            description="Equally likely elapsed build times. One value is constant. Never use enqueue-to-merge delays.",
+        ),
+        BeforeValidator(_listed),
+    ]
     max_group_size: int = Field(default=1, strict=True, ge=1)
     min_group_size: int = Field(
         default=1,
@@ -350,22 +402,21 @@ class MergeQueueConfig(_ConfigModel):
         default=0, strict=True, ge=0, le=1, allow_inf_nan=False, description=_ONLY_PULL_REQUESTS
     )
     max_build_attempts: int = Field(
-        default=3, strict=True, ge=1, description=f"First build and its flaky retries. {_ONLY_PULL_REQUESTS}"
+        default=3,
+        strict=True,
+        ge=1,
+        le=_MAX_ATTEMPTS,
+        description=f"First build and its flaky retries. {_ONLY_PULL_REQUESTS}",
     )
     max_queue_attempts: int = Field(
-        default=100, strict=True, ge=1, description="Safety limit per pull request or batch."
+        default=100, strict=True, ge=1, le=_MAX_ATTEMPTS, description="Safety limit per pull request or batch."
     )
-    max_builds: int = Field(default=100, strict=True, ge=1, description="Safety limit per pull request or batch.")
+    max_builds: int = Field(
+        default=100, strict=True, ge=1, le=_MAX_ATTEMPTS, description="Safety limit per pull request or batch."
+    )
     basis: dict[QueueParameter, Basis] = Field(
         default={}, description="Where the declared values come from. A parameter left out is assumed."
     )
-
-    @field_validator("build_seconds", mode="before")
-    @classmethod
-    def listed_durations(cls, value: object) -> object:
-        if not isinstance(value, (list, tuple)):
-            raise ValueError("must be a list of seconds, such as [600]")
-        return value
 
     @model_validator(mode="after")
     def ordered_group_sizes(self) -> Self:
@@ -399,13 +450,19 @@ class BoundedPackagingConfig(_ConfigModel):
     rule: Literal["bounded"]
     batch_sizes: Annotated[
         tuple[Annotated[int, Field(strict=True, ge=1)], ...],
-        Field(min_length=1, max_length=100_000, description="Equally likely increment counts, drawn once per batch."),
+        Field(
+            fail_fast=True,
+            min_length=1,
+            max_length=100_000,
+            description="Equally likely increment counts, drawn once per batch.",
+        ),
         BeforeValidator(_listed),
     ]
     max_batch_size: int = Field(strict=True, ge=1, description="A larger drawn size is lowered to this maximum.")
     batch_age_seconds: Annotated[
         tuple[Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)], ...],
         Field(
+            fail_fast=True,
             min_length=1,
             max_length=100_000,
             description="Equally likely times that a batch may stay open, drawn once per batch. "
@@ -434,31 +491,31 @@ class BoundedPackagingConfig(_ConfigModel):
         return self
 
 
+def _with_rule(value: object) -> object:
+    if not isinstance(value, _ConfigModel) and (not isinstance(value, dict) or "rule" not in value):
+        raise ValueError("needs rule: one_increment_per_batch, or rule: bounded with its limits")
+    return value
+
+
 class IntegrationConfig(_ConfigModel):
     """How shared work is packaged, verified, reviewed and integrated; each part is chosen separately."""
 
     policy: IntegrationPolicy
-    packaging: Annotated[OneIncrementConfig | BoundedPackagingConfig, Field(discriminator="rule")]
+    packaging: Annotated[
+        OneIncrementConfig | BoundedPackagingConfig, Field(discriminator="rule"), BeforeValidator(_with_rule)
+    ]
     gate: IntegrationGate
     review: ReviewPolicy
 
 
 class WeeklyTimeConfig(_ConfigModel):
     weekday: int = Field(strict=True, ge=0, le=6, description="Monday is 0 and Sunday is 6.")
-    at: time = Field(json_schema_extra={"pattern": r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$"})
-
-    @field_validator("at")
-    @classmethod
-    def local_time(cls, value: time) -> time:
-        # YAML reads 15:00 without quotes as a number, which pydantic takes for a time in UTC.
-        if value.tzinfo is not None:
-            raise ValueError('write a local time in quotes and without an offset, such as "15:00:00"')
-        return value
+    at: Annotated[time, *_local_time("{1,6}", ", with at most six decimals")]
 
 
 class PipelineCalendarConfig(_ConfigModel):
     timezone: str = Field(min_length=1)
-    times: tuple[WeeklyTimeConfig, ...] = Field(min_length=1, max_length=1_000)
+    times: tuple[WeeklyTimeConfig, ...] = Field(fail_fast=True, min_length=1, max_length=1_000)
 
 
 type PipelineParameter = Literal[
@@ -490,6 +547,7 @@ class PipelineConfig(_ConfigModel):
     duration_seconds: Annotated[
         tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...],
         Field(
+            fail_fast=True,
             min_length=1,
             max_length=100_000,
             description="Equally likely elapsed times of one attempt. One value is constant. "
@@ -507,7 +565,11 @@ class PipelineConfig(_ConfigModel):
         description="Elapsed time after a failed run in which nothing deploys. It is not coding effort.",
     )
     max_deployment_attempts: int = Field(
-        default=100, strict=True, ge=1, description="Safety limit on the attempts that carry one increment."
+        default=100,
+        strict=True,
+        ge=1,
+        le=_MAX_ATTEMPTS,
+        description="Safety limit on the attempts that carry one increment.",
     )
     basis: dict[PipelineParameter, Basis] = Field(
         default={},
@@ -564,7 +626,10 @@ class ResponseCurveConfig(_ConfigModel):
 
     input: CurveInput
     points: tuple[CurvePointConfig, ...] = Field(
-        min_length=2, max_length=1_000, description="In increasing order of at. The first and last bound the range."
+        fail_fast=True,
+        min_length=2,
+        max_length=1_000,
+        description="In increasing order of at. The first and last bound the range.",
     )
     fit: CurveFitConfig | None = Field(
         default=None, description="Required if the basis is observed, derived or proxy, and only then."
@@ -595,7 +660,7 @@ type _ProbabilityOrCurve = Annotated[
 type _DurationsOrCurve = Annotated[
     Annotated[
         tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...],
-        Field(min_length=1, max_length=100_000),
+        Field(fail_fast=True, min_length=1, max_length=100_000),
         BeforeValidator(_listed),
         Tag("value"),
     ]
@@ -640,11 +705,28 @@ class ConflictsConfig(_ConfigModel):
         return self
 
 
+def _filled(value: object, info: ValidationInfo) -> object:
+    if value is None:
+        name = str(info.field_name)
+        raise ValueError(f"is empty; declare the {name.replace('_', ' ')}, or leave the key {name} out")
+    return value
+
+
+def _without_null(schema: dict[str, Any]) -> None:
+    schema.update(schema.pop("anyOf")[0])
+
+
+# None only means that the key was left out, so the file and its schema reject null.
+# A `type` statement would add a definition to the schema for each use.
+_T = TypeVar("_T")
+_Section = Annotated[_T | None, BeforeValidator(_filled), Field(json_schema_extra=_without_null)]
+
+
 class FrictionConfig(_ConfigModel):
     """Verification retries and conflicts of batches. Neither has a default, and one left out is not modeled."""
 
-    retries: RetriesConfig | None = None
-    conflicts: ConflictsConfig | None = None
+    retries: _Section[RetriesConfig] = Field(default_factory=lambda: None)  # unlike `default`, not exported
+    conflicts: _Section[ConflictsConfig] = Field(default_factory=lambda: None)
 
     def friction(self) -> Friction:
         """Resolve the assumptions; an unsupported curve raises ValueError."""
@@ -674,20 +756,22 @@ class FrictionConfig(_ConfigModel):
 class ScenarioEntryConfig(_ConfigModel):
     name: str = Field(min_length=1)
     demand: DemandConfig | None = None
-    calendars: tuple[CalendarConfig, ...] = Field(default=(), max_length=_MAX_CALENDARS)
-    absences: tuple[ReviewerAbsencesConfig, ...] = Field(default=(), max_length=_MAX_REVIEWERS)
+    calendars: tuple[CalendarConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_CALENDARS)
+    absences: tuple[ReviewerAbsencesConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_REVIEWERS)
     bypass: ReviewBypassConfig | None = None
-    merge_queue: MergeQueueConfig | None = Field(
-        default=None, description="Leave out to merge without a queue. With integration, it needs gate: merge_queue."
+    merge_queue: _Section[MergeQueueConfig] = Field(
+        default_factory=lambda: None,
+        description="Leave out to merge without a queue. With integration, it needs gate: merge_queue.",
     )
-    integration: IntegrationConfig | None = Field(
-        default=None, description="Leave out to simulate every arrival as its own pull request."
+    integration: _Section[IntegrationConfig] = Field(
+        default_factory=lambda: None, description="Leave out to simulate every arrival as its own pull request."
     )
-    pipeline: PipelineConfig | None = Field(
-        default=None, description="Needs integration. Leave out to model no deployment."
+    pipeline: _Section[PipelineConfig] = Field(
+        default_factory=lambda: None, description="Needs integration. Leave out to model no deployment."
     )
-    friction: FrictionConfig | None = Field(
-        default=None, description="Needs integration. Leave out to model neither flaky verification nor conflicts."
+    friction: _Section[FrictionConfig] = Field(
+        default_factory=lambda: None,
+        description="Needs integration. Leave out to model neither flaky verification nor conflicts.",
     )
 
     @model_validator(mode="after")
@@ -760,8 +844,9 @@ class ComparisonConfig(_ConfigModel):
 class ScenarioConfig(_ConfigModel):
     schema_version: Literal[1]
     execution: ExecutionConfig | None = None
-    scenarios: tuple[ScenarioEntryConfig, ...] = Field(max_length=_MAX_SCENARIOS)
+    scenarios: tuple[ScenarioEntryConfig, ...] = Field(fail_fast=True, max_length=_MAX_SCENARIOS)
     comparisons: tuple[ComparisonConfig, ...] = Field(
+        fail_fast=True,
         default_factory=tuple,  # unlike `default`, not exported: the schema rejects an empty list
         min_length=1,
         max_length=_MAX_COMPARISONS,
@@ -774,6 +859,164 @@ class ScenarioConfig(_ConfigModel):
         if "baseline" in names or len(set(names)) != len(names):
             raise ValueError("scenario names must be unique and cannot be baseline")
         return self
+
+
+_NUMBER_TAGS = ("tag:yaml.org,2002:int", "tag:yaml.org,2002:float")
+_MERGE = object()  # equal to no key in a file, not even to a quoted "<<"
+
+
+type _Pair = tuple[yaml.Node, yaml.Node]
+
+
+class _FileError(yaml.YAMLError):
+    """A problem whose message tells the author what to change."""
+
+
+class _Loader(yaml.SafeLoader):
+    """Safe loader that refuses what PyYAML silently drops, and files that aliases make too large.
+
+    It resolves `<<` itself, because PyYAML 6.0.4 lets the last of several merged mappings win.
+    """
+
+    _sizes: dict[yaml.Node, int]
+    _merged: int
+
+    def construct_document(self, node: yaml.Node) -> Any:
+        self._sizes = {}
+        self._merged = 0
+        self._expand(node)
+        return super().construct_document(node)
+
+    def construct_scalar(self, node: yaml.ScalarNode | yaml.MappingNode) -> Any:
+        value = super().construct_scalar(node)
+        if node.tag in _NUMBER_TAGS and ":" in value and len(value) > 10_000:
+            # PyYAML reads 1:30 as base 60, in time that grows with the square of the length.
+            raise _FileError(f"line {_line(node)}: the number is too long; write it without colons")
+        return value
+
+    def _expand(self, node: yaml.Node) -> int:
+        """Resolve merges and return how many keys, values and entries the node has with every alias written out.
+
+        An alias comes after its anchor, so in document order its size is known unless it is inside that anchor.
+        """
+        if node in self._sizes:
+            if not self._sizes[node]:
+                raise _FileError(f"the block on line {_line(node)} contains an alias of itself")
+            return self._sizes[node]
+        self._sizes[node] = 0
+        size = 1
+        if isinstance(node, yaml.SequenceNode):
+            size += sum(self._expand(item) for item in node.value)
+        elif isinstance(node, yaml.MappingNode):
+            for pair in node.value:
+                for part in pair:
+                    self._expand(part)
+            self._merge(node)
+            size += sum(self._sizes[part] for pair in node.value for part in pair)
+        self._limit(size)
+        self._sizes[node] = size
+        return size
+
+    def _merge(self, node: yaml.MappingNode) -> None:
+        is_set = node.tag == "tag:yaml.org,2002:set"
+        own: dict[Hashable, _Pair] = {}
+        for pair in node.value:
+            is_merge = pair[0].tag == "tag:yaml.org,2002:merge"
+            key = _MERGE if is_merge else self._key(pair[0])
+            if key in own:
+                lines = f"line {_line(own[key][0])} and again on line {_line(pair[0])}"
+                fix = "write one list, as in <<: [*first, *second]" if is_merge else "join them or delete one"
+                raise _FileError(f"the key {_name(pair[0])} is set on {lines}; {fix}")
+            if not is_merge and not is_set and not isinstance(key, str):
+                raise _FileError(
+                    f"line {_line(pair[0])}: the key {_name(pair[0])} is not text, and every known key is; remove it"
+                )
+            own[key] = pair
+        merge = own.pop(_MERGE, None)
+        if merge is not None:
+            node.value = list((self._copied(merge, own) | own).values())
+        if len(node.value) > _MAX_BLOCK_KEYS and not is_set:
+            raise _FileError(f"the block on line {_line(node)} has more than {_MAX_BLOCK_KEYS} keys")
+
+    def _copied(self, merge: _Pair, own: dict[Hashable, _Pair]) -> dict[Hashable, _Pair]:
+        """Return what `<<` copies, also what a key beside it then replaces, so that the order stays PyYAML's."""
+        copied: dict[Hashable, _Pair] = {}
+        for source in merge[1].value if isinstance(merge[1], yaml.SequenceNode) else [merge[1]]:
+            if not isinstance(source, yaml.MappingNode):
+                raise _FileError(f"line {_line(merge[0])}: << needs a mapping or a list of mappings")
+            self._merged += len(source.value)
+            self._limit(self._merged)
+            for pair in source.value:
+                key = self._key(pair[0])
+                old, new = copied.get(key, pair)[1], pair[1]
+                same = old is new or (isinstance(new, yaml.ScalarNode) and (old.tag, old.value) == (new.tag, new.value))
+                if key not in own and not same:
+                    raise _FileError(
+                        f"line {_line(merge[0])}: more than one mapping after << sets the key "
+                        f"{_name(pair[0])}; set it beside << to choose its value"
+                    )
+                copied[key] = pair
+        return copied
+
+    def _key(self, node: yaml.Node) -> Hashable:
+        if node.tag == "tag:yaml.org,2002:value":  # a plain =, which PyYAML reads as text only later
+            return str(node.value)
+        key = self.construct_object(node)
+        if not isinstance(key, Hashable):
+            raise _FileError(f"line {_line(node)}: a key must be a single value")
+        return key
+
+    @staticmethod
+    def _limit(size: int) -> None:
+        if size > _MAX_EXPANDED_VALUES:
+            raise _FileError(
+                f"aliases expand the file to more than {_MAX_EXPANDED_VALUES} keys and values; "
+                "repeat shorter blocks, or split the file"
+            )
+
+
+def _line(node: yaml.Node) -> int:
+    return int(node.start_mark.line) + 1
+
+
+def _name(key: yaml.Node) -> str:
+    """Return a key as written, but leave room for the advice after a long one."""
+    return str(key.value)[:80] if isinstance(key, yaml.ScalarNode) else "in a block"
+
+
+# Errors inside these fields name the chosen kind after the field, such as `packaging.bounded`. It is no key.
+_FIELDS_WITH_KINDS = frozenset(
+    ("active_service", "demand", "packaging", "flake_probability", "probability", "delay_seconds")
+)
+
+
+def _location(kind: str, parts: tuple[int | str, ...]) -> str:
+    """Name only what is in the file; pydantic also marks a wrong key with `[key]` after it."""
+    if parts[-1:] == ("[key]",) and kind != "extra_forbidden":
+        parts = parts[:-1]
+    return ".".join(
+        str(part)[:80] for before, part in zip(("", *parts), parts, strict=False) if before not in _FIELDS_WITH_KINDS
+    )
+
+
+def _number_as_text(kind: str, value: object) -> str | None:
+    """Return how to write a number that YAML read as text, such as 1e2 or a quoted one."""
+    if kind not in ("float_type", "int_type", "int_parsing") or not isinstance(value, str):
+        return None
+    if kind != "float_type":
+        with suppress(ValueError):
+            return str(int(value))
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    if kind != "float_type":
+        # From 2**53 on, a float can stand for another whole number than the text.
+        return str(int(number)) if number.is_integer() and abs(number) < 2**53 else None
+    if not math.isfinite(number):
+        return None
+    # YAML needs a point and a sign for an exponent, as in 1.0e+20.
+    return yaml.safe_dump(number).split()[0]
 
 
 def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT]) -> ConfigT:
@@ -790,9 +1033,11 @@ def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT]) -> Config
     if len(raw) > _MAX_CONFIG_BYTES:
         raise invalid("exceeds one megabyte")
     try:
-        value = yaml.safe_load(raw.decode("utf-8"))
+        value = yaml.load(raw.decode("utf-8"), Loader=_Loader)
     except RecursionError:
         raise invalid("nested too deeply") from None
+    except _FileError as exc:
+        raise invalid(str(exc)) from None
     # PyYAML leaks lookup, attribute and arithmetic errors for a tag whose value does not fit.
     except (yaml.YAMLError, ValueError, LookupError, AttributeError, ArithmeticError):
         raise invalid("not valid YAML") from None
@@ -801,9 +1046,12 @@ def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT]) -> Config
     try:
         return model.model_validate(value)
     except ValidationError as exc:
-        first = exc.errors(include_url=False, include_context=False, include_input=False)[0]
-        location = ".".join(str(part) for part in first["loc"])
-        raise invalid(f"{location}: {first['msg']}" if location else first["msg"]) from None
+        first = exc.errors(include_url=False, include_context=False)[0]
+        location, cause = _location(first["type"], first["loc"]), first["msg"]
+        number = _number_as_text(first["type"], first["input"])
+        if number is not None:
+            cause = f"write {number} without quotes; YAML reads {first['input']} as text"
+        raise invalid(f"{location}: {cause}" if location else cause) from None
     except RecursionError:
         raise invalid("nested too deeply") from None
 

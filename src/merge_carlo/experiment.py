@@ -207,11 +207,14 @@ def _service_distribution(parameters: tuple[Parameter, ...]) -> ServiceDistribut
 
 
 def _calendar(config: CalendarConfig) -> DutyCalendar:
-    return DutyCalendar(
-        config.timezone,
-        tuple(WeeklyWindow(window.name, window.weekday, window.start, window.end) for window in config.windows),
-        tuple(LocalAbsence(absence.start, absence.end) for absence in config.absences),
-    )
+    try:
+        return DutyCalendar(
+            config.timezone,
+            tuple(WeeklyWindow(window.name, window.weekday, window.start, window.end) for window in config.windows),
+            tuple(LocalAbsence(absence.start, absence.end) for absence in config.absences),
+        )
+    except ValueError as exc:
+        raise ValueError(f"duty calendar {config.name!r}: {exc}") from None
 
 
 def _calendar_map(config: ScenarioConfig) -> dict[str, DutyCalendar]:
@@ -436,6 +439,7 @@ def simulate(
     config = load_scenario_config(scenarios_path)
     assumptions = None if assumptions_path is None else load_assumption_config(assumptions_path)
     experiment = build_experiment(source, config, assumptions)
+    experiment.check_duty()
     model = source.model
     evidence = Evidence(
         synthetic=model.evidence_status == "synthetic_demonstration",

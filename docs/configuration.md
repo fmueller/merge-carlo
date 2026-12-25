@@ -22,6 +22,51 @@ versions, non-finite numbers, and values outside their declared domains are
 rejected. Configuration values are never evaluated and cannot name a Python
 class or shell command to invoke.
 
+## How a file is checked
+
+An invalid file exits with code 2 before anything is simulated or written. The message names the
+file, the key or line, and what to write instead. These rules catch mistakes that plain YAML hides:
+
+- **Write each key once.** YAML would keep only the last value, so a second `assumptions:` block
+  would drop every set of the first. This applies at every level.
+- **A key beside `<<` replaces the merged value.** To merge several blocks, write one list, as in
+  `<<: [*first, *second]`. If two of them set the same key,
+  set it beside `<<` too, because YAML parsers disagree about which one wins. You do not need to if both
+  come from the same alias or give the same single value, such as `max_builds: 5`.
+- **Leave a section out if you do not use it.** An empty `merge_queue:`, `integration:`, `pipeline:`
+  or `friction:` is rejected, and so is an empty `retries:` or `conflicts:` in `friction`.
+- **Write an exponent with a point and a sign**, as in `1.0e+2`. YAML reads `1e2` as text.
+- **Quote local times**, as in `"15:00:00"`. YAML reads `15:00` as a number. Pipeline times have at
+  most six decimals. Duty windows accept more, as version 0.1.1 did, but ignore the rest.
+- **Write absences as dates, not numbers.** A number would count as seconds since 1970.
+
+### Limits on attempts and aliases
+
+`max_review_visits`, `max_verification_attempts`, `max_build_attempts`, `max_queue_attempts`,
+`max_builds` and `max_deployment_attempts` can be **at most 10,000**. These are safety limits: a run
+that reaches one stops and gives no result. The default is 100 where there is one. With a failure
+probability of 0.99, 10,000 attempts in a row have a chance of about 10⁻⁴⁴, so a higher limit changes
+no realistic result. If your file has one, write `10000`.
+
+The time grows with the limit. When every attempt fails and takes no time, one replication reached
+10,000 in 0.4 to 4.3 seconds on a 2-CPU Linux machine, for pull requests, batches and both queue
+gates. Twenty pull requests that failed at the same moment took 19 seconds. With a limit of 100,000,
+one pull request needed 24 seconds for its review visits. At that pace, 1,000,000,000 takes days.
+
+`friction.retries.max_attempts` and `max_run_attempts` have no upper bound, because the limits above
+also stop those attempts.
+
+Aliases such as `*effort` can repeat a block as often as you like, but the file may have **at most
+3,000,000 keys, values and entries** when each alias and merge is written out. A file without aliases
+stays below that because of the one-megabyte limit. A list of 10,000 values can serve 299 assumption
+sets, while a [saved summary](artifacts.md#summary-size-limit) usually holds about 180 pairs of set
+and scenario. Near the limit, files of 22 to 401 KB took 2 to 3 seconds and at most 391 MiB in total.
+A 776 KB file without aliases took 9 seconds and 328 MiB. Before the limit, a 422 KB file needed
+2.3 GiB. To stay below it, shorten the repeated list or split the sets over several files.
+
+YAML reads `1:30` as a base-60 number, here 90. Such a number can have at most 10,000 characters,
+because reading it takes time that grows with the square of its length: 400 KB took 11 seconds.
+
 ## Durations and effort sensitivity
 
 Active review service uses only positive constant, lognormal, or empirical
@@ -343,8 +388,8 @@ replaces the whole copied one, so declare it again when a new value has another 
 | `max_concurrent_builds` | Whole number from 1 | 1 |
 | `member_failure_probability`, `merge_conflict_probability`, `flake_probability` | 0 to 1. Rejected with `integration`. | 0 |
 | `isolation` | `oracle_isolation` or `bisect` | `oracle_isolation` |
-| `max_build_attempts` | Whole number from 1; counts the first build and its flaky retries. Rejected with `integration`. | 3 |
-| `max_queue_attempts`, `max_builds` | Whole number from 1; safety limits per pull request or batch | 100 |
+| `max_build_attempts` | Whole number from 1 to 10,000; counts the first build and its flaky retries. Rejected with `integration`. | 3 |
+| `max_queue_attempts`, `max_builds` | Whole number from 1 to 10,000; safety limits per pull request or batch | 100 |
 | `basis` | For any key above that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic` | `assumed` |
 
 `basis` records where a value comes from and changes no result. `model-card.json` lists the
@@ -642,7 +687,7 @@ scenarios that differ only in it integrate the same work at the same times.
 | `flake_probability` | 0 to 1, for each attempt of a run | required |
 | `max_run_attempts` | Whole number from 1; counts the first attempt of a run and its flaky retries | required |
 | `fix_forward_seconds` | Zero or more seconds after a failed run in which nothing deploys | required |
-| `max_deployment_attempts` | Whole number from 1; safety limit on the attempts that carry one increment | 100 |
+| `max_deployment_attempts` | Whole number from 1 to 10,000; safety limit on the attempts that carry one increment | 100 |
 | `basis` | For any key above that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic`. | `assumed` |
 
 `scheduled` needs exactly one of `cadence_seconds` and `calendar`. A calendar looks like this:
@@ -878,7 +923,8 @@ The gate and `merge_queue` need each other. **Each event has one source, and it 
 
 `member_failure_probability`, `merge_conflict_probability`, `flake_probability` and `max_build_attempts` in
 `merge_queue` would give an event a second source. **With `integration` they are rejected, even at their default**, and
-the message names the right place. `verification_seconds` and `max_verification_attempts` in the assumptions file have
+the message names the right place. If `<<` copies such a key, copy from a queue without it, because `null` does not
+remove a key. `verification_seconds` and `max_verification_attempts` in the assumptions file have
 no effect on a batch with this gate, because one file can serve scenarios with both gates. The report says so.
 `max_queue_attempts` and `max_builds` limit such a batch instead.
 

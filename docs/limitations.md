@@ -564,7 +564,8 @@ exactly at the horizon is censored, like every queued or building entry.
 
 `max_queue_attempts` limits how often a pull request enters the queue. `max_builds` limits
 the builds that include it, also flaky retries, halves and those repeated because another
-entry left. Both count across all its revisions and default to 100. One more entry or
+entry left. Both count across all its revisions, default to 100 and
+can be at most [10,000](configuration.md#limits-on-attempts-and-aliases). One more entry or
 build stops the replication with `engine_truncated`. Work due at that moment may then stay
 unfinished.
 
