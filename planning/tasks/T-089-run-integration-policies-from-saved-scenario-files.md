@@ -19,6 +19,7 @@ Make the T-078 model runnable through `simulate` and `report`, so later integrat
 ## Acceptance
 
 - A versioned scenario file selects integration policy, packaging, gate and review policy. Existing scenario files stay valid and give unchanged results.
+- A sampled batch size or age above its declared maximum is lowered to the maximum, not rejected. `docs/configuration.md` says so, and says that a maximum below every listed value makes that limit the same for every batch.
 - Added demand, calendar and absence overrides work with every integration policy.
 - Paired scenarios share latent increments, and the artifacts show that every increment is accounted for.
 - The report shows resolved batch-size and maximum-age values, actual branch lifetime, ready-to-integration time, batch size and age, and unfinished work, each with sample size and undefined reasons.
@@ -31,6 +32,10 @@ Make the T-078 model runnable through `simulate` and `report`, so later integrat
 ## Main code
 
 `src/merge_carlo/configuration.py`, `experiment.py`, `simulation/runner.py`, `artifacts.py`, `reporting.py`.
+
+## Settled readings
+
+- On 2026-12-25 the maintainer decided to cap sampled values at the maximum, as `BoundedPackaging` from T-094 already does.
 
 ## Implementation Notes
 
