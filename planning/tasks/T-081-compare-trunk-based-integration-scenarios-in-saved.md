@@ -11,6 +11,7 @@ dependencies:
     - T-090-model-verification-retries-and-conflict-delay-for
     - T-091-integrate-batches-through-the-merge-queue-gate
     - T-110-save-review-queue-length-of-batch-runs
+    - T-113-keep-integration-results-at-the-deployment-limit
 updated_at: "2026-12-23T19:07:53Z"
 ---
 

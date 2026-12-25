@@ -33,6 +33,13 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 - Tests fail when the longest attempt shown is the last listed duration instead of the largest, when
   `rollback_runner_capacity_and_activation_not_modeled` marks a bundle without a pipeline, when pipeline deltas are shown
   only if the named run has a pipeline, and when `pipeline.*` rows appear in the pull-request comparison table.
+- The friction table shows whether a curve rises or falls. Today a conflict probability that falls from 0.2 to 0.01 prints the
+  same text as one that rises from 0.01 to 0.2.
+- The `conflicts` row in `docs/limitations.md` says plainly that a conflict rate divides `conflicts` by all checks, which are
+  `conflicts` plus `integrated_batches`.
+- Tests fail when the note on extrapolated values names only the first run of a comparison, when friction deltas are shown
+  only if the named run declares friction, when `friction.*` rows appear in the pull-request comparison table, and when
+  `friction: null` is saved in `resolved-scenarios.json`.
 - Reports without an integration policy do not change, and older bundles still render.
 
 ## Verification Notes
@@ -52,3 +59,4 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 - The end-to-end check of T-080 added the pipeline points. In `examples/deployment-pipeline.yaml` with 20 replications,
   `trunk-each` shared the draw of 519 of 525 attempts with `small-each`. Under heavy load, 119 of 605 were shared. The
   saved numbers are correct, and so is the current code at each named test gap.
+- The end-to-end check of T-090 added the friction points. The current code is correct at each named test gap.
