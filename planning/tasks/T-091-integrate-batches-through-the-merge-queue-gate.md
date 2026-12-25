@@ -1,7 +1,7 @@
 ---
 id: T-091-integrate-batches-through-the-merge-queue-gate
 title: Integrate batches through the merge queue gate
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#integration-gates
 dependencies:
@@ -9,7 +9,7 @@ dependencies:
     - T-079-model-continuous-review-after-integration
     - T-080-model-the-pipeline-from-integration-to-production
     - T-090-model-verification-retries-and-conflict-delay-for
-updated_at: "2026-12-23T20:29:44Z"
+updated_at: "2026-12-25T17:58:08Z"
 ---
 
 # T-091-integrate-batches-through-the-merge-queue-gate Integrate batches through the merge queue gate
@@ -60,3 +60,41 @@ The queue module from T-075, the integration model from T-078, `src/merge_carlo/
   opens at S and flakes once, and batch 1 by another author opens at S + V, where V is `verification_seconds`. The conflict
   curve is 0 at 0 integrations and 1 at 1. With V = 600 both read 0 and integrate at 87,600. With V = 600.3 both attempts are
   saved as ending at 87,600.6, but batch 1 reads 1 and conflicts. With V = 600.7 batch 0 does.
+- "Merge queue for batches" in `docs/limitations.md` has the exact rules, and "Queue and friction measures of batches" the
+  definitions. `IntegrationWorkflow.merge_queue` holds the queue, and `MergeQueue` gets the outcomes of its items through
+  `ItemOutcomes`. Without it, the queue draws from the entry, as pull-request runs need.
+- Readings that the spec leaves open:
+  - Each event has one source with both gates: failures from `verification_failure_probability`, flakes and their limit from
+    `friction.retries`, conflicts and their delay from `friction.conflicts`. The four queue parameters for the same events are
+    rejected with `integration`, even at their default. `verification_seconds` and `max_verification_attempts` have no effect,
+    because one assumptions file can serve both gates.
+  - A failure draw is used up when the batch is ejected, not when a build ends. A conflict is checked once per entry, when its
+    group starts, and not again once every increment has passed the check.
+  - A build flakes with the highest probability among its batches. Flake curves are read when a build ends without a failing
+    batch, conflict curves at the check.
+  - An increment that leaves restarts the running build with its batch and every later group. A batch that has passed, or whose
+    half waits, keeps what it has. The entry stays until the last increment leaves.
+  - `max_builds` and `max_queue_attempts` count per batch across its reworks, and truncate the whole replication.
+  - Without a verification before the queue, a bypass is decided when packaging closes the batch.
+  - Batches that pass in one build reach trunk in queue order. Review items and deployment runs then take them by identifier.
+  - `friction.attempts_per_integrated_increment` counts builds with a result that included the batch. It compares with batches
+    under `direct_verification` and with pull requests without a queue, but not with queued pull requests.
+  - The five counts of attempts have the reason `verified_in_merge_queue`. No `merge_queue.*` delta exists if either of two
+    queued runs has batches, also with the same packaging.
+- `merge_queue.started_entries` is not the denominator of a conflict rate, because it counts batches that return after they
+  passed the check. No saved measure counts the checks.
+- Evidence: 20,000 random runs without the new gate give the results and draws of `20342bd`, except one with decimal seconds
+  and a curve over `intervening_integrations`, which now treats one saved moment as one. 18 bundles of the six older examples
+  with 3 seeds differ only in a new `merge_queue: null` in `replications.jsonl` and its hash. A separate model that steps
+  through every second agrees with every visit, build and batch in 17,721 of 24,000 random runs with the gate; the other
+  6,279 are truncated in both.
+- The limit for `summary.json` stays at about 180 pairs with 10-character names and about 165 with 30. The new measures use
+  rows that every run already saved.
+- The independent review found no defect in the simulation. It found report and docs sentences that were false for batches, a
+  reader that accepted a forged attempts difference, and missing tests for `bisect`, review seconds, bypass timing and the
+  order of simultaneous entries. All are fixed, and 11 seeded faults are caught.
+- Differential mutation, about 57 minutes: `integration` 1,288 of 1,305 and `merge_queue` 517 of 521 killed, `measure_friction`
+  165 of 166, and in `artifacts` `_run_metrics`, `_same_unit` and `_merge_queues` all 189, `_differences` 29 of 32 and `_bundle`
+  657 of 721. The survivors change message text, defaults or nothing observable, or are on older lines of `_bundle`. The
+  changes in `reporting`, `configuration` and the other functions of `experiment` did not run.
+- 2026-12-25T17:58:08Z: verification pass

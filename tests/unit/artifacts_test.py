@@ -265,7 +265,14 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     limits = BoundedPackaging((1, 10**40), 10**41, (1 / 3, 1e300 / 3), 1e301 / 3, 10**40, basis)
     batched = Scenario(
         "batches\U0001f600" * 20,
-        integration=replace(SINGLE, packaging=limits, bypass=ReviewBypass(1 / 3, 1 / 7), friction=friction),
+        integration=replace(
+            SINGLE,
+            packaging=limits,
+            gate="merge_queue",
+            bypass=ReviewBypass(1 / 3, 1 / 7),
+            friction=friction,
+            merge_queue=queued.merge_queue,
+        ),
     )
     direct = replace(SINGLE, policy="direct_to_trunk", review="continuous_post_integration_review")
     calendar = WeeklySchedule("America/Argentina/Buenos_Aires", (WeeklyTime(0, time(0)),))
@@ -601,12 +608,14 @@ def test_runs_that_count_different_units_are_never_subtracted(tmp_path: Path) ->
 
     # The reader refuses a count difference between units, whoever wrote it.
     arrivals = {"all_work.arrivals": load["other_measures"]["all_work.arrivals"]}
-    for forgery in (
-        {"absolute": load["absolute"], "more_merges": load["more_merges"]},
-        {"other_measures": {**batches["other_measures"], **arrivals}},
+    entries = {"merge_queue.enqueue_to_merge_median": load["other_measures"]["all_work.arrivals"]}
+    for forgery, message in (
+        ({"absolute": load["absolute"], "more_merges": load["more_merges"]}, "count different units"),
+        ({"other_measures": {**batches["other_measures"], **arrivals}}, "count different units"),
+        ({"other_measures": {**batches["other_measures"], **entries}}, "entries that are batches cannot be compared"),
     ):
         forged = {**data, "comparisons": [{**batches, "undefined_reasons": {}, **forgery}, load]}
-        with pytest.raises(ValidationError, match="count different units"):
+        with pytest.raises(ValidationError, match=message):
             Summary.model_validate(forged)
 
 

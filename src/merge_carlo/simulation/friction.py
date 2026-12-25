@@ -246,12 +246,13 @@ class FrictionMetrics:
     """Verification and conflicts of batches; "Friction measures" in docs/limitations.md defines each field."""
 
     attempts_per_integrated_increment: Metric
-    # Attempts with a result in the window: the denominator of the three below.
-    finished_attempts: int
-    failed_attempts: int
+    # Attempts with a result in the window: the denominator of the three below. A build of a merge queue verifies
+    # several batches, so all five counts of attempts are undefined with one.
+    finished_attempts: int | Metric
+    failed_attempts: int | Metric
     flaky_retries: Metric
     exhausted_verifications: Metric
-    unfinished_attempts_end: int
+    unfinished_attempts_end: int | Metric
     conflicts: Metric
     # Batch-seconds inside the window.
     conflict_delay_seconds: Metric
@@ -267,10 +268,13 @@ def measure_friction(
     friction: Friction | None,
     integrated: Iterable[tuple[str, int, int]],
     window: MetricWindow,
+    *,
+    queued: bool,
 ) -> FrictionMetrics:
     """Measure a complete run, whose window ends at the horizon.
 
-    `integrated` has the identifier, increments and attempts of each batch that integrates in the window.
+    `integrated` has the identifier, increments and attempts of each batch that integrates in the window. With
+    `queued`, a merge queue verified the batches.
     """
     integrated = tuple(integrated)
     increments = sum(size for _, size, _ in integrated)
@@ -286,6 +290,9 @@ def measure_friction(
     def declared(value: float, part: object, reason: str) -> Metric:
         return Metric(value) if part else Metric(None, reason)
 
+    def attempted[T](value: T) -> T | Metric:
+        return Metric(None, "verified_in_merge_queue") if queued else value
+
     def per_increment(total: float) -> Metric:
         return Metric(total / increments) if increments else Metric(None, "no_integrated_increments")
 
@@ -297,11 +304,11 @@ def measure_friction(
     )
     return FrictionMetrics(
         per_increment(sum(size * attempts for _, size, attempts in integrated)),
-        outcomes.total(),
-        outcomes[AttemptOutcome.INCREMENT_FAILURE],
-        declared(outcomes[AttemptOutcome.FLAKY_RETRY], retries, "no_flaky_verification"),
-        declared(outcomes[AttemptOutcome.RETRY_EXHAUSTED], retries, "no_flaky_verification"),
-        sum(attempt.ended_at is None for attempt in log.attempts),
+        attempted(outcomes.total()),
+        attempted(outcomes[AttemptOutcome.INCREMENT_FAILURE]),
+        attempted(declared(outcomes[AttemptOutcome.FLAKY_RETRY], retries, "no_flaky_verification")),
+        attempted(declared(outcomes[AttemptOutcome.RETRY_EXHAUSTED], retries, "no_flaky_verification")),
+        attempted(sum(attempt.ended_at is None for attempt in log.attempts)),
         declared(sum(conflict.at >= window.start for conflict in log.conflicts), conflicts, "no_declared_conflicts"),
         declared(math.fsum(max(0.0, seconds) for seconds in inside), conflicts, "no_declared_conflicts"),
         per_increment(math.fsum(size * delays[name] for name, size, _ in integrated))

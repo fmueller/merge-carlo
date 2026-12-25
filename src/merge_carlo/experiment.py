@@ -29,7 +29,7 @@ from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, OriginOverride, RevisionLoops
-from merge_carlo.simulation.merge_queue import MergeQueuePolicy
+from merge_carlo.simulation.integration import QUEUE_OUTCOME_SOURCES
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     Experiment,
@@ -254,9 +254,6 @@ def _scenario(entry: ScenarioEntryConfig) -> Scenario:
         (item.reviewer, tuple(LocalAbsence(absence.start, absence.end) for absence in item.absences))
         for item in entry.absences
     )
-    merge_queue = (
-        None if entry.merge_queue is None else MergeQueuePolicy(**entry.merge_queue.model_dump(exclude={"basis"}))
-    )
     integration = entry.integration_workflow()
     return Scenario(
         entry.name,
@@ -264,7 +261,7 @@ def _scenario(entry: ScenarioEntryConfig) -> Scenario:
         calendars=calendars,
         absences=absences,
         bypass=entry.review_bypass() if integration is None else None,
-        merge_queue=merge_queue,
+        merge_queue=entry.merge_queue.policy() if entry.merge_queue is not None and integration is None else None,
         integration=integration,
     )
 
@@ -340,7 +337,7 @@ def _assumption_provenance(source: ModelSource, config: AssumptionConfig) -> dic
 def _merge_queue_provenance(config: ScenarioConfig) -> dict[str, dict[str, dict[str, str]]]:
     """Give every parameter of each declared queue its basis, and tell declared values from defaults."""
 
-    def resolved(policy: MergeQueueConfig) -> dict[str, dict[str, str]]:
+    def resolved(policy: MergeQueueConfig, batches: bool) -> dict[str, dict[str, str]]:
         bases = {str(name): basis for name, basis in policy.basis.items()}
         return {
             name: {
@@ -348,10 +345,14 @@ def _merge_queue_provenance(config: ScenarioConfig) -> dict[str, dict[str, dict[
                 "source": "scenario_file" if name in policy.model_fields_set else "default",
             }
             for name in type(policy).model_fields
-            if name != "basis"
+            if name != "basis" and not (batches and name in QUEUE_OUTCOME_SOURCES)
         }
 
-    return {entry.name: resolved(entry.merge_queue) for entry in config.scenarios if entry.merge_queue is not None}
+    return {
+        entry.name: resolved(entry.merge_queue, entry.integration is not None)
+        for entry in config.scenarios
+        if entry.merge_queue is not None
+    }
 
 
 def build_experiment(

@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from typer.testing import CliRunner
 
 import merge_carlo.experiment as experiment_module
@@ -45,7 +45,7 @@ from merge_carlo.experiment import (
     build_experiment,
     load_model,
 )
-from merge_carlo.reporting import render_report, write_report
+from merge_carlo.reporting import Summary, render_report, write_report
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateArrival, WeekTemplate
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow
 from merge_carlo.simulation.domain import WorkOrigin
@@ -2423,6 +2423,98 @@ comparisons:
     assert undefined.endswith("0/2 defined | no_integration_policy: 2 |")
 
 
+def test_batches_go_through_a_merge_queue_from_the_scenario_file_to_the_report(tmp_path: Path) -> None:
+    text = f"""  - name: single
+    integration: &single {{<<: {{{", ".join(SINGLE.split(chr(10))[1:-1])}}}, gate: merge_queue}}
+    merge_queue: &queue {{build_seconds: [600], basis: {{build_seconds: proxy}}}}
+  - name: trunk
+    integration: &trunk {{<<: *single, policy: direct_to_trunk, review: continuous_post_integration_review}}
+    merge_queue: {{<<: *queue, max_group_size: 3}}
+    friction: {{conflicts: {{probability: 0}}}}
+  - name: trunk-direct
+    integration: {{<<: *trunk, gate: direct_verification}}
+  - name: packed
+    integration: {{<<: *trunk, packaging: {{rule: bounded, batch_sizes: [3], max_batch_size: 3,
+      batch_age_seconds: [9], max_batch_age_seconds: 9}}}}
+    merge_queue: *queue
+  - name: pulls
+    merge_queue: *queue
+comparisons:
+""" + "".join(
+        f"  - {{run: {{assumption: base, scenario: {run}}}, compared_with: {{assumption: base, scenario: {other}}}}}\n"
+        for run, other in (("trunk", "trunk-direct"), ("trunk", "packed"), ("single", "pulls"))
+    )
+    out = tmp_path / "out"
+    result = CliRunner().invoke(app, batch_args(tmp_path, out, text, seconds=(90_000,) * 3))
+    assert result.exit_code == 0, result.output
+    summary = json.loads((out / "summary.json").read_text())
+    rows = {(row["scenario"], row["metric"]): row for row in summary["rows"]}
+
+    def medians(metric: str) -> list[float | None]:
+        return [rows[name, metric]["summary"]["median"]["value"] for name in ("single", "trunk", "packed", "pulls")]
+
+    # Reviews of 300 seconds end at 300, 600 and 900, and builds of 600 at 900, 1500 and 2100. Trunk builds all at once.
+    # A pull request is also verified for 600 seconds before its review.
+    assert medians("integration.ready_to_integration_median") == [1500, 600, 600, 2100]
+    assert medians("merge_queue.enqueue_to_merge_median") == [900, 600, 600, 900]
+    assert medians("merge_queue.builds_per_merge") == [1, pytest.approx(1 / 3), 1, 1]
+    assert medians("friction.attempts_per_integrated_increment") == [1, 1, 1, 1]
+    for scenario, metric, reason in (
+        ("trunk", "friction.finished_attempts", "verified_in_merge_queue"),
+        ("trunk", "merge_queue.flaky_retry_builds", "no_flaky_verification"),
+        ("single", "merge_queue.merge_conflict_ejections", "no_declared_conflicts"),
+        ("trunk-direct", "merge_queue.builds", "no_merge_queue"),
+    ):
+        assert rows[scenario, metric]["undefined_reasons"] == {reason: 2}
+    assert rows["trunk", "merge_queue.merge_conflict_ejections"]["summary"]["median"]["value"] == 0
+
+    pulls, packaging, across = summary["comparisons"]
+    assert across["other_measures"]["integration.ready_to_integration_median"]["median"]["value"] == 0
+    queue_measures = ("merge_queue.enqueue_to_merge_median", "merge_queue.builds_per_merge")
+    attempts = "friction.attempts_per_integrated_increment"
+    assert [across["undefined_reasons"][name] for name in queue_measures] == [{"no_merge_queue": 2}] * 2
+    # A queue entry is a batch of one here and of three there, or a pull request.
+    for pair in (packaging, pulls):
+        assert [pair["undefined_reasons"][name] for name in queue_measures] == [{"different_units": 2}] * 2
+    assert packaging["other_measures"][attempts]["median"]["value"] == 0
+    assert pulls["undefined_reasons"][attempts] == {"different_units": 2}
+    forged = {**pulls["other_measures"], attempts: packaging["other_measures"][attempts]}
+    pulls |= {"other_measures": forged, "undefined_reasons": {}}
+    with pytest.raises(ValidationError, match="queued batches and of queued pull requests cannot be compared"):
+        Summary.model_validate(summary)
+
+    resolved = json.loads((out / "resolved-scenarios.json").read_text())["experiment"]["scenarios"]
+    declared = {item["name"]: item for item in resolved}
+    provenance = json.loads((out / "model-card.json").read_text())["merge_queue_provenance"]
+    assert "merge_queue" not in declared["trunk"] and "merge_queue" not in declared["trunk-direct"]["integration"]
+    assert declared["trunk"]["integration"]["merge_queue"] == {
+        **{"build_seconds": [600], "max_group_size": 3, "min_group_size": 1, "max_wait_seconds": 0},
+        **{"max_concurrent_builds": 1, "isolation": "oracle_isolation", "max_queue_attempts": 100, "max_builds": 100},
+    }
+    assert set(provenance["trunk"]) == set(declared["trunk"]["integration"]["merge_queue"])
+    assert provenance["trunk"]["build_seconds"] == {"basis": "proxy", "source": "scenario_file"}
+    assert "flake_probability" in provenance["pulls"]
+    traces = {row["scenario"]: row["diagnostics"][1] for row in map(json.loads, (out / "traces.jsonl").open())}
+    assert [len(build["members"]) for build in traces["trunk"]["merge_queue"]["builds"]] == [3]
+    assert "merge_queue" not in traces["trunk-direct"]
+
+    report = html.unescape((out / "report.md").read_text())
+    sections = {part.splitlines()[0]: part for part in re.split(r"\n##+ ", report)}
+    compared = sections["Comparisons with an integration policy"]
+    assert "Trunk breakage is not modeled, with or without a merge queue." in compared
+    assert "do not mean that it is absent" in compared
+    assert "Queue times and builds are not compared if an entry is a batch" in compared
+    assert "In a run with a merge queue, attempts are the checks of a pull request" in compared
+    queue = sections["Merge queue"]
+    assert "| trunk | oracle_isolation (optimistic bound) | 3 | 1 | constant | batches |" in queue
+    assert "| pulls | oracle_isolation (optimistic bound) | 1 | 1 | constant | pull requests |" in queue
+    # Merged entries are batches: three of one increment, and one of three.
+    assert "| base | trunk | 600 [600, 600] | 600 [600, 600] | 3 [3, 3] |" in queue
+    assert "| base | packed | 600 [600, 600] | 600 [600, 600] | 1 [1, 1] |" in queue
+    assert "limit of verification attempts have no effect" in sections["Integration policies"]
+    assert "Conflicts and integrated batches then do not add up" in sections["Verification retries and conflicts"]
+
+
 def test_comparing_a_batch_with_a_merge_queue_shows_both_limitations(tmp_path: Path) -> None:
     text = f"""  - name: queue
     merge_queue: {{build_seconds: [600]}}
@@ -2551,7 +2643,21 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
             "",
             "unless a bypass with eligible fraction one and audit fraction zero removes every review",
         ),
-        ("gate: merge_queue", "", "merge_queue is not yet supported"),
+        ("gate: merge_queue", "", "the gate merge_queue needs merge_queue, which declares the queue"),
+        *(
+            (
+                f"gate: merge_queue}}, merge_queue: {{build_seconds: [1], {name}: {value}",
+                "",
+                f"merge_queue cannot set {name} with an integration policy, whose batches use {source} with every gate",
+            )
+            # A value that repeats the default is not ignored either.
+            for name, value, source in (
+                ("member_failure_probability", 0, "verification_failure_probability in the assumptions"),
+                ("merge_conflict_probability", 0.1, "friction.conflicts.probability"),
+                ("flake_probability", 0.1, "friction.retries.flake_probability"),
+                ("max_build_attempts", 3, "friction.retries.max_attempts"),
+            )
+        ),
         ("gate: none", "", "integration.gate: Input should be 'direct_verification' or 'merge_queue'"),
         ("packaging: {rule: bounded}", "", "packaging.bounded.batch_sizes: Field required"),
         (

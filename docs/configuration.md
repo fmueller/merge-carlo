@@ -11,9 +11,11 @@ The matching data-only examples are [`examples/assumptions.yaml`](../examples/as
 [`examples/integration-policies.yaml`](../examples/integration-policies.yaml),
 [`examples/deployment-pipeline.yaml`](../examples/deployment-pipeline.yaml),
 [`examples/review-policies.yaml`](../examples/review-policies.yaml) with
-[its assumptions](../examples/review-policies-assumptions.yaml), and
+[its assumptions](../examples/review-policies-assumptions.yaml),
 [`examples/verification-friction.yaml`](../examples/verification-friction.yaml) with
-[its assumptions](../examples/verification-friction-assumptions.yaml). Configuration is
+[its assumptions](../examples/verification-friction-assumptions.yaml), and
+[`examples/batch-merge-queue.yaml`](../examples/batch-merge-queue.yaml) with
+[its assumptions](../examples/batch-merge-queue-assumptions.yaml). Configuration is
 limited to one megabyte, loaded with PyYAML's safe loader, and validated by
 strict Pydantic models. Unknown keys, Python object tags, invalid schema
 versions, non-finite numbers, and values outside their declared domains are
@@ -294,7 +296,8 @@ comparisons:
 ```
 
 `merge_queue` declares the whole policy of its scenario. A scenario without it, and the
-baseline, merge without a queue. `<<: *one` is plain YAML: it copies the values of another
+baseline, merge without a queue. With an integration policy, [batches enter the
+queue](#put-batches-through-a-merge-queue) instead of pull requests. `<<: *one` is plain YAML: it copies the values of another
 queue, and the keys beside it replace some of them. It copies `basis` too, and a new `basis`
 replaces the whole copied one, so declare it again when a new value has another source.
 
@@ -305,10 +308,10 @@ replaces the whole copied one, so declare it again when a new value has another 
 | `min_group_size` | Whole number from 1 to `max_group_size` | 1 |
 | `max_wait_seconds` | Zero or more seconds | 0 |
 | `max_concurrent_builds` | Whole number from 1 | 1 |
-| `member_failure_probability`, `merge_conflict_probability`, `flake_probability` | 0 to 1 | 0 |
+| `member_failure_probability`, `merge_conflict_probability`, `flake_probability` | 0 to 1. Rejected with `integration`. | 0 |
 | `isolation` | `oracle_isolation` or `bisect` | `oracle_isolation` |
-| `max_build_attempts` | Whole number from 1; counts the first build and its flaky retries | 3 |
-| `max_queue_attempts`, `max_builds` | Whole number from 1; safety limits per pull request | 100 |
+| `max_build_attempts` | Whole number from 1; counts the first build and its flaky retries. Rejected with `integration`. | 3 |
+| `max_queue_attempts`, `max_builds` | Whole number from 1; safety limits per pull request or batch | 100 |
 | `basis` | For any key above that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic` | `assumed` |
 
 `basis` records where a value comes from and changes no result. `model-card.json` lists the
@@ -391,9 +394,13 @@ comparisons:
 
 `policy`, `packaging`, `gate` and `review` are separate choices, and all four are required.
 **`short_lived_pull_request` and `long_lived_pull_request` are only names.** The packaging you
-declare makes the difference; with the same packaging, review, bypass, pipeline and friction they give the same results. The third policy,
+declare makes the difference; with the same packaging, gate, merge queue, review, bypass, pipeline and friction they give the same
+results. The third policy,
 `direct_to_trunk`, has no pull-request branch and needs a [review that does not block
 integration](#choose-when-work-is-reviewed).
+
+`gate` is `direct_verification`, which verifies each batch on its own, or `merge_queue`, which sends it
+through a [merge queue](#put-batches-through-a-merge-queue).
 
 `packaging` has one of two rules. `{rule: one_increment_per_batch}` closes every batch with its
 first increment and takes no other key. `rule: bounded` closes a batch at its size, its age or
@@ -420,10 +427,10 @@ batches.
 
 Some choices are rejected before anything runs, with a message that names them:
 
-- **Not yet supported.** `gate: merge_queue`.
 - **Invalid.** `direct_to_trunk` with `blocking_review`, unless `bypass` removes every review;
-  `bypass` with continuous review; `merge_queue` with `gate: direct_verification`; `pipeline` or
-  `friction` without `integration`; and `direct_to_trunk` with a [friction
+  `bypass` with continuous review; `gate: merge_queue` without `merge_queue`, and `merge_queue` with
+  `gate: direct_verification`; a `merge_queue` that sets a [value which batches take from
+  elsewhere](#put-batches-through-a-merge-queue); `pipeline` or `friction` without `integration`; and `direct_to_trunk` with a [friction
   curve](#declare-a-response-curve) over the age of the branch.
 - **Not modeled for batches.** An assumption set with a `coordination_seconds` above zero, or
   with an origin override that changes a value. A file can then not run any scenario with
@@ -455,7 +462,7 @@ integrates, afterwards, or not at all:
 | Declared | What happens | Policies |
 | --- | --- | --- |
 | `review: blocking_review` | A batch integrates after its review. Requested changes cause rework and another review. | The two pull-request policies |
-| `review: continuous_post_integration_review` | A batch integrates when its verification passes. It then waits for one review, which changes nothing about the integration. | All three |
+| `review: continuous_post_integration_review` | A batch integrates when its verification passes, or when it merges from a merge queue. It then waits for one review, which changes nothing about the integration. | All three |
 | `review: blocking_review` with `bypass` | A batch gets no human review if every increment in it is eligible and none is audited. Every other batch gets a blocking review. | The two pull-request policies; `direct_to_trunk` only with `{eligible_fraction: 1, audit_fraction: 0}` |
 
 [`examples/review-policies.yaml`](../examples/review-policies.yaml) compares them over the same work
@@ -587,8 +594,7 @@ comparisons:
     compared_with: {assumption: base, scenario: small-each}
 ```
 
-`pipeline` stands beside `integration` and works with every integration policy and review that runs
-today. **A scenario without `integration` cannot have a pipeline**, and is rejected with a message that
+`pipeline` stands beside `integration` and works with every integration policy, gate and review. **A scenario without `integration` cannot have a pipeline**, and is rejected with a message that
 says so. To deploy single pull requests, give the scenario an integration policy with
 `{rule: one_increment_per_batch}`. A pipeline changes nothing about the integration, so two
 scenarios that differ only in it integrate the same work at the same times.
@@ -698,16 +704,16 @@ scenarios:
         basis: {probability: synthetic}
 ```
 
-`friction` stands beside `integration` and works with every integration policy, review, bypass and pipeline that runs today.
+`friction` stands beside `integration` and works with every integration policy, gate, review, bypass and pipeline.
 **A scenario without `integration` cannot have friction**, and is rejected with a message that says so. To model single
 pull requests, give the scenario an integration policy with `{rule: one_increment_per_batch}`.
 Declare `retries`, `conflicts` or both. What you leave out is not modeled.
 
 | Key | Allowed | Default |
 | --- | --- | --- |
-| `retries.flake_probability` | 0 to 1, or a curve. For each verification attempt in which no increment fails. | required |
-| `retries.max_attempts` | Whole number from 1; counts the first attempt of a verification and its flaky retries | required |
-| `conflicts.probability` | 0 to 1, or a curve. For each increment, when its batch would integrate. | required |
+| `retries.flake_probability` | 0 to 1, or a curve. For each verification attempt, or build of a merge queue, in which no increment fails. | required |
+| `retries.max_attempts` | Whole number from 1; counts the first attempt of a verification, or build of a merge queue, and its flaky retries | required |
+| `conflicts.probability` | 0 to 1, or a curve. For each increment, when its batch would integrate or when its group in a merge queue starts. | required |
 | `conflicts.delay_seconds` | List of at least one duration of zero or more seconds, all equally likely, or a curve. One value is constant. | `author_response_seconds` |
 | `basis` in either part | For any key of that part that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic` | `assumed` |
 
@@ -715,7 +721,8 @@ A flaky attempt is repeated at once and takes `verification_seconds` again. When
 batch returns after `author_response_seconds`. After a conflict it returns after `delay_seconds`, **which replaces
 `author_response_seconds` and is not added to it**, and is verified again. With blocking review, it is also reviewed again.
 `verification_seconds`, `verification_failure_probability` and `max_verification_attempts` stay in the assumptions file.
-**`max_verification_attempts` counts flaky retries too**, over the whole life of a batch.
+**`max_verification_attempts` counts flaky retries too**, over the whole life of a batch. With a [merge
+queue](#put-batches-through-a-merge-queue), the builds of the queue replace the attempts.
 
 ### Declare a response curve
 
@@ -761,6 +768,101 @@ Before you compare friction:
 
 [Verification retries and conflicts](limitations.md#verification-retries-and-conflicts) gives the exact rules, and
 [friction measures](limitations.md#friction-measures) defines what the report shows.
+
+## Put batches through a merge queue
+
+A scenario with `integration` can send its batches through a merge queue. Set `gate: merge_queue`, and declare the
+queue with [`merge_queue`](#add-a-merge-queue) beside `integration`. An entry of the queue is then a batch, also with
+`direct_to_trunk`, which has no pull request. **The builds of the queue are the only automated verification.** Nothing
+verifies the batch before them.
+[`examples/batch-merge-queue.yaml`](../examples/batch-merge-queue.yaml) compares both gates, once with review after
+integration and once with a blocking review, and compares both isolation rules.
+[Its assumptions file](../examples/batch-merge-queue-assumptions.yaml) sets the rework delay and how often an increment
+fails. All numbers in both files are invented:
+
+```bash
+merge-carlo simulate --model models/repository/model.json \
+  --scenarios examples/batch-merge-queue.yaml \
+  --assumptions examples/batch-merge-queue-assumptions.yaml --out out/batch-merge-queue
+```
+
+This part of it shows the pattern:
+
+```yaml
+scenarios:
+  - name: trunk-direct
+    integration: &trunk
+      policy: direct_to_trunk
+      packaging: &small
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 3
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        basis:
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+      gate: direct_verification
+      review: continuous_post_integration_review
+    friction: &friction
+      retries:
+        flake_probability: 0.05
+        max_attempts: 3
+        basis: {flake_probability: synthetic, max_attempts: synthetic}
+      conflicts:
+        probability: 0.03
+        delay_seconds: [3600]
+        basis: {probability: synthetic, delay_seconds: synthetic}
+  - name: trunk-queue
+    integration: &trunk-queue {<<: *trunk, gate: merge_queue}
+    merge_queue: &queue
+      build_seconds: [1800]
+      max_group_size: 4
+      max_concurrent_builds: 2
+      isolation: bisect
+      basis:
+        build_seconds: synthetic
+        max_group_size: synthetic
+        max_concurrent_builds: synthetic
+        isolation: synthetic
+    friction: *friction
+comparisons:
+  - run: {assumption: base, scenario: trunk-queue}
+    compared_with: {assumption: base, scenario: trunk-direct}
+```
+
+The gate and `merge_queue` need each other. **Each event has one source, and it is the same with both gates:**
+
+| Event | Where you declare it |
+| --- | --- |
+| An increment fails its verification | `verification_failure_probability` in the assumptions file |
+| An increment conflicts with trunk, and how long the batch then waits | `friction.conflicts` |
+| A build flakes, and how many builds in a row may flake | `friction.retries` |
+| Rework after a failure or requested changes | `author_response_seconds` in the assumptions file |
+| Time of a build, groups, slots, isolation and safety limits | `merge_queue` |
+
+`member_failure_probability`, `merge_conflict_probability`, `flake_probability` and `max_build_attempts` in
+`merge_queue` would give an event a second source. **With `integration` they are rejected, even at their default**, and
+the message names the right place. `verification_seconds` and `max_verification_attempts` in the assumptions file have
+no effect on a batch with this gate, because one file can serve scenarios with both gates. The report says so.
+`max_queue_attempts` and `max_builds` limit such a batch instead.
+
+Before you compare gates:
+
+- **Do not read a queue's added time or builds as a net loss, or the run without one as safe.** Trunk breakage, which
+  a queue exists to prevent, is not modeled with either gate. The report repeats this beside the comparisons.
+- **Read the time from ready to integration.** It has one sample per increment, so it compares across gates and
+  packaging. Queue times and builds per merge are per batch, and have no difference between two runs.
+- **Declare the same friction and failures on both sides**, as above. With fixed probabilities, the same
+  increments then fail and conflict, unless the horizon or an abandonment cuts work off. With a curve, only the random
+  draws are shared. Flakes and varying build times depend on the grouping and differ by chance.
+- **Declare the time of one build**, not the time from entering the queue to integration. That one includes waiting,
+  which the model adds itself. It is elapsed time, never effort.
+
+[Merge queue for batches](limitations.md#merge-queue-for-batches) gives the exact rules, and [merge queue
+measures](limitations.md#merge-queue-measures) defines what the report shows.
 
 ## Persisted execution
 

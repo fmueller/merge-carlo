@@ -50,7 +50,11 @@ from merge_carlo.reporting import Evidence as Evidence
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.engine import FIFOResult
 from merge_carlo.simulation.friction import Conflicts, FlakyVerification, Friction, FrictionMetrics, ResponseCurve
-from merge_carlo.simulation.integration import IntegrationMetrics, PostIntegrationReviewMetrics
+from merge_carlo.simulation.integration import (
+    QUEUE_OUTCOME_SOURCES,
+    IntegrationMetrics,
+    PostIntegrationReviewMetrics,
+)
 from merge_carlo.simulation.metrics import (
     HorizonShare,
     MergeQueueMetrics,
@@ -58,6 +62,7 @@ from merge_carlo.simulation.metrics import (
     MetricDictionary,
     MetricSummary,
     ReviewService,
+    WorkUnit,
     summarize_metrics,
 )
 from merge_carlo.simulation.packaging import BoundedPackaging
@@ -196,6 +201,8 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
             measured["post_integration_review"] = _fields(batches.post_integration_review)
         if batches.pipeline is not None:
             measured["pipeline"] = _fields(batches.pipeline)
+        if batches.merge_queue is not None:
+            measured["merge_queue"] = _fields(batches.merge_queue)
         # Utilization describes the reviewers, not the pull requests, so it means the same for batches.
         values["all_work.review_utilization"] = (
             Metric(service.consumed_seconds / service.duty_seconds)
@@ -237,6 +244,19 @@ def _paired_runs(experiment: Experiment) -> list[PairedRuns]:
         for assumption in sorted(item.name for item in experiment.assumptions)
         for scenario in scenarios
     ]
+
+
+def _same_unit(measure: str, units: tuple[WorkUnit, WorkUnit], *, queued: bool) -> bool:
+    """Whether a measure means the same in both runs of a pair. `queued` says that both have a merge queue."""
+    if COMPARED_MEASURES.get(measure, "count") == "count" and units[0] != units[1]:
+        return False
+    if queued and measure.startswith("merge_queue."):
+        # An entry is a batch, and batches of different size are different units.
+        return "batch" not in units
+    if queued and measure == "friction.attempts_per_integrated_increment":
+        # The queue's builds count for a batch, but not for a pull request.
+        return units[0] == units[1]
+    return True
 
 
 def _differences(run: list[Metric], other: list[Metric], *, comparable: bool) -> list[Metric]:
@@ -315,7 +335,7 @@ def _merge_queues(experiment: Experiment) -> list[MergeQueueSettings]:
             build_durations_vary=len(set(policy.build_seconds)) > 1,
         )
         for scenario in sorted(experiment.scenarios, key=lambda scenario: scenario.name)
-        if (policy := scenario.merge_queue) is not None
+        if (policy := scenario.integration.merge_queue if scenario.integration else scenario.merge_queue) is not None
     ]
 
 
@@ -533,9 +553,13 @@ def _bundle(
             # One increment per batch has no parameters, so its record would not name the rule.
             packaging = scenario["integration"]["packaging"]
             packaging["rule"] = "bounded" if packaging else "one_increment_per_batch"
-            for name in ("bypass", "pipeline", "friction"):
+            for name in ("bypass", "pipeline", "friction", "merge_queue"):
                 if scenario["integration"][name] is None:
                     del scenario["integration"][name]
+            if "merge_queue" in scenario["integration"]:
+                # The assumptions and friction hold these values, so the unused defaults would mislead.
+                for name in QUEUE_OUTCOME_SOURCES:
+                    del scenario["integration"]["merge_queue"][name]
     if not experiment.comparisons:
         del resolved["comparisons"]
     configuration = {
@@ -675,7 +699,7 @@ def _bundle(
                                 if isinstance(result, FIFOResult)
                                 else {
                                     name: True
-                                    for name in ("review_items", "pipeline", "friction")
+                                    for name in ("review_items", "pipeline", "friction", "merge_queue")
                                     if getattr(result, name) is None
                                 }
                                 for side, result in enumerate(row.trace)
@@ -699,18 +723,22 @@ def _bundle(
             )
         )
     comparisons = []
+    queued = {item.scenario for item in merge_queues}
     with (stage / "paired-deltas.jsonl").open("w", encoding="utf-8") as output:
         for _, group in groupby(_paired_runs(experiment), key=lambda pair: pair.run.assumption):
             paired = []
             for pair in group:
                 run_key = (pair.run.assumption, pair.run.scenario)
                 other_key = (pair.compared_with.assumption, pair.compared_with.scenario)
-                same_unit = run.summaries[run_key].unit == run.summaries[other_key].unit
+                units = run.summaries[run_key].unit, run.summaries[other_key].unit
+                both_queued = {pair.run.scenario, pair.compared_with.scenario} <= queued
                 deltas = {
                     measure: _differences(
-                        values[*run_key, measure], values[*other_key, measure], comparable=same_unit or kind != "count"
+                        values[*run_key, measure],
+                        values[*other_key, measure],
+                        comparable=_same_unit(measure, units, queued=both_queued),
                     )
-                    for measure, kind in (("all_work.merges", "count"), *COMPARED_MEASURES.items())
+                    for measure in ("all_work.merges", *COMPARED_MEASURES)
                 }
                 absolute = deltas["all_work.merges"]
                 relative = [

@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import pytest
 from hypothesis import given, settings
@@ -34,14 +34,17 @@ from merge_carlo.simulation.friction import (
 from merge_carlo.simulation.integration import (
     BatchState,
     IntegrationMetrics,
+    IntegrationPolicy,
     IntegrationResult,
     IntegrationWorkflow,
     PostIntegrationReviewMetrics,
     ReviewItem,
+    ReviewPolicy,
     draw_increments,
     run_integration,
 )
-from merge_carlo.simulation.metrics import Metric, MetricWindow, ReviewService
+from merge_carlo.simulation.merge_queue import MergeQueuePolicy
+from merge_carlo.simulation.metrics import MergeQueueMetrics, Metric, MetricWindow, ReviewService
 from merge_carlo.simulation.packaging import (
     BoundedPackaging,
     OneIncrementPerBatch,
@@ -57,7 +60,7 @@ pytestmark = pytest.mark.unit
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 VERIFICATION, CHANGE = "verification", "requested-change"
-FLAKE, CONFLICT = "verification-flake", "integration-conflict"
+FLAKE, CONFLICT, QUEUE_FLAKE = "verification-flake", "integration-conflict", "queue-flake"
 SHORT: Any = "short_lived_pull_request"
 
 
@@ -102,6 +105,13 @@ def rubbing(
     friction: Friction | None, workflow: Callable[[PackagingRule], IntegrationWorkflow] = pull_requests
 ) -> Callable[[PackagingRule], IntegrationWorkflow]:
     return lambda rule: replace(workflow(rule), friction=friction)
+
+
+def queued(
+    workflow: Callable[[PackagingRule], IntegrationWorkflow] = pull_requests, **policy: Any
+) -> Callable[[PackagingRule], IntegrationWorkflow]:
+    settings = MergeQueuePolicy(**{"build_seconds": (600,), **policy})
+    return lambda rule: replace(workflow(rule), gate="merge_queue", merge_queue=settings)
 
 
 def simulate(
@@ -161,6 +171,7 @@ def adverse(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str | int, ...]]:
 
     monkeypatch.setattr("merge_carlo.simulation.integration.random_stream", stream)
     monkeypatch.setattr("merge_carlo.simulation.engine.random_stream", stream)
+    monkeypatch.setattr("merge_carlo.simulation.merge_queue.random_stream", stream)
     return drawn
 
 
@@ -814,21 +825,22 @@ def test_invalid_combinations_are_rejected(policy: Any, review: Any, bypass: Rev
 
 
 @pytest.mark.parametrize(
-    "policy,review,bypass",
+    "gate,queue,error",
     [
-        ("short_lived_pull_request", "blocking_review", None),
-        ("direct_to_trunk", "blocking_review", ReviewBypass(1, 0)),
-        ("long_lived_pull_request", "blocking_review", ReviewBypass(None, 0.5)),
-        ("direct_to_trunk", "continuous_post_integration_review", None),
-        ("long_lived_pull_request", "continuous_post_integration_review", None),
+        ("merge_queue", None, "^the gate merge_queue needs merge_queue, which declares the queue"),
+        ("direct_verification", {}, "^merge_queue cannot be combined with the integration gate direct_verification"),
+        ("merge_queue", {"member_failure_probability": 0.1}, "member_failure_probability.*verification_failure_prob"),
+        ("merge_queue", {"merge_conflict_probability": 0.1}, "merge_conflict_probability.*friction.conflicts.prob"),
+        ("merge_queue", {"flake_probability": 0.1}, "flake_probability.*friction.retries.flake_probability"),
+        ("merge_queue", {"max_build_attempts": 2}, "max_build_attempts.*friction.retries.max_attempts"),
     ],
 )
-def test_a_merge_queue_gate_is_valid_but_not_yet_supported(
-    policy: Any, review: Any, bypass: ReviewBypass | None
+def test_a_queue_and_its_gate_need_each_other_and_one_source_for_each_outcome(
+    gate: Any, queue: dict[str, Any] | None, error: str
 ) -> None:
-    workflow = IntegrationWorkflow(policy, OneIncrementPerBatch(), "merge_queue", review, bypass)
-    with pytest.raises(ValueError, match="^merge_queue is not yet supported"):
-        run_integration((), (), span=span(0, 1), workflow=workflow, service_seconds=1)
+    policy = None if queue is None else MergeQueuePolicy((600,), **queue)
+    with pytest.raises(ValueError, match=error):
+        replace(direct(OneIncrementPerBatch()), gate=gate, merge_queue=policy)
 
 
 def test_unknown_gates_are_invalid() -> None:
@@ -1119,6 +1131,414 @@ def test_friction_measures_count_what_crosses_either_edge_of_the_window(adverse:
     assert late.metrics.friction.conflict_delay_per_integrated_increment == none
 
 
+def bypassed(rule: PackagingRule) -> IntegrationWorkflow:
+    return IntegrationWorkflow("direct_to_trunk", rule, *BYPASSED)
+
+
+def visits(result: IntegrationResult) -> list[tuple[str, int, int, float, float | None, str | None]]:
+    assert result.merge_queue is not None
+    return [
+        (v.item_id, v.revision, v.attempt, v.enqueued_at, v.left_at, v.outcome and v.outcome.value)
+        for v in result.merge_queue.visits
+    ]
+
+
+def builds(result: IntegrationResult) -> list[tuple[str, float, float | None, str, str | None]]:
+    assert result.merge_queue is not None
+    return [
+        (" ".join(name for name, *_ in b.members), b.started_at, b.ended_at, b.cause, b.outcome)
+        for b in result.merge_queue.builds
+    ]
+
+
+@pytest.mark.parametrize(
+    "drawn,rounds,extra,count,left",
+    [
+        pytest.param((), 1, 0, 1, [], id="passes"),
+        # A failed build and the rework.
+        pytest.param((("x", 1, VERIFICATION),), 2, 600 + 100, 2, ["member_failure"], id="a failing increment"),
+        # The conflict is found when the group starts. Its delay replaces the rework.
+        pytest.param((("y", 1, CONFLICT),), 2, 300, 1, ["merge_conflict"], id="a conflict"),
+        # Both builds of the first attempt flake. The unchanged batch returns at once and needs no review.
+        pytest.param(
+            (("x", 1, 1, 1, QUEUE_FLAKE), ("x", 1, 1, 2, QUEUE_FLAKE)), 1, 1200, 3, ["retry_exhausted"], id="flakes"
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "workflow,review",
+    [
+        pytest.param(pull_requests, 300, id="blocking review"),
+        pytest.param(direct, 0, id="review afterwards"),
+        pytest.param(bypassed, 0, id="bypass"),
+    ],
+)
+def test_the_queue_build_is_the_only_verification(
+    workflow: Callable[[PackagingRule], IntegrationWorkflow],
+    review: float,
+    drawn: tuple[tuple[str | int, ...], ...],
+    rounds: int,
+    extra: float,
+    count: int,
+    left: list[str],
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    adverse |= set(drawn)
+    # Whatever has passed or was approved would fail, conflict or request changes if it drew again.
+    adverse |= {
+        (name, 2, purpose)
+        for name in "xy"
+        for purpose in (VERIFICATION, CONFLICT, CHANGE)
+        if (name, 1, purpose) not in drawn
+    }
+    result = simulate(
+        *(work("x"), work("y")),
+        effort=150,
+        # Neither the time nor the limit of a verification outside the queue applies.
+        loops=loops(verification=5000, max_verification_attempts=1),
+        workflow=rubbing(Friction(flaky(), conflicting()), queued(workflow)),
+    )
+    # One review of 300 and one build of 600 seconds: 900, not 1500.
+    integrated = rounds * review + extra + 600
+    assert outcome(result) == [("integrated", "x y", "", integrated)]
+    batch = result.batches[0]
+    assert (batch.verification_count, batch.review_visit_count) == (count, rounds if review else 0)
+    assert batch.active_review_seconds == rounds * review
+    assert batch.review_bypassed == (workflow is bypassed)
+    assert [visit[-1] for visit in visits(result)] == [*left, "merged"]
+    if workflow is direct:
+        assert items(result) == [("x", integrated, integrated, integrated + 300)]
+    assert result.friction is not None and result.friction.attempts == ()
+
+
+def test_requested_changes_are_verified_by_the_later_queue_build(adverse: set[tuple[str | int, ...]]) -> None:
+    adverse |= {("x", 1, CHANGE), ("y", 2, CHANGE)}
+    # Reviewed until 200, reworked until 300 and reviewed until 500.
+    assert visits(simulate(work("x"), work("y"), loops=loops(), workflow=queued())) == [
+        ("x", 2, 1, 500, 1100, "merged")
+    ]
+
+
+def test_entries_of_one_moment_are_ordered_by_batch_before_revision(adverse: set[tuple[str | int, ...]]) -> None:
+    adverse.add(("a", 1, VERIFICATION))
+    # A returns at 700, when B arrives.
+    increments = (work("a"), work("b", 700, author="bob"))
+    result = simulate(*increments, loops=loops(), rule=OneIncrementPerBatch(), workflow=queued(direct))
+    assert [build[:2] for build in builds(result)] == [("a", 0), ("a", 700), ("b", 1300)]
+
+
+def test_a_new_review_after_an_ejection_demands_the_effort_of_what_is_left(
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    adverse.add(("x", 1, VERIFICATION))
+    result = simulate(
+        *(work("x"), work("y", 0, 1750)),
+        effort=150,
+        duty=((0, 200), (1000, 1200), (3000, 9000)),
+        loops=loops(),
+        workflow=queued(),
+        measurement=MetricWindow(1050, 9000, 60, 0),
+    )
+    # Reviewed until 1100. The build fails at 1700, and Y leaves during the rework. Reviewed again from 3000 to 3150.
+    assert outcome(result) == [("integrated", "x", "y", 3750)]
+    assert result.metrics is not None
+    # The first visit is demanded before the window, and 50 of its seconds fall inside.
+    assert result.metrics.review_service == ReviewService(6150, Metric(150), 200, 150)
+
+
+@pytest.mark.parametrize("leaves,visited,integrated", [(100, 0, 700), (101, 1, 800)])
+def test_a_queued_batch_bypasses_review_if_all_it_holds_when_it_closes_is_eligible(
+    leaves: float, visited: int, integrated: float
+) -> None:
+    result = simulate(
+        *(work("x", eligible=True), work("y", 0, leaves)),
+        rule=replace(pairs(3), batch_age_seconds=(100,)),
+        workflow=queued(lambda rule: replace(pull_requests(rule), bypass=ReviewBypass(None, 0))),
+    )
+    assert outcome(result) == [("integrated", "x", "y", integrated)]
+    assert (result.batches[0].review_visit_count, result.batches[0].review_bypassed) == (visited, not visited)
+
+
+@pytest.mark.parametrize("policy", get_args(IntegrationPolicy))
+@pytest.mark.parametrize("review", get_args(ReviewPolicy))
+def test_an_ejected_batch_makes_later_groups_build_again(
+    policy: Any, review: Any, adverse: set[tuple[str | int, ...]]
+) -> None:
+    adverse.add(("b", 1, VERIFICATION))
+    bypass = ReviewBypass(1, 0) if (policy, review) == ("direct_to_trunk", "blocking_review") else None
+    first = 100 if review == "blocking_review" and bypass is None else 0
+    result = simulate(
+        *(work(name, author=name) for name in "abc"),
+        loops=loops(),
+        reviewers=("rob", "sue", "tom"),
+        rule=OneIncrementPerBatch(),
+        workflow=queued(
+            lambda rule: IntegrationWorkflow(policy, rule, "direct_verification", review, bypass),
+            max_concurrent_builds=3,
+        ),
+    )
+    done = first + 600
+    # B is reworked for 100 seconds and, with blocking review, reviewed again.
+    again = done + 100 + first
+    assert builds(result) == [
+        ("a", first, done, "new_group", "passed"),
+        ("b", first, done, "new_group", "failed"),
+        ("c", first, done, "new_group", "invalidated"),
+        ("c", done, done + 600, "earlier_ejection", "passed"),
+        ("b", again, again + 600, "new_group", "passed"),
+    ]
+    assert [ended for *_, ended in outcome(result)] == [done, again + 600, done + 600]
+
+
+@pytest.mark.parametrize(
+    "leaves,slots,expected",
+    [
+        # The build starts again without B, and so does the later group, which was built on it.
+        *(
+            pytest.param(
+                {"b": at},
+                2,
+                [
+                    ("a", 0, at, "new_group", "invalidated"),
+                    ("c", 0, at, "new_group", "invalidated"),
+                    ("a", at, at + 600, "member_left", "passed"),
+                    ("c", at, at + 600, "earlier_ejection", "passed"),
+                ],
+                id=name,
+            )
+            for at, name in ((300, "during the build"), (600, "when the build ends"))
+        ),
+        pytest.param(
+            {"d": 300},
+            1,
+            [("a", 0, 600, "new_group", "passed"), ("c", 600, 1200, "new_group", "passed")],
+            id="while its batch waits",
+        ),
+        pytest.param(
+            {"a": 200, "b": 300},
+            1,
+            [
+                ("a", 0, 200, "new_group", "invalidated"),
+                ("a", 200, 300, "member_left", "invalidated"),
+                ("c", 300, 900, "new_group", "passed"),
+            ],
+            id="until none is left",
+        ),
+    ],
+)
+def test_an_increment_that_leaves_a_queued_batch(
+    leaves: dict[str, float], slots: int, expected: list[Any], adverse: set[tuple[str | int, ...]]
+) -> None:
+    # What leaves would have failed its batch.
+    adverse |= {(name, 1, VERIFICATION) for name in leaves}
+    increments = [work(name, 0, leaves.get(name), author="ada" if name in "ab" else "cid") for name in "abcd"]
+    result = simulate(*increments, loops=loops(), workflow=queued(direct, max_concurrent_builds=slots))
+    assert builds(result) == expected
+    # A batch keeps its entry as long as it has an increment.
+    closed = len(leaves) == 2
+    assert [visit[-1] for visit in visits(result)] == ["abandoned" if closed else "merged", "merged"]
+    states = {batch.batch.batch_id: (batch.state.value, batch.verification_count) for batch in result.batches}
+    assert states == {"a": ("closed", 0) if closed else ("integrated", 1), "c": ("integrated", 1)}
+
+
+def test_a_batch_that_passed_keeps_its_build_and_a_changed_one_starts_its_retries_anew(
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    # A flakes at 600 and passes at 1200. C and E passed at 600 and wait. When D leaves, only E builds again.
+    adverse.add(("a", 1, 1, 1, QUEUE_FLAKE))
+    increments = [work(name, author=author) for author, names in zip("ae", ("ab", "ef"), strict=True) for name in names]
+    flakes = rubbing(Friction(flaky(attempts=2)), queued(direct, max_concurrent_builds=3))
+    kept = simulate(*increments, work("c", author="c"), work("d", 0, 700, author="c"), loops=loops(), workflow=flakes)
+    assert builds(kept) == [
+        ("a", 0, 600, "new_group", "flaked"),
+        ("c", 0, 600, "new_group", "passed"),
+        ("e", 0, 600, "new_group", "passed"),
+        ("a", 600, 1200, "flaky_retry", "passed"),
+        ("e", 700, 1300, "earlier_ejection", "passed"),
+    ]
+    assert {b.batch.batch_id: b.ended_at for b in kept.batches} == {"a": 1200, "c": 1200, "e": 1300}
+
+    # B leaves during the retry. The build at 700 is a first one again, so its flake at 1300 is not the last allowed.
+    adverse.add(("a", 1, 1, 3, QUEUE_FLAKE))
+    changed = simulate(work("a"), work("b", 0, 700), loops=loops(), workflow=flakes)
+    assert [visit[3:] for visit in visits(changed)] == [(0, 1900, "merged")]
+
+
+def test_an_increment_that_leaves_a_waiting_half_does_not_stop_the_build_of_the_other(
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    # A fails with B until 600 and alone until 1200. D leaves the half of B, which waits.
+    adverse.add(("a", 1, VERIFICATION))
+    increments = (work("a"), work("b", author="bob"), work("c"), work("d", 0, 700, author="bob"))
+    workflow = queued(direct, max_group_size=2, isolation="bisect")
+    assert builds(simulate(*increments, loops=loops(), workflow=workflow)) == [
+        ("a b", 0, 600, "new_group", "failed"),
+        ("a", 600, 1200, "bisect", "failed"),
+        ("b", 1200, 1800, "bisect", "passed"),
+        ("a", 1800, 2400, "new_group", "passed"),
+    ]
+
+
+def test_batches_of_one_group_reach_trunk_in_queue_order_and_are_then_ordered_by_name(
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    pipeline = PipelinePolicy("per_integration", (50,), 0, 0, 1, 0, PipelineBasis(*("assumed",) * 9))
+    result = simulate(
+        *(work("z", 0, author="zoe"), work("b", 10, author="bob"), work("a", 10, author="amy")),
+        rule=OneIncrementPerBatch(),
+        workflow=queued(
+            lambda rule: replace(direct(rule), pipeline=pipeline),
+            **{"max_group_size": 3, "min_group_size": 3, "max_wait_seconds": 1000},
+        ),
+    )
+    assert builds(result) == [("z a b", 10, 610, "new_group", "passed")]
+    assert {name: started for name, _, started, _ in items(result)} == {"a": 610, "b": 710, "z": 810}
+    assert result.pipeline is not None
+    assert [(run.started_at, run.batches) for run in result.pipeline.runs] == [(610, ("a", "b", "z"))]
+
+
+@pytest.mark.parametrize("limit", ["max_builds", "max_queue_attempts"])
+def test_the_limits_of_the_queue_apply_per_batch_across_its_reworks(
+    limit: str, adverse: set[tuple[str | int, ...]]
+) -> None:
+    adverse |= {("x", 1, VERIFICATION), ("x", 2, VERIFICATION)}
+    # Builds until 600 and from 700 to 1300. The third would start at 1400.
+    for until, truncated in ((1400, False), (1401, True)):
+        result = simulate(
+            *(work("x"), work("y")),
+            loops=loops(),
+            until=until,
+            workflow=queued(direct, **{limit: 2}),
+            measurement=MetricWindow(0, until, 1, 0),
+        )
+        assert (result.engine_truncated, result.metrics is None) == (truncated, truncated)
+        assert result.batches[0].state == ("in_merge_queue" if truncated else "censored")
+
+
+def test_a_batch_whose_build_would_end_at_the_horizon_is_censored() -> None:
+    result = simulate(work("x"), work("y"), until=600, workflow=queued(direct))
+    assert outcome(result) == [("censored", "x y", "", 600)]
+    assert builds(result) == [("x", 0, None, "new_group", None)]
+    assert items(result) == []
+
+
+def test_queue_curves_are_read_when_a_group_starts_and_when_its_build_ends() -> None:
+    # Never for one increment and always for three, so the largest batch decides for the group.
+    flakes = curve("batch_size", (1, 0), (3, 1))
+    never = curve("branch_age_seconds", (0, 0), (9000, 0))
+    result = simulate(
+        *(work("a", author="amy"), *(work(name, 100, author="cid") for name in "cde")),
+        rule=replace(pairs(4), cadence_seconds=500),
+        workflow=rubbing(
+            Friction(flaky(flakes, 1), conflicting(never)),
+            queued(lambda rule: replace(direct(rule), policy=SHORT), max_group_size=2, max_queue_attempts=2),
+        ),
+    )
+    assert result.friction is not None and result.engine_truncated
+    assert result.friction.curve_values == (
+        CurveValue("a", 500, "conflict_probability", 500, 0, False),
+        CurveValue("c", 500, "conflict_probability", 400, 0, False),
+        # Both return at 1100. Nothing is left to conflict in them, so that curve is not read again.
+        *(
+            CurveValue(name, at, "flake_probability", size, probability, False)
+            for at in (1100, 1700)
+            for name, size, probability in (("a", 1, 0), ("c", 3, 1))
+        ),
+    )
+
+
+@pytest.mark.parametrize("takes", [600, 600.3, 600.7])
+def test_times_saved_as_one_moment_are_one_moment_for_a_curve(
+    takes: float, adverse: set[tuple[str | int, ...]]
+) -> None:
+    conflicts = Friction(flaky(), conflicting(curve("intervening_integrations", (0, 0), (1, 1))))
+    start = 86_400
+    # A flakes once, so its second attempt ends with the first of B. Neither integrates before the other.
+    adverse.add(("a", 1, FLAKE))
+    increments = (work("a", start), work("b", start + takes, author="bob"), work("c", start, author="cid"))
+    settings: Any = {"rule": OneIncrementPerBatch(), "loops": loops(takes), "until": 100_000}
+    result = simulate(*increments[:2], workflow=rubbing(conflicts, direct), **settings)
+    assert result.batches[0].ended_at == result.batches[1].ended_at == start + 2 * takes
+    # In the queue, B opens as A merges and is checked as C merges. What merged at its opening is part of its base.
+    result = simulate(*increments, workflow=rubbing(conflicts, queued(direct, build_seconds=(takes,))), **settings)
+    ended = {batch.batch.batch_id: batch.ended_at for batch in result.batches}
+    assert ended == {"a": start + takes, "c": start + 2 * takes, "b": start + 3 * takes}
+
+
+def test_queue_measures_count_batches_and_friction_leaves_out_what_the_queue_verifies(
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    # A and B build together until 600. B fails, and A builds alone until 1200. B returns at 700, when C enters.
+    # Their group starts at 1200 without C, which conflicts and returns at 1500. B flakes at 1800 and merges at 2400,
+    # and C at 3000. D is building at the horizon.
+    adverse |= {("b1", 1, VERIFICATION), ("c1", 1, CONFLICT), ("b1", 2, 1, 1, QUEUE_FLAKE)}
+    increments = [
+        work(f"{name}{index}", ready, author=name)
+        for name, ready in (("a", 0), ("b", 0), ("c", 700), ("d", 8500))
+        for index in (1, 2)
+    ]
+    window = MetricWindow(1000, 9000, 60, 0)
+    workflow = queued(direct, max_group_size=2)
+    result = simulate(
+        *increments,
+        loops=loops(),
+        workflow=rubbing(Friction(flaky(), conflicting()), workflow),
+        measurement=window,
+    )
+    assert result.metrics is not None
+    assert result.metrics.integration.integrated_batches == 3
+    measured = result.metrics.merge_queue
+    assert measured == MergeQueueMetrics(
+        enqueue_to_merge_median=Metric(1500),  # A 1200, B 1700, C 1500
+        enqueue_to_merge_p95=Metric(1680),
+        started_entries=4,  # B, C twice, D
+        enqueue_to_start_median=Metric(500),  # 500, 500, 900, 0
+        enqueue_to_start_p95=Metric(cast(Any, pytest.approx(840))),
+        builds=4,
+        builds_per_merge=Metric(4 / 3),
+        new_group_builds=3,
+        bisect_builds=0,
+        flaky_retry_builds=1,
+        member_left_builds=0,
+        earlier_ejection_builds=0,
+        group_size_p05=Metric(1),
+        group_size_median=Metric(1),
+        group_size_p95=Metric(1),
+        member_failure_ejections=0,
+        merge_conflict_ejections=1,
+        retry_exhausted_ejections=0,
+        abandoned_ejections=0,
+        superseded_ejections=0,
+        length_peak=3,
+        length_time_average=(200 + 1400 + 200 + 1500 + 500) / 8000,
+        build_concurrency_utilization=(200 + 1200 + 600 + 500) / 8000,
+        censored_entries=1,
+    )
+    elsewhere = Metric(None, "verified_in_merge_queue")
+    assert result.metrics.friction == FrictionMetrics(
+        # A was in two builds with a result, B in three and C in one.
+        attempts_per_integrated_increment=Metric(2),
+        finished_attempts=elsewhere,
+        failed_attempts=elsewhere,
+        flaky_retries=elsewhere,
+        exhausted_verifications=elsewhere,
+        unfinished_attempts_end=elsewhere,
+        conflicts=Metric(1),
+        conflict_delay_seconds=Metric(300),
+        conflict_delay_per_integrated_increment=Metric(100),
+        conflict_delays_unfinished_end=Metric(0),
+        curve_values=Metric(None, "no_response_curve"),
+        extrapolated_values=Metric(None, "no_response_curve"),
+    )
+    plain = simulate(*increments, loops=loops(), workflow=workflow, measurement=window)
+    assert plain.friction is None and plain.metrics is not None and plain.metrics.merge_queue is not None
+    # What cannot happen without declared friction has a reason, not a zero.
+    assert (plain.metrics.merge_queue.flaky_retry_builds, plain.metrics.merge_queue.retry_exhausted_ejections) == (
+        (Metric(None, "no_flaky_verification"),) * 2
+    )
+    assert plain.metrics.merge_queue.merge_conflict_ejections == Metric(None, "no_declared_conflicts")
+
+
 # A small time grid makes simultaneous events common.
 arrivals = st.lists(st.tuples(st.sampled_from(["ada", "rob", "sue"]), st.integers(0, 40)), max_size=9).map(
     lambda items: tuple(
@@ -1236,6 +1656,63 @@ def test_single_increments_behave_like_pull_requests(
 
 @pytest.mark.property
 @settings(deadline=None)
+@given(
+    arrivals,
+    patience,
+    st.integers(0, 999),
+    st.sampled_from(["oracle_isolation", "bisect"]),
+    st.integers(1, 3),
+    st.integers(1, 3),
+    st.integers(0, 9),
+)
+def test_single_increments_in_a_queue_that_never_ejects_one_behave_like_pull_requests(
+    proposals: tuple[PullRequest, ...],
+    abandonment: Abandonment | None,
+    seed: int,
+    isolation: Any,
+    size: int,
+    slots: int,
+    wait: int,
+) -> None:
+    """Only flakes and deadlines disturb the queue: a pull request draws its failure and conflict from its entry."""
+    policy = MergeQueuePolicy(
+        (4, 9), size, size, wait, slots, isolation=isolation, flake_probability=0.4, max_build_attempts=2
+    )
+    window = MetricWindow(20, 60, 60, 0)
+    expected = run_fifo(
+        proposals,
+        REVIEWERS,
+        span=span(0, 60),
+        service_seconds=2,
+        abandonment=abandonment,
+        bypass=ReviewBypass(1, 0),
+        root_seed=seed,
+        measurement=window,
+        merge_queue=policy,
+    )
+    plain = replace(policy, flake_probability=0, max_build_attempts=3)
+    result = run_integration(
+        draw_increments(proposals, abandonment, root_seed=seed, replication=0),
+        REVIEWERS,
+        span=span(0, 60),
+        workflow=replace(
+            bypassed(OneIncrementPerBatch()), gate="merge_queue", merge_queue=plain, friction=Friction(flaky())
+        ),
+        service_seconds=2,
+        root_seed=seed,
+        measurement=window,
+    )
+    assert result.merge_queue is not None and expected.merge_queue is not None
+    assert result.merge_queue.builds == expected.merge_queue.builds
+    # Entries of one moment can be listed in another order.
+    assert set(result.merge_queue.visits) == set(expected.merge_queue.visits)
+    assert result.metrics is not None and expected.metrics is not None and expected.metrics.merge_queue is not None
+    undeclared = Metric(None, "no_declared_conflicts")
+    assert result.metrics.merge_queue == replace(expected.metrics.merge_queue, merge_conflict_ejections=undeclared)
+
+
+@pytest.mark.property
+@settings(deadline=None)
 @given(arrivals, patience, st.integers(0, 999), rules, st.integers(0, 6))
 def test_every_increment_ends_exactly_once(
     proposals: tuple[PullRequest, ...], abandonment: Abandonment | None, seed: int, rule: PackagingRule, delay: int
@@ -1345,6 +1822,22 @@ def test_packaging_does_not_change_which_work_fails(
         visits = max(m.review_visit_count for m in members)
         assert batch.review_visit_count == visits
         assert batch.verification_count == visits + max(m.verification_count - m.review_visit_count for m in members)
+
+
+def test_no_queue_changes_which_work_fails() -> None:
+    increments = [work(f"x{index:02}", index) for index in range(24)]
+    settings: Any = {"loops": RevisionLoops(100, 50, 0.4, 0, 0), "until": 900_000}
+    alone = simulate(*increments, rule=OneIncrementPerBatch(), workflow=direct, **settings)
+    failures = {batch.batch.batch_id: batch.verification_count - 1 for batch in alone.batches}
+    for isolation in ("bisect", "oracle_isolation"):
+        # Flakes, exhausted retries and conflicts send batches around again without another failure.
+        workflow = rubbing(Friction(flaky(), conflicting()), queued(direct, max_group_size=4, isolation=isolation))
+        for rule in (OneIncrementPerBatch(), pairs(3)):
+            result = simulate(*increments, rule=rule, workflow=workflow, **settings)
+            ejections = Counter(visit[0] for visit in visits(result) if visit[-1] == "member_failure")
+            for batch in result.batches:
+                assert ejections[batch.batch.batch_id] == max(failures[i.increment_id] for i in batch.increments)
+            assert sum(len(batch.increments) for batch in result.batches) == 24
 
 
 @pytest.mark.parametrize("workflow", [pull_requests, direct])

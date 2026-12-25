@@ -131,7 +131,8 @@ class MergeQueueMetrics:
     builds_per_merge: Metric
     new_group_builds: int
     bisect_builds: int
-    flaky_retry_builds: int
+    # This one and the conflicts and exhausted retries below have a reason if batches do not declare such friction.
+    flaky_retry_builds: int | Metric
     member_left_builds: int
     earlier_ejection_builds: int
     # Members of the first build of each group: one sample per new_group build.
@@ -139,8 +140,8 @@ class MergeQueueMetrics:
     group_size_median: Metric
     group_size_p95: Metric
     member_failure_ejections: int
-    merge_conflict_ejections: int
-    retry_exhausted_ejections: int
+    merge_conflict_ejections: int | Metric
+    retry_exhausted_ejections: int | Metric
     abandoned_ejections: int
     superseded_ejections: int
     # Every entry in the queue: waiting, building, or passed behind an earlier group.

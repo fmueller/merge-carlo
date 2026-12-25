@@ -455,6 +455,8 @@ class Summary(Contract):
             or batched - {scenario for _, scenario in units}
         ):
             raise ValueError("integration settings need one entry per scenario that counts batches")
+        if {item.scenario for item in self.integration_policies if item.gate == "merge_queue"} != batched & set(queued):
+            raise ValueError("the gate merge_queue and the settings of its queue need each other")
         curved = {
             item.scenario
             for item in self.integration_policies
@@ -472,6 +474,13 @@ class Summary(Contract):
                 stats.defined for stats in (pair.absolute, pair.relative, *counted)
             ):
                 raise ValueError("runs that count different units cannot be compared by count")
+            if "batch" in (units[first], units[second]) and any(
+                stats.defined for name, stats in pair.other_measures.items() if name.startswith("merge_queue.")
+            ):
+                raise ValueError("queue entries that are batches cannot be compared")
+            attempts = pair.other_measures.get("friction.attempts_per_integrated_increment")
+            if units[first] != units[second] and {first[1], second[1]} <= set(queued) and attempts and attempts.defined:
+                raise ValueError("attempts of queued batches and of queued pull requests cannot be compared")
         return self
 
     @model_validator(mode="after")
@@ -585,6 +594,14 @@ def _batched(summary: Summary) -> set[str]:
     return {item.scenario for item in summary.integration_policies}
 
 
+def _queued_batches(summary: Summary) -> set[str]:
+    return {item.scenario for item in summary.integration_policies if item.gate == "merge_queue"}
+
+
+def _queued_pull_requests(summary: Summary) -> set[str]:
+    return {item.scenario for item in summary.merge_queues} - _queued_batches(summary)
+
+
 def _pull_request_runs(summary: Summary) -> list[tuple[str, str]]:
     batched = _batched(summary)
     return list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario not in batched))
@@ -640,7 +657,7 @@ def _clocks(summary: Summary) -> str:
             " With a merge queue, the time after the first review start also includes the time in that queue, and "
             "author response also covers fixes after an ejection for a failure or conflict. The queue waits in this "
             "table are waits for a reviewer."
-            if summary.merge_queues
+            if _queued_pull_requests(summary)
             else ""
         )
         + "\n\n| Assumption | Scenario | Population | Clock | Median | p95 | Sample size per run | Undefined runs |\n"
@@ -741,24 +758,47 @@ def _merge_queue(summary: Summary) -> str:
         return ""
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
     queued = {item.scenario for item in summary.merge_queues}
+    batches = _queued_batches(summary)
     runs = dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario in queued)
 
+    def cell(key: tuple[str, str, str]) -> str:
+        assumption, scenario, metric = key
+        if scenario in batches and metric == "all_work.merges":
+            metric = "integration.integrated_batches"
+        return _reasoned_cell(rows, (assumption, scenario, metric))
+
     def table(*columns: tuple[str, str]) -> str:
-        return _run_table(runs, columns, lambda key: _reasoned_cell(rows, key))
+        return _run_table(runs, columns, cell)
 
     return (
-        "\n\n### Merge queue\n\n" + _trunk_breakage(summary) + "Only runs with a merge queue have these measures. "
+        "\n\n### Merge queue\n\n"
+        + _trunk_breakage(summary)
+        + (
+            "**In a run with an integration policy, an entry is a batch.** The builds of the queue are its only "
+            "verification. A batch can hold several increments, so do not compare counts or times per entry with a "
+            "queue of pull requests, or of batches that are packaged differently. Compare the time from ready to "
+            "integration instead. A build repeated because an increment left its batch counts under member left, and "
+            "a batch counts as abandoned when its last increment leaves. Checks per merge have no value, because a "
+            "batch has no checks outside the queue. Its failures come from the assumption set, and its conflicts and "
+            "flakes from friction. What the scenario does not declare there has no value, which is not a zero.\n\n"
+            if batches
+            else ""
+        )
+        + "Only runs with a merge queue have these measures. "
         "An entry is one stay in the queue, so a pull request that returns after an ejection counts again. The cells "
         "give the median [5%, 95%] over the runs where a value is defined, and say how many runs have none.\n\n"
-        "| Scenario | Isolation | Maximum group size | Maximum concurrent builds | Build durations |\n"
-        "| --- | --- | --- | --- | --- |\n"
+        "| Scenario | Isolation | Maximum group size | Maximum concurrent builds | Build durations |"
+        f"{' Entries |' if batches else ''}\n"
+        f"| --- | --- | --- | --- | --- |{' --- |' if batches else ''}\n"
         + "\n".join(
             f"| {markdown(item.scenario)} | {_isolation(item.isolation)} | {item.max_group_size} | "
             f"{item.max_concurrent_builds} | {'vary' if item.build_durations_vary else 'constant'} |"
+            + (f" {'batches' if item.scenario in batches else 'pull requests'} |" if batches else "")
             for item in summary.merge_queues
         )
-        + "\n\nTimes are in seconds. Enqueue to merge covers entries that merge in the window; ready-to-merge time "
-        "above also includes everything before the last enqueue. Enqueue to group start covers entries whose group "
+        + "\n\nTimes are in seconds. Enqueue to merge covers entries that merge in the window; "
+        + ("the time from ready to merge or integration" if batches else "ready-to-merge time above")
+        + " also includes everything before the last enqueue. Enqueue to group start covers entries whose group "
         "starts in the window, whatever happens to them later. An entry ejected for a conflict counts, because it "
         "leaves when its group starts. Entries left at the end have no time to merge, and "
         "those still waiting no time to start, so a growing queue can show short times.\n\n"
@@ -780,7 +820,9 @@ def _merge_queue(summary: Summary) -> str:
             ("Entries left at the end", "merge_queue.censored_entries"),
         )
         + "\n\nBuilds count if they start in the window. In every run, the five causes add up to all builds. An "
-        "earlier ejection is any departure without a merge from an earlier group; if the restarted group then "
+        "earlier ejection is any departure without a merge from an earlier group"
+        + (", or an increment that left a batch in it" if batches else "")
+        + "; if the restarted group then "
         "bisects, its halves count under bisect. Builds per merge divides all builds, also those for entries that "
         "never merge, by the merges in the window; builds for entries left at the end raise it too. Checks per merge "
         "is the mean number of verification attempts of the pull requests merged in the window; group builds are not "
@@ -805,8 +847,9 @@ def _merge_queue(summary: Summary) -> str:
             ("Group size, 95%", "merge_queue.group_size_p95"),
         )
         + "\n\nEvery entry that leaves in the window either merges or is ejected for one of these reasons. "
-        "Superseded is always zero, because no queued pull request gets a new revision in this model. Failures, "
-        "conflicts and exhausted retries are also always zero in a scenario that leaves their probability at zero, "
+        "Superseded is always zero, because no queued pull request gets a new revision in this model. "
+        + ("For pull requests, failures, " if batches else "Failures, ")
+        + "conflicts and exhausted retries are also always zero in a scenario that leaves their probability at zero, "
         "the default; resolved-scenarios.json has the values.\n\n"
         + table(
             ("Merged", "all_work.merges"),
@@ -886,6 +929,8 @@ def _integration(summary: Summary) -> str:
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
     runs = list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows))
     batch_runs = [run for run in runs if run[1] in _batched(summary)]
+    gate = "gate, merge queue, " if _queued_batches(summary) else ""
+    friction = ", friction" if any(item.friction for item in summary.integration_policies) else ""
 
     def table(shown: list[tuple[str, str]], *columns: tuple[str, str]) -> str:
         return _run_table(shown, columns, lambda key: _reasoned_cell(rows, key))
@@ -898,11 +943,12 @@ def _integration(summary: Summary) -> str:
         "request in a run without an integration policy. Integration is the moment a batch reaches trunk in the "
         "model. It is neither a deployment nor a release.\n\n"
         "short&#95;lived&#95;pull&#95;request and long&#95;lived&#95;pull&#95;request are names for the packaging "
-        "declared here, and differ in nothing else. With the same packaging, review and bypass they give the same "
+        f"declared here, and differ in nothing else. With the same packaging, {gate}review{friction} and bypass they "
+        "give the same "
         + ("integration results. " if _deploying(summary) else "results. ")
         + (
             "direct&#95;to&#95;trunk has no pull-request branch, and so no branch lifetime. With the same packaging, "
-            "review and bypass it integrates work at the same times as they do. "
+            f"{gate}review{friction} and bypass it integrates work at the same times as they do. "
             if any(item.policy == "direct_to_trunk" for item in summary.integration_policies)
             else ""
         )
@@ -916,6 +962,14 @@ def _integration(summary: Summary) -> str:
             f"| {markdown(item.scenario)} | {markdown(item.policy)} | {markdown(item.gate)} | "
             f"{_review(item)} | {_packaging(item)} |"
             for item in summary.integration_policies
+        )
+        + (
+            "\n\nWith the gate merge&#95;queue, a batch enters the merge queue above instead of being verified on its "
+            "own. A blocking review comes before the queue, also again after a failure or conflict in it. The "
+            "verification time of an assumption set and its limit of verification attempts have no effect on such a "
+            "batch; the build times and limits of the queue apply."
+            if _queued_batches(summary)
+            else ""
         )
         + (
             "\n\nA review bypass means that no human review is scheduled for a batch, before or after it integrates, "
@@ -984,15 +1038,24 @@ def _post_integration_review(summary: Summary) -> str:
         return ""
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
     runs = list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario in scenarios))
+    queued = scenarios & _queued_batches(summary)
 
     def table(*columns: tuple[str, str]) -> str:
         return _run_table(runs, columns, lambda key: _reasoned_cell(rows, key))
 
     return (
         "\n\n### Review after integration\n\n"
-        "These runs integrate a batch as soon as its verification passes. The batch then creates one review item, "
+        "These runs integrate a batch as soon as its verification passes"
+        + (", or when it merges from its merge queue" if queued else "")
+        + ". The batch then creates one review item, "
         "which waits for a reviewer other than its author. Integration here does not mean that anyone reviewed the "
-        "work. A batch integrates earlier than with blocking review, but its one review is still due.\n\n"
+        "work. "
+        + (
+            "A batch does not wait for its review"
+            if _queued_batches(summary)
+            else "A batch integrates earlier than with blocking review"
+        )
+        + ", but its one review is still due.\n\n"
         "Remediation after a post-integration finding is not modeled. A finding is counted, but it causes no rework, "
         "no second review and no change to the integration, so its cost and time are missing from every result of "
         "these runs. A finding is an assumed review outcome, not a defect.\n\n"
@@ -1164,7 +1227,16 @@ def _friction(summary: Summary) -> str:
         "up to the declared number of attempts. If the last one flakes, the batch returns after the rework delay. A "
         "conflict is checked when a batch would integrate. The batch then waits for the conflict delay, which replaces "
         "the rework delay, and is verified again. With blocking review it is also reviewed again.\n\n"
-        "All values in this table are declared inputs, with their source in model-card&#46;json. merge-carlo assumes "
+        + (
+            "With the gate merge&#95;queue, the builds of the queue take the place of attempts. One build can verify "
+            "several batches, so attempts are not counted here; see the builds under Merge queue. A build without a "
+            "failing batch can flake, with the highest probability of its batches. If the retries run out, its "
+            "batches return to the end of the queue at once. A conflict is checked when the group of a batch "
+            "starts.\n\n"
+            if _queued_batches(summary)
+            else ""
+        )
+        + "All values in this table are declared inputs, with their source in model-card&#46;json. merge-carlo assumes "
         "no values and no relationship of its own. Delays are elapsed seconds. They are not active effort for "
         "verification or for solving a conflict, and use no reviewer time. A curve is a straight line between its "
         "points and keeps the nearest value outside them.\n\n"
@@ -1185,7 +1257,14 @@ def _friction(summary: Summary) -> str:
         "increment is the mean number of attempts that an increment went through until it integrated, also before "
         "the window. An attempt covers a whole batch, so this is not the number of attempts that ran. The cells give "
         "the median [5%, 95%] over the runs where a value is defined. A run that does not declare flaky "
-        "verification or conflicts has no value for them, which is not a zero.\n\n"
+        "verification or conflicts has no value for them, which is not a zero."
+        + (
+            " With the gate merge&#95;queue, attempts per integrated increment is the mean number of builds with a "
+            "result that included the batch of an increment. Such a build can repeat because of another batch."
+            if _queued_batches(summary)
+            else ""
+        )
+        + "\n\n"
         + table(
             ("Attempts finished", "friction.finished_attempts"),
             ("With a failing increment", "friction.failed_attempts"),
@@ -1194,7 +1273,15 @@ def _friction(summary: Summary) -> str:
             ("Attempts in progress at the end", "friction.unfinished_attempts_end"),
             ("Attempts per integrated increment, mean", "friction.attempts_per_integrated_increment"),
         )
-        + "\n\nEvery conflict check in the window ends in a conflict or in an integrated batch. Conflict delay adds up "
+        + (
+            "\n\nWith the gate direct&#95;verification, every conflict check in the window ends in a conflict or in an "
+            "integrated batch. With the gate merge&#95;queue, a batch that passes the check can still be "
+            "abandoned or open at the end, and is not checked again if it returns. Conflicts and integrated batches "
+            "then do not add up to the checks"
+            if _queued_batches(summary)
+            else "\n\nEvery conflict check in the window ends in a conflict or in an integrated batch"
+        )
+        + ". Conflict delay adds up "
         "the seconds of the window that batches spend in a delay, also batches that never integrate. The mean per "
         "integrated increment covers the whole delay of its batch, also before the window. Work that is still open is "
         "missing from both means, so high friction can show low ones.\n\n"
@@ -1321,10 +1408,18 @@ def _integration_comparisons(summary: Summary) -> str:
             + (
                 " In a run with a merge queue, attempts are the checks of a pull request outside the queue, including "
                 "those after an ejection. Group builds and their flaky retries are not among them."
-                if compared & {item.scenario for item in summary.merge_queues}
+                if compared & _queued_pull_requests(summary)
                 else ""
             )
             if frictional & compared
+            else ""
+        )
+        + (
+            " Queue times and builds are not compared if an entry is a batch, because batches differ in size. In a run "
+            "with the gate merge&#95;queue, attempts per integrated increment are the builds with a result that "
+            "included its batch. They do not compare with a run of pull requests that has a queue, whose builds are "
+            "not counted."
+            if compared & _queued_batches(summary)
             else ""
         )
         + _extrapolated(summary, (side for pair in pairs for side in pair.sides))
@@ -1368,8 +1463,20 @@ def _queue_comparisons(summary: Summary) -> str:
         + "Isolation of failing members: "
         + "; ".join(f"{_isolation(rule)} in {named(items)}" for rule, items in rules.items() if items)
         + ". Both rules know whether a red build flaked or has a failing member. A real queue cannot tell, so both can "
-        "understate time and builds. With flaky builds, runs that group entries differently can also see different "
-        "failures.\n\n"
+        "understate time and builds."
+        + (
+            " With flaky builds, runs that group entries differently can also see different failures."
+            if _queued_pull_requests(summary)
+            else ""
+        )
+        + (
+            " Batches share the random draws for the failures and conflicts of their increments, whatever the "
+            "grouping, packaging or gate. The same increments fail or conflict only where the probabilities are also "
+            "the same. A curve can give each run another one."
+            if _queued_batches(summary)
+            else ""
+        )
+        + "\n\n"
         + (
             f"Build durations vary in {named(varying)}. Runs with different group sizes mostly draw different "
             "durations, so one paired run can favor either size by chance. Compare them over many replications.\n\n"
@@ -1429,7 +1536,7 @@ def _comparisons(summary: Summary) -> str:
             for pair in pairs
             for measure, stats in pair.other_measures.items()
             if not measure.startswith(("integration.", "friction.", "pipeline."))
-            and (summary.merge_queues or not measure.startswith("merge_queue."))
+            and (_queued_pull_requests(summary) or not measure.startswith("merge_queue."))
         )
     )
 
@@ -1658,6 +1765,12 @@ def render_report(
             "Scenarios with an integration policy take batches through the same checks. Every batch that is reviewed "
             "uses the same review queue and duty. "
             if summary.integration_policies
+            else ""
+        )
+        + (
+            "With the gate merge&#95;queue, the builds of the queue are the only automated verification of a batch, "
+            "and a blocking review comes before them. "
+            if _queued_batches(summary)
             else ""
         )
         + (

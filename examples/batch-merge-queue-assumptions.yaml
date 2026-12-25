@@ -1,0 +1,14 @@
+# Every number in this file is invented. It belongs to batch-merge-queue.yaml.
+schema_version: 1
+assumptions:
+  - name: base
+    active_service: {kind: lognormal, median_seconds: 900, sigma: 0.4}
+    loops:
+      # Only for the gate direct_verification. In a merge queue, build_seconds takes its place.
+      verification_seconds: 1800
+      # The wait after a failure and after requested changes, with either gate.
+      author_response_seconds: 7200
+      # For each increment, with either gate.
+      verification_failure_probability: 0.05
+      first_change_probability: 0.2
+      repeat_change_probability: 0.1

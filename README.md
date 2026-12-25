@@ -162,7 +162,8 @@ between approval and merge, and compare
 or [review before integration with review after it](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#choose-when-work-is-reviewed)
 over the same work. A scenario that integrates work this way can also follow it through a
 [deployment pipeline](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-a-deployment-pipeline)
-to production, or add [flaky verification and merge conflicts](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-verification-retries-and-conflicts).
+to production, add [flaky verification and merge conflicts](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-verification-retries-and-conflicts),
+or send its batches through a [merge queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#put-batches-through-a-merge-queue).
 
 Export the assumption and scenario schemas before authoring configuration:
 
