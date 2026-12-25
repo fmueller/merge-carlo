@@ -28,6 +28,7 @@ Report the full trade-off across integration policies from saved artifacts and c
 - Every cross-gate comparison shows the trunk-breakage limitation. Integration is never called deployment or release, and deployment is never called user-visible.
 - Reversals across assumption sets carry a measurement recommendation, not a policy ranking.
 - Reports render without rerunning a simulation.
+- A shipped example shows review debt that grows, with its age. With the small v0.1.1 fixture model, `examples/review-policies.yaml` shows a debt of zero in every scenario.
 
 ## Verification Notes
 
