@@ -2292,11 +2292,143 @@ def test_pipelines_deploy_the_same_integrations_at_other_times(tmp_path: Path) -
     assert "no rollback, no runner capacity and no feature activation" in limits
 
 
+def test_friction_reaches_the_saved_measures_and_the_report(tmp_path: Path) -> None:
+    text = f"""  - name: plain
+    integration: &single{SINGLE}
+  - name: conflicting
+    integration: *single
+    friction:
+      conflicts:
+        probability: {CURVE}
+        delay_seconds: [1200]
+        basis: {{delay_seconds: proxy}}
+  - name: idle
+    integration: *single
+    friction:
+      retries: {{flake_probability: 0, max_attempts: 1}}
+      conflicts: {{probability: 0}}
+  - name: trunk
+    integration: &trunk {{<<: *single, policy: direct_to_trunk, review: continuous_post_integration_review}}
+    pipeline: {{{DEPLOY}}}
+    friction:
+      conflicts:
+        probability: {{input: intervening_integrations, points: [{{at: 0, value: 0}}, {{at: 0.5, value: 0}}]}}
+  - name: truncated
+    integration: *trunk
+    friction:
+      retries:
+        flake_probability:
+          input: batch_size
+          points: [{{at: 1, value: 1}}, {{at: 2, value: 1}}, {{at: 3, value: 1}}]
+          fit:
+            evidence: study
+            training_cutoff: 2026-01-01T00:00:00Z
+            holdout_end: "2026-02-01T00:00:00Z"
+            holdout_status: pass
+        max_attempts: 3
+        basis: {{flake_probability: observed, max_attempts: proxy}}
+  - name: queue
+    merge_queue: {{build_seconds: [600]}}
+comparisons:
+  - {{run: {{assumption: base, scenario: conflicting}}, compared_with: {{assumption: base, scenario: idle}}}}
+  - {{run: {{assumption: base, scenario: conflicting}}, compared_with: {{assumption: base, scenario: baseline}}}}
+  - {{run: {{assumption: base, scenario: plain}}, compared_with: {{assumption: base, scenario: idle}}}}
+"""
+    out = tmp_path / "out"
+    args = batch_args(tmp_path, out, text, seconds=(84_900, 85_100, 90_000, 171_600))
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    summary = json.loads((out / "summary.json").read_text())
+    rows = {(row["scenario"], row["metric"]): row for row in summary["rows"]}
+
+    def medians(scenario: str, *names: str) -> list[float | None]:
+        return [rows[scenario, f"friction.{name}"]["summary"]["median"]["value"] for name in names]
+
+    # Each batch is verified for 600 seconds, reviewed for 300, and conflicts once: at 85800, 86100, 90900 and 172500.
+    # It is verified again after 1200 seconds. The window is 86400-172800.
+    attempts = ("finished_attempts", "failed_attempts", "unfinished_attempts_end", "attempts_per_integrated_increment")
+    conflicts = ("conflicts", "conflict_delay_seconds", "conflict_delay_per_integrated_increment")
+    # Attempts end at 87600, 87900, 90600, 92700 and 172200.
+    assert medians("conflicting", *attempts) == [5, 0, 0, 2]
+    # The delays have 600, 900, 1200 and 300 seconds in the window, and the last one is unfinished.
+    assert medians("conflicting", *conflicts, "conflict_delays_unfinished_end") == [2, 3000, 1200, 1]
+    # Only the second batch is checked within the range, at an age of exactly 1000. All later checks are beyond it.
+    assert medians("conflicting", "curve_values", "extrapolated_values") == [7, 6]
+    assert medians("idle", "flaky_retries", *conflicts) == [0, 0, 0, 0]
+    # What a scenario does not declare has a reason instead of a zero.
+    for scenario, name, reason in (
+        ("conflicting", "flaky_retries", "no_flaky_verification"),
+        ("plain", "conflicts", "no_declared_conflicts"),
+        ("idle", "extrapolated_values", "no_response_curve"),
+        ("baseline", "finished_attempts", "no_integration_policy"),
+        ("truncated", "finished_attempts", "engine_truncated"),
+    ):
+        assert rows[scenario, f"friction.{name}"]["undefined_reasons"] == {reason: 2}
+    # Friction that never occurs changes nothing else.
+    for (scenario, name), row in rows.items():
+        if scenario == "plain" and not name.startswith("friction."):
+            assert row["summary"] == rows["idle", name]["summary"]
+    # Deployed at 86100, 86700 and 91200, and a run that would end at the horizon.
+    assert rows["trunk", "pipeline.deployed_increments"]["summary"]["median"]["value"] == 2
+    assert summary["curve_uses"] == [
+        {"schema_version": 1, "assumption": "base", "scenario": "conflicting", "values": 14, "extrapolated": 12}
+        | {"extrapolated_replications": 2},
+        {"schema_version": 1, "assumption": "base", "scenario": "truncated", "values": 0, "extrapolated": 0}
+        | {"extrapolated_replications": 0},
+        # The first batch integrates at 85500, while the second is verified from 85100 to 85700. No others overlap.
+        {"schema_version": 1, "assumption": "base", "scenario": "trunk", "values": 8, "extrapolated": 2}
+        | {"extrapolated_replications": 2},
+    ]
+    assert "friction_curve_extrapolated" in summary["limitations"]
+
+    with_baseline, with_idle, _ = summary["comparisons"]
+    delay, count = (f"friction.{name}" for name in (conflicts[-1], attempts[-1]))
+    assert with_idle["other_measures"][delay]["median"]["value"] == 1200
+    # A pull request is one increment, and its checks are its attempts.
+    assert with_baseline["other_measures"][count]["median"]["value"] == 1
+    assert with_baseline["undefined_reasons"][delay] == {"no_integration_policy": 2}
+
+    resolved = json.loads((out / "resolved-scenarios.json").read_text())["experiment"]["scenarios"]
+    declared = {item["name"]: item["integration"].get("friction") for item in resolved if "integration" in item}
+    assert declared["plain"] is None and declared["conflicting"]["conflicts"]["delay_seconds"] == [1200]
+    card = json.loads((out / "model-card.json").read_text())["friction_provenance"]
+    assert set(card) == {"conflicting", "idle", "trunk", "truncated"}
+    assert card["conflicting"] == {"conflicts": {"probability": "assumed", "delay_seconds": "proxy"}}
+    assert card["idle"]["conflicts"] == {"probability": "assumed"}
+    assert card["truncated"] == {"retries": {"flake_probability": "observed", "max_attempts": "proxy"}}
+    traces = {row["scenario"]: row["diagnostics"][1] for row in map(json.loads, (out / "traces.jsonl").open())}
+    assert "friction" not in traces["plain"]
+    assert [value["extrapolated"] for value in traces["conflicting"]["friction"]["curve_values"]].count(False) == 1
+
+    report = html.unescape((out / "report.md").read_text())
+    sections = {part.splitlines()[0]: part for part in re.split(r"\n##+ ", report)}
+    friction = sections["Verification retries and conflicts"]
+    event = "not evidence of a defect or a measure of developer productivity"
+    assert event in friction and event in sections["Comparisons with an integration policy"]
+    assert (
+        "| conflicting | not modeled | not modeled | 0 to 1, curve over branch_age_seconds from 1000 to 1001 | 1200 |"
+        in friction
+    )
+    assert "| base | conflicting | 14 | **12** | 2 |" in friction
+    assert "| base | truncated | 0 | 0 | 0 |" in friction
+    assert "| truncated | 1, curve over batch_size from 1 to 3; fitted, as declared | 3 |" in friction
+    assert "| base | plain | 5 " not in friction and "| base | baseline |" not in friction
+    compared = sections["Comparisons with an integration policy"]
+    assert "**Some of these results are extrapolated.**" in compared
+    assert "a merge queue, attempts" not in compared
+    # The runs of trunk are extrapolated too, but not compared.
+    assert "base / conflicting (12 of 14 values)." in compared and "base / trunk" not in compared
+    assert f"| base | conflicting | base / idle | {delay} (seconds) | 1200 [1200, 1200]; 2/2" in compared
+    undefined = next(line for line in compared.splitlines() if f"base / baseline | {delay} " in line)
+    assert undefined.endswith("0/2 defined | no_integration_policy: 2 |")
+
+
 def test_comparing_a_batch_with_a_merge_queue_shows_both_limitations(tmp_path: Path) -> None:
     text = f"""  - name: queue
     merge_queue: {{build_seconds: [600]}}
   - name: short
-    integration:{SINGLE}comparisons:
+    integration:{SINGLE}    friction: {{conflicts: {{probability: 0}}}}
+comparisons:
   - {{run: {{assumption: base, scenario: short}}, compared_with: {{assumption: base, scenario: queue}}}}
 """
     result = CliRunner().invoke(app, batch_args(tmp_path, tmp_path / "out", text))
@@ -2307,6 +2439,7 @@ def test_comparing_a_batch_with_a_merge_queue_shows_both_limitations(tmp_path: P
         assert "Trunk breakage is not modeled, with or without a merge queue." in section
         assert "Trunk breakage is not modeled: a batch" in section
     assert "| base | short |" not in report.split("### Merge queue\n")[1].split("\n#")[0]
+    assert "In a run with a merge queue, attempts are the checks of a pull request outside the queue" in report
     # The queue delays the merge by 600 seconds, and the batch has no queue.
     assert "| base | short | base / queue | integration.ready_to_integration_median (seconds) | -600 " in report
     assert "No comparison has pull requests on both sides." in report
@@ -2376,12 +2509,18 @@ DEPLOY = (
     "trigger: per_integration, duration_seconds: [600], increment_failure_probability: 0, flake_probability: 0, "
     "max_run_attempts: 1, fix_forward_seconds: 0"
 )
+CURVE = "{input: branch_age_seconds, points: [{at: 1000, value: 1}, {at: 1001, value: 0}]}"
 
 
 @pytest.mark.parametrize(
     ("start", "scenario", "message"),
     [
         ("2026-09-08", f"    pipeline: {{{DEPLOY}}}\n", "pipeline deploys what an integration policy integrates"),
+        (
+            "2026-09-08",
+            "    friction: {conflicts: {probability: 0.5}}\n",
+            "friction acts on the batches of an integration policy, so this scenario also needs integration",
+        ),
         (
             "2026-03-30",  # the time falls in the warm-up
             f"    integration:{SINGLE}    pipeline: {{<<: {{{DEPLOY}}}, trigger: scheduled, "
@@ -2390,7 +2529,7 @@ DEPLOY = (
         ),
     ],
 )
-def test_a_pipeline_that_cannot_run_is_rejected_before_anything_runs(
+def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: str, scenario: str, message: str
 ) -> None:
     args = batch_args(tmp_path, tmp_path / "new" / "out", f"  - name: deployed\n{scenario}")
@@ -2443,6 +2582,49 @@ def test_a_pipeline_that_cannot_run_is_rejected_before_anything_runs(
         ("", "origin_overrides: [{origin: ai, repeat_change_probability: 1}]", "'base' uses origin_overrides"),
         ("", "origin_overrides: [{origin: ai, repeat_change_probability: 0}]", None),
         (f"}}, pipeline: {{{DEPLOY}", "", None),
+        ("}, friction: {conflicts: {probability: 0.5}", "", None),
+        ("}, friction: {", "", "friction needs retries, conflicts or both"),
+        ("}, friction: {retries: {flake_probability: 0.5}", "", "friction.retries.max_attempts: Field required"),
+        ("}, friction: {conflicts: {probability: 2}", "", "friction.conflicts.probability.value: Input should be less"),
+        (
+            "}, friction: {conflicts: {probability: 1, delay_seconds: 9}",
+            "",
+            "delay_seconds.value: Value error, must be a",
+        ),
+        (
+            "}, friction: {conflicts: {probability: 1, basis: {delay_seconds: proxy}}",
+            "",
+            "basis names delay_seconds, which these conflicts do not set",
+        ),
+        (
+            f"}}, friction: {{conflicts: {{probability: {CURVE}, basis: {{probability: derived}}}}",
+            "",
+            "probability is a curve with the basis derived, so it was fitted from history; that is unsupported unless",
+        ),
+        (
+            f"}}, friction: {{conflicts: {{probability: {CURVE.replace('1001', '1000')}}}",
+            "",
+            "friction.conflicts.probability.curve: Value error, a curve needs at least two points in increasing order",
+        ),
+        *(
+            (
+                f"}}, friction: {{conflicts: {{probability: {CURVE[:-1]}, fit: {{evidence: study, "
+                f"holdout_status: pass, {dates}}}}}}}",
+                "",
+                f"probability.curve.fit.{wrong}: Value error, must be a date and time",
+            )
+            for wrong, dates in (
+                ("training_cutoff", "training_cutoff: 1700000000, holdout_end: 2026-02-01T00:00:00Z"),
+                ("training_cutoff", "training_cutoff: 1.7e+9, holdout_end: 2026-02-01T00:00:00Z"),
+                ("holdout_end", "training_cutoff: 2026-01-01T00:00:00Z, holdout_end: '1800000000'"),
+            )
+        ),
+        (
+            "policy: direct_to_trunk, review: continuous_post_integration_review}, "
+            f"friction: {{conflicts: {{probability: {CURVE}}}",
+            "",
+            "conflict_probability is a curve over branch_age_seconds, but direct_to_trunk has no branch",
+        ),
         (f"}}, pipeline: {{{DEPLOY}, fix_forward_seconds: null", "", "pipeline.fix_forward_seconds: Input should be"),
         ("}, pipeline: {trigger: per_integration", "", "pipeline.duration_seconds: Field required"),
         (

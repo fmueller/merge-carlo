@@ -1,0 +1,107 @@
+# Every number in this file is invented, and so is every relationship. Replace the batch limits, the friction and
+# the duty with your own before you read anything into the results.
+schema_version: 1
+execution:
+  observation_start: "2026-09-07T00:00:00"
+  horizon_days: 28
+  warmup_days: 14
+  root_seed: 42
+  replications: 100
+  calendars:
+    - name: review-duty
+      timezone: Europe/Berlin
+      windows:
+        - {name: monday, weekday: 0, start: "09:00:00", end: "12:00:00"}
+        - {name: tuesday, weekday: 1, start: "09:00:00", end: "12:00:00"}
+        - {name: wednesday, weekday: 2, start: "09:00:00", end: "12:00:00"}
+        - {name: thursday, weekday: 3, start: "09:00:00", end: "12:00:00"}
+        - {name: friday, weekday: 4, start: "09:00:00", end: "12:00:00"}
+  reviewers:
+    - {name: reviewer-a, calendar: review-duty}
+    - {name: reviewer-b, calendar: review-duty}
+scenarios:
+  - name: small-smooth
+    integration: &small
+      policy: short_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 3
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        basis: &invented
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+      gate: direct_verification
+      review: blocking_review
+  # The same probabilities and delays, whatever the size or age of a batch.
+  - name: small-fixed
+    integration: *small
+    friction: &fixed
+      retries:
+        flake_probability: 0.1
+        max_attempts: 3
+        basis: {flake_probability: synthetic, max_attempts: synthetic}
+      conflicts:
+        probability: 0.05
+        delay_seconds: [3600, 10800]
+        basis: {probability: synthetic, delay_seconds: synthetic}
+  - name: large-fixed
+    integration: &large
+      <<: *small
+      policy: long_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [4, 6, 8]
+        max_batch_size: 8
+        batch_age_seconds: [259200, 604800]
+        max_batch_age_seconds: 604800
+        basis: *invented
+    friction: *fixed
+  # Older branches conflict more often, up to five days. Without delay_seconds, a conflict takes the rework delay.
+  - name: small-by-age
+    integration: *small
+    friction: &by-age
+      conflicts:
+        probability:
+          input: branch_age_seconds
+          points:
+            - {at: 0, value: 0.01}
+            - {at: 86400, value: 0.05}
+            - {at: 432000, value: 0.2}
+        basis: {probability: synthetic}
+  - name: large-by-age
+    integration: *large
+    friction: *by-age
+  - name: trunk-smooth
+    integration: &trunk
+      <<: *small
+      policy: direct_to_trunk
+      review: continuous_post_integration_review
+  # Here friction depends on the size of a batch and on what has reached trunk since it opened.
+  - name: trunk-by-integrations
+    integration: *trunk
+    friction:
+      retries:
+        flake_probability:
+          input: batch_size
+          points: [{at: 1, value: 0.05}, {at: 3, value: 0.15}]
+        max_attempts: 2
+        basis: {flake_probability: synthetic, max_attempts: synthetic}
+      conflicts:
+        probability:
+          input: intervening_integrations
+          points: [{at: 0, value: 0}, {at: 6, value: 0.1}]
+        delay_seconds: [3600]
+        basis: {probability: synthetic, delay_seconds: synthetic}
+comparisons:
+  - run: {assumption: base, scenario: small-fixed}
+    compared_with: {assumption: base, scenario: small-smooth}
+  - run: {assumption: base, scenario: small-fixed}
+    compared_with: {assumption: base, scenario: large-fixed}
+  - run: {assumption: base, scenario: small-by-age}
+    compared_with: {assumption: base, scenario: large-by-age}
+  - run: {assumption: base, scenario: trunk-by-integrations}
+    compared_with: {assumption: base, scenario: trunk-smooth}

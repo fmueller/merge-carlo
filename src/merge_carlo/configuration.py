@@ -15,7 +15,9 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    Discriminator,
     Field,
+    Tag,
     ValidationError,
     WithJsonSchema,
     field_validator,
@@ -26,6 +28,17 @@ from merge_carlo.calibration import Basis, DurationDistribution, LognormalDurati
 from merge_carlo.simulation.calendars import WeeklySchedule, WeeklyTime
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import ReviewBypass
+from merge_carlo.simulation.friction import (
+    Conflicts,
+    ConflictsBasis,
+    CurveFit,
+    CurveInput,
+    CurvePoint,
+    FlakyVerification,
+    Friction,
+    ResponseCurve,
+    RetriesBasis,
+)
 from merge_carlo.simulation.integration import (
     IntegrationGate,
     IntegrationPolicy,
@@ -502,6 +515,142 @@ class PipelineConfig(_ConfigModel):
         )
 
 
+def _dated(value: object) -> object:
+    """Reject numbers, also quoted ones, which would be read as seconds since 1970."""
+    if isinstance(value, (int, float)) or (isinstance(value, str) and ":" not in value):
+        raise ValueError("must be a date and time with an offset, such as 2026-01-31T00:00:00Z")
+    return value
+
+
+_DateTime = Annotated[datetime, BeforeValidator(_dated)]
+
+
+class CurveFitConfig(_ConfigModel):
+    """Evidence for a curve that was fitted from history. It is saved and shown, but not checked against data."""
+
+    evidence: str = Field(min_length=1, max_length=1_000, description="Where the curve comes from.")
+    training_cutoff: _DateTime = Field(description="End of the history that the curve was fitted to, with an offset.")
+    holdout_end: _DateTime = Field(description="End of the later history that it was tested on, with an offset.")
+    holdout_status: Literal["pass", "fail", "insufficient_evidence"] = Field(description="Only pass is accepted.")
+
+
+class CurvePointConfig(_ConfigModel):
+    at: float = Field(strict=True, ge=0, allow_inf_nan=False)
+    value: float = Field(strict=True, ge=0, allow_inf_nan=False)
+
+
+class ResponseCurveConfig(_ConfigModel):
+    """Straight lines between the points. Outside them, the nearest point applies and counts as extrapolated."""
+
+    input: CurveInput
+    points: tuple[CurvePointConfig, ...] = Field(
+        min_length=2, max_length=1_000, description="In increasing order of at. The first and last bound the range."
+    )
+    fit: CurveFitConfig | None = Field(
+        default=None, description="Required if the basis is observed, derived or proxy, and only then."
+    )
+
+    @model_validator(mode="after")
+    def usable(self) -> Self:
+        self.curve()  # here, so that the error names the parameter
+        return self
+
+    def curve(self) -> ResponseCurve:
+        return ResponseCurve(
+            self.input,
+            tuple(CurvePoint(point.at, point.value) for point in self.points),
+            None if self.fit is None else CurveFit(**self.fit.model_dump()),
+        )
+
+
+def _curve_or_value(value: object) -> str:
+    return "curve" if isinstance(value, (dict, ResponseCurveConfig)) else "value"
+
+
+type _Curve = Annotated[ResponseCurveConfig, Tag("curve")]
+type _ProbabilityOrCurve = Annotated[
+    Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False), Tag("value")] | _Curve,
+    Discriminator(_curve_or_value),
+]
+type _DurationsOrCurve = Annotated[
+    Annotated[
+        tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...],
+        Field(min_length=1, max_length=100_000),
+        BeforeValidator(_listed),
+        Tag("value"),
+    ]
+    | _Curve,
+    Discriminator(_curve_or_value),
+]
+
+
+def _declared[T](value: T | ResponseCurveConfig) -> T | ResponseCurve:
+    return value.curve() if isinstance(value, ResponseCurveConfig) else value
+
+
+class RetriesConfig(_ConfigModel):
+    """Flaky verification. A flaky attempt is repeated at once for the full verification time."""
+
+    flake_probability: _ProbabilityOrCurve = Field(
+        description="For each attempt of a batch in which no increment fails."
+    )
+    max_attempts: int = Field(strict=True, ge=1, description="First attempt of a verification and its flaky retries.")
+    basis: dict[Literal["flake_probability", "max_attempts"], Basis] = Field(
+        default={}, description="Where the declared values come from. A parameter left out is assumed."
+    )
+
+
+class ConflictsConfig(_ConfigModel):
+    """Conflicts with trunk, checked when a batch would integrate."""
+
+    probability: _ProbabilityOrCurve = Field(description="For each increment of the batch.")
+    delay_seconds: _DurationsOrCurve | None = Field(
+        default=None,
+        description="Elapsed time from a conflict until the rebased batch can be verified, as equally likely values or "
+        "a curve. It replaces author_response_seconds. Leave out to use that. It is not active effort.",
+    )
+    basis: dict[Literal["probability", "delay_seconds"], Basis] = Field(
+        default={}, description="Where the declared values come from. A parameter left out is assumed."
+    )
+
+    @model_validator(mode="after")
+    def basis_of_declared_values(self) -> Self:
+        if "delay_seconds" in self.basis and self.delay_seconds is None:
+            raise ValueError("basis names delay_seconds, which these conflicts do not set")
+        return self
+
+
+class FrictionConfig(_ConfigModel):
+    """Verification retries and conflicts of batches. Neither has a default, and one left out is not modeled."""
+
+    retries: RetriesConfig | None = None
+    conflicts: ConflictsConfig | None = None
+
+    def friction(self) -> Friction:
+        """Resolve the assumptions; an unsupported curve raises ValueError."""
+        retries, conflicts = self.retries, self.conflicts
+        return Friction(
+            None
+            if retries is None
+            else FlakyVerification(
+                _declared(retries.flake_probability),
+                retries.max_attempts,
+                RetriesBasis(
+                    retries.basis.get("flake_probability", "assumed"), retries.basis.get("max_attempts", "assumed")
+                ),
+            ),
+            None
+            if conflicts is None
+            else Conflicts(
+                _declared(conflicts.probability),
+                _declared(conflicts.delay_seconds),
+                ConflictsBasis(
+                    conflicts.basis.get("probability", "assumed"), conflicts.basis.get("delay_seconds", "assumed")
+                ),
+            ),
+        )
+
+
 class ScenarioEntryConfig(_ConfigModel):
     name: str = Field(min_length=1)
     demand: DemandConfig | None = None
@@ -514,6 +663,9 @@ class ScenarioEntryConfig(_ConfigModel):
     )
     pipeline: PipelineConfig | None = Field(
         default=None, description="Needs integration. Leave out to model no deployment."
+    )
+    friction: FrictionConfig | None = Field(
+        default=None, description="Needs integration. Leave out to model neither flaky verification nor conflicts."
     )
 
     @model_validator(mode="after")
@@ -534,6 +686,11 @@ class ScenarioEntryConfig(_ConfigModel):
                 "pipeline deploys what an integration policy integrates, so this scenario also needs integration; "
                 "one_increment_per_batch packages every pull request on its own"
             )
+        if workflow is None and self.friction is not None:
+            raise ValueError(
+                "friction acts on the batches of an integration policy, so this scenario also needs integration; "
+                "one_increment_per_batch packages every pull request on its own"
+            )
         if workflow is not None:
             if self.merge_queue is not None and workflow.gate != "merge_queue":
                 raise ValueError(f"merge_queue cannot be combined with the integration gate {workflow.gate}")
@@ -544,7 +701,10 @@ class ScenarioEntryConfig(_ConfigModel):
         return None if self.bypass is None else ReviewBypass(self.bypass.eligible_fraction, self.bypass.audit_fraction)
 
     def integration_workflow(self) -> IntegrationWorkflow | None:
-        """Resolve the workflow with this scenario's bypass and pipeline; an invalid combination raises ValueError."""
+        """Resolve the workflow with this scenario's bypass, pipeline and friction.
+
+        An invalid combination raises ValueError.
+        """
         if self.integration is None:
             return None
         declared = self.integration.packaging
@@ -561,6 +721,7 @@ class ScenarioEntryConfig(_ConfigModel):
             self.integration.review,
             self.review_bypass(),
             None if self.pipeline is None else self.pipeline.policy(),
+            None if self.friction is None else self.friction.friction(),
         )
 
 

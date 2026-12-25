@@ -74,6 +74,13 @@ Notable user-facing changes are recorded here using
   effort, and rollback, runner capacity and feature activation are not modeled. Start from
   [`examples/deployment-pipeline.yaml`](examples/deployment-pipeline.yaml); see
   [add a deployment pipeline](docs/configuration.md#add-a-deployment-pipeline).
+- Add flaky verification and merge conflicts to batches: `friction` in a scenario with `integration` declares how often
+  verification flakes and is retried, how often work conflicts with trunk, and how long a conflict takes. Each value can be
+  fixed or a curve over branch age, batch size or the batches integrated in between. No value and no relationship is
+  built in. The report shows attempts, retries, conflicts and their delay, and says how often a value was extrapolated
+  beyond its curve. These are workflow events, not evidence of defects or a measure of productivity. Start from
+  [`examples/verification-friction.yaml`](examples/verification-friction.yaml); see
+  [add verification retries and conflicts](docs/configuration.md#add-verification-retries-and-conflicts).
 - See how many checks each merged pull request needed: every pull-request run reports
   verification attempts per merge, and comparisons include it.
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
@@ -96,7 +103,7 @@ Notable user-facing changes are recorded here using
 ### Changed
 
 - `simulate` refuses a run before it starts when its saved summary could become too
-  large to read. The limit is about 190 pairs of assumption set and scenario with
+  large to read. The limit is about 180 pairs of assumption set and scenario with
   short names, down from 1,001. Each run and comparison now saves more measures, and the
   check assumes the longest possible values, so it also refuses some runs that would
   have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).

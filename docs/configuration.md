@@ -9,9 +9,11 @@ The matching data-only examples are [`examples/assumptions.yaml`](../examples/as
 [`examples/scenarios.yaml`](../examples/scenarios.yaml),
 [`examples/merge-queue.yaml`](../examples/merge-queue.yaml),
 [`examples/integration-policies.yaml`](../examples/integration-policies.yaml),
-[`examples/deployment-pipeline.yaml`](../examples/deployment-pipeline.yaml) and
+[`examples/deployment-pipeline.yaml`](../examples/deployment-pipeline.yaml),
 [`examples/review-policies.yaml`](../examples/review-policies.yaml) with
-[its assumptions](../examples/review-policies-assumptions.yaml). Configuration is
+[its assumptions](../examples/review-policies-assumptions.yaml), and
+[`examples/verification-friction.yaml`](../examples/verification-friction.yaml) with
+[its assumptions](../examples/verification-friction-assumptions.yaml). Configuration is
 limited to one megabyte, loaded with PyYAML's safe loader, and validated by
 strict Pydantic models. Unknown keys, Python object tags, invalid schema
 versions, non-finite numbers, and values outside their declared domains are
@@ -389,7 +391,7 @@ comparisons:
 
 `policy`, `packaging`, `gate` and `review` are separate choices, and all four are required.
 **`short_lived_pull_request` and `long_lived_pull_request` are only names.** The packaging you
-declare makes the difference; with the same packaging, review, bypass and pipeline they give the same results. The third policy,
+declare makes the difference; with the same packaging, review, bypass, pipeline and friction they give the same results. The third policy,
 `direct_to_trunk`, has no pull-request branch and needs a [review that does not block
 integration](#choose-when-work-is-reviewed).
 
@@ -420,8 +422,9 @@ Some choices are rejected before anything runs, with a message that names them:
 
 - **Not yet supported.** `gate: merge_queue`.
 - **Invalid.** `direct_to_trunk` with `blocking_review`, unless `bypass` removes every review;
-  `bypass` with continuous review; `merge_queue` with `gate: direct_verification`; and `pipeline`
-  without `integration`.
+  `bypass` with continuous review; `merge_queue` with `gate: direct_verification`; `pipeline` or
+  `friction` without `integration`; and `direct_to_trunk` with a [friction
+  curve](#declare-a-response-curve) over the age of the branch.
 - **Not modeled for batches.** An assumption set with a `coordination_seconds` above zero, or
   with an origin override that changes a value. A file can then not run any scenario with
   `integration` under that set, so use a separate assumptions file. An override that repeats the
@@ -438,8 +441,9 @@ Before you compare policies:
 - **Use a warm-up longer than the largest age limit, and not a multiple of a long cadence.**
   Otherwise the window starts before long-lived batches have settled, or in the moment when the
   cadence closes all of them.
-- **Do not read the results as safety.** Trunk breakage is not modeled, and verification takes
-  the same time for a batch of any size.
+- **Do not read the results as safety.** Trunk breakage is not modeled, and one verification attempt
+  takes the same time for a batch of any size. Add
+  [friction](#add-verification-retries-and-conflicts) to model flaky verification and conflicts.
 
 [Integration measures](limitations.md#integration-measures) defines what the report shows.
 
@@ -634,6 +638,130 @@ Before you compare pipelines:
 [Deployment pipeline](limitations.md#deployment-pipeline) gives the exact rules, and [pipeline
 measures](limitations.md#pipeline-measures) defines what the report shows.
 
+## Add verification retries and conflicts
+
+A scenario with `integration` can also declare friction: verification that flakes and is retried, and batches that
+conflict with trunk and wait. merge-carlo has no default for either. **It assumes no relationship between friction and the
+size or age of a batch. You declare one, or none.**
+[`examples/verification-friction.yaml`](../examples/verification-friction.yaml) compares fixed friction with none,
+and friction that depends on age, size or intervening integrations.
+[Its assumptions file](../examples/verification-friction-assumptions.yaml) sets the verification time, the rework delay
+and how often an increment fails. All numbers and relationships in both files are invented:
+
+```bash
+merge-carlo simulate --model models/repository/model.json \
+  --scenarios examples/verification-friction.yaml \
+  --assumptions examples/verification-friction-assumptions.yaml --out out/verification-friction
+```
+
+This part of it shows the pattern:
+
+```yaml
+scenarios:
+  - name: small-smooth
+    integration: &small
+      policy: short_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 3
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        basis: &invented
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+      gate: direct_verification
+      review: blocking_review
+  - name: small-fixed
+    integration: *small
+    friction: &fixed
+      retries:
+        flake_probability: 0.1
+        max_attempts: 3
+        basis: {flake_probability: synthetic, max_attempts: synthetic}
+      conflicts:
+        probability: 0.05
+        delay_seconds: [3600, 10800]
+        basis: {probability: synthetic, delay_seconds: synthetic}
+  - name: small-by-age
+    integration: *small
+    friction: &by-age
+      conflicts:
+        probability:
+          input: branch_age_seconds
+          points:
+            - {at: 0, value: 0.01}
+            - {at: 86400, value: 0.05}
+            - {at: 432000, value: 0.2}
+        basis: {probability: synthetic}
+```
+
+`friction` stands beside `integration` and works with every integration policy, review, bypass and pipeline that runs today.
+**A scenario without `integration` cannot have friction**, and is rejected with a message that says so. To model single
+pull requests, give the scenario an integration policy with `{rule: one_increment_per_batch}`.
+Declare `retries`, `conflicts` or both. What you leave out is not modeled.
+
+| Key | Allowed | Default |
+| --- | --- | --- |
+| `retries.flake_probability` | 0 to 1, or a curve. For each verification attempt in which no increment fails. | required |
+| `retries.max_attempts` | Whole number from 1; counts the first attempt of a verification and its flaky retries | required |
+| `conflicts.probability` | 0 to 1, or a curve. For each increment, when its batch would integrate. | required |
+| `conflicts.delay_seconds` | List of at least one duration of zero or more seconds, all equally likely, or a curve. One value is constant. | `author_response_seconds` |
+| `basis` in either part | For any key of that part that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic` | `assumed` |
+
+A flaky attempt is repeated at once and takes `verification_seconds` again. When the last allowed attempt flakes, the
+batch returns after `author_response_seconds`. After a conflict it returns after `delay_seconds`, **which replaces
+`author_response_seconds` and is not added to it**, and is verified again. With blocking review, it is also reviewed again.
+`verification_seconds`, `verification_failure_probability` and `max_verification_attempts` stay in the assumptions file.
+**`max_verification_attempts` counts flaky retries too**, over the whole life of a batch.
+
+### Declare a response curve
+
+A curve replaces a fixed value and gives it over one `input`:
+
+| `input` | What it is when the value is needed |
+| --- | --- |
+| `branch_age_seconds` | Seconds since the first increment of the batch was ready. Rejected with `direct_to_trunk`, which has no branch. |
+| `batch_size` | Increments in the batch, without those that were abandoned |
+| `intervening_integrations` | Batches that integrated since the batch opened or, after a conflict, since it was rebased. Those at that same moment do not count. |
+
+`points` lists at least two pairs of `at` and `value`, with `at` increasing. Values between two points lie on the straight
+line between them. **Outside the points, the curve keeps the value of the nearest one, and the result is labeled as
+extrapolated.** The report counts how often that happened. In the example, long-lived branches can grow older than the
+five days that the curve covers.
+
+A curve whose basis is `observed`, `derived` or `proxy` was fitted from history. merge-carlo does not fit curves, and
+rejects such a curve as unsupported unless you supply its evidence and the later history on which it was tested:
+
+```yaml
+input: branch_age_seconds
+points: [{at: 0, value: 0.01}, {at: 86400, value: 0.05}]
+fit:
+  evidence: "conflict study of repository A, 412 pull requests"
+  training_cutoff: "2026-06-30T00:00:00+00:00"
+  holdout_end: "2026-08-31T00:00:00+00:00"
+  holdout_status: pass
+```
+
+The holdout runs from `training_cutoff` to `holdout_end`. A curve that did not pass it is rejected too; declare an explicit
+assumption instead. **merge-carlo saves and shows what `fit` says, but does not check it.** With the basis `assumed` or
+`synthetic`, leave `fit` out.
+
+Before you compare friction:
+
+- **Do not read it as quality or productivity.** A verification failure, a flake or a conflict is a workflow event. It is not
+  evidence of a defect or a measure of developer productivity.
+- **Declare elapsed time, not effort.** Delays use no reviewer time. Do not declare the observed lifetime of a branch or
+  pull request as a conflict delay, because it includes waiting that the model adds itself.
+- **The same conflict probability weighs more on large batches.** One conflicting increment stops the whole batch.
+- **Read the open work too.** Work that never integrates is missing from the means per increment.
+- **Try several curves.** A result that depends on an invented relationship shows what to measure, not which policy is better.
+
+[Verification retries and conflicts](limitations.md#verification-retries-and-conflicts) gives the exact rules, and
+[friction measures](limitations.md#friction-measures) defines what the report shows.
+
 ## Persisted execution
 
 The scenario document may include an `execution` section for the persisted
@@ -681,7 +809,7 @@ are independent.
    version](artifacts.md#when-the-model-version-changes) changes.
 2. Version 1 stays when you add an optional key or a new allowed value, such as
    another `kind`. Leaving the key out must mean exactly what the file meant before.
-   `comparisons`, `origin_overrides`, `merge_queue`, `integration` and `pipeline` are such keys.
+   `comparisons`, `origin_overrides`, `merge_queue`, `integration`, `pipeline` and `friction` are such keys.
 3. Removing or renaming a key, making one required, or changing a default, unit or
    meaning needs the next version. The loader then accepts both versions and reads
    an older file with its old meaning. It never guesses the version from the keys.

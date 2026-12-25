@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,20 @@ from numpy.random import Generator
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, ReviewBypass, Reviewer, RevisionLoops, run_fifo
+from merge_carlo.simulation.friction import (
+    AttemptOutcome,
+    Conflicts,
+    ConflictsBasis,
+    CurveInput,
+    CurvePoint,
+    CurveValue,
+    FlakyVerification,
+    Friction,
+    FrictionMetrics,
+    ResponseCurve,
+    RetriesBasis,
+    VerificationAttempt,
+)
 from merge_carlo.simulation.integration import (
     BatchState,
     IntegrationMetrics,
@@ -36,11 +51,14 @@ from merge_carlo.simulation.packaging import (
     package_increments,
 )
 from merge_carlo.simulation.pipeline import PipelineBasis, PipelinePolicy
+from merge_carlo.simulation.randomness import random_stream
 
 pytestmark = pytest.mark.unit
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 VERIFICATION, CHANGE = "verification", "requested-change"
+FLAKE, CONFLICT = "verification-flake", "integration-conflict"
+SHORT: Any = "short_lived_pull_request"
 
 
 def span(start: float, end: float) -> UTCInterval:
@@ -64,6 +82,26 @@ def direct(rule: PackagingRule) -> IntegrationWorkflow:
 def pairs(count: int = 2) -> BoundedPackaging:
     assumed = PackagingBasis("assumed", "assumed", "assumed", "assumed", "assumed")
     return BoundedPackaging((count,), count, (9000,), 9000, None, assumed)
+
+
+def flaky(probability: float | ResponseCurve = 0.4, attempts: int = 2) -> FlakyVerification:
+    return FlakyVerification(probability, attempts, RetriesBasis("assumed", "assumed"))
+
+
+def conflicting(
+    probability: float | ResponseCurve = 0.4, delay: tuple[float, ...] | ResponseCurve | None = (300,)
+) -> Conflicts:
+    return Conflicts(probability, delay, ConflictsBasis("assumed", "assumed"))
+
+
+def curve(over: CurveInput, *points: tuple[float, float]) -> ResponseCurve:
+    return ResponseCurve(over, tuple(CurvePoint(*point) for point in points))
+
+
+def rubbing(
+    friction: Friction | None, workflow: Callable[[PackagingRule], IntegrationWorkflow] = pull_requests
+) -> Callable[[PackagingRule], IntegrationWorkflow]:
+    return lambda rule: replace(workflow(rule), friction=friction)
 
 
 def simulate(
@@ -113,6 +151,9 @@ def adverse(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str | int, ...]]:
 
         def random(self) -> float:
             return self.value
+
+        def integers(self, count: int) -> int:
+            return 0
 
     def stream(root_seed: int, replication: int, *key: str | int) -> Generator:
         assert (root_seed, replication) == (7, 3)
@@ -804,6 +845,278 @@ def test_deadlines_are_drawn_once_before_packaging() -> None:
     assert draw_increments((supplied,), None, root_seed=0, replication=0)[0].abandonment_deadline == 9
     with pytest.raises(ValueError, match="already has a deadline"):
         draw_increments((supplied,), Abandonment(1, (20,)), root_seed=0, replication=0)
+
+
+@pytest.mark.parametrize(
+    "drawn,attempts,verified",
+    [
+        # Verified 0-600 and 600-1200.
+        pytest.param({("x", 1, FLAKE)}, 2, 1200, id="a retry passes"),
+        # Exhausted at 1200, reworked until 1300, flaked again at 1900 and passed at 2500.
+        pytest.param({("x", 1, FLAKE), ("x", 2, FLAKE), ("x", 3, FLAKE)}, 4, 2500, id="retries run out"),
+        # The failing increment decides: rework 600-700, not a retry at 600.
+        pytest.param({("x", 1, FLAKE), ("y", 1, VERIFICATION)}, 2, 1300, id="a failing increment and a flake"),
+        # Y fails its second draw and X was never asked again.
+        pytest.param({("y", 1, VERIFICATION), ("x", 2, FLAKE)}, 3, 1900, id="a flake after a failure"),
+    ],
+)
+def test_flaky_verification_is_retried_at_once_and_draws_no_failure_again(
+    drawn: set[tuple[str | int, ...]], attempts: int, verified: float, adverse: set[tuple[str | int, ...]]
+) -> None:
+    # Any second failure draw of X, or third one of Y, would fail.
+    adverse |= drawn | {("x", 2, VERIFICATION), ("y", 3, VERIFICATION)}
+    if ("y", 1, VERIFICATION) not in drawn:
+        adverse.add(("y", 2, VERIFICATION))
+    result = simulate(work("x"), work("y"), loops=loops(), workflow=rubbing(Friction(flaky())))
+    # One review of 200 seconds follows, whatever happened before it.
+    assert outcome(result) == [("integrated", "x y", "", verified + 200)]
+    assert (result.batches[0].verification_count, result.batches[0].review_visit_count) == (attempts, 1)
+
+
+@pytest.mark.parametrize("delay,waits", [((300,), 300), (None, 100), ((0,), 0)])
+@pytest.mark.parametrize(
+    "workflow,visits",
+    [
+        pytest.param(pull_requests, 3, id="blocking review"),
+        pytest.param(direct, 0, id="review afterwards"),
+        pytest.param(lambda rule: IntegrationWorkflow("direct_to_trunk", rule, *BYPASSED), 0, id="bypass"),
+    ],
+)
+def test_a_conflict_is_checked_before_integration_and_waits_once(
+    workflow: Callable[[PackagingRule], IntegrationWorkflow],
+    visits: int,
+    delay: tuple[float, ...] | None,
+    waits: float,
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    # Both conflict at the first check and Y again at the second. X passes that one and is not asked a third time.
+    adverse |= {("x", 1, CONFLICT), ("y", 1, CONFLICT), ("y", 2, CONFLICT), ("x", 3, CONFLICT)}
+    # Later draws of a passed verification or an approval would be unfavorable.
+    adverse |= {(name, count, purpose) for name in "xy" for count in (2, 3) for purpose in (VERIFICATION, CHANGE)}
+    friction = Friction(conflicts=conflicting(delay=delay))
+    result = simulate(work("x"), work("y"), loops=loops(), workflow=rubbing(friction, workflow))
+    # Three rounds of 600 seconds of verification and any blocking review of 200, with two delays between them.
+    integrated = 3 * 600 + visits * 200 + 2 * waits
+    assert outcome(result) == [("integrated", "x y", "", integrated)]
+    batch = result.batches[0]
+    assert (batch.verification_count, batch.review_visit_count, batch.active_review_seconds) == (
+        3,
+        visits,
+        200 * visits,
+    )
+    assert batch.review_bypassed == (workflow not in (pull_requests, direct))
+    # A batch that conflicts is not reviewed as if it had integrated.
+    assert result.reviewers[0].active_seconds == 200 * (1 if workflow is direct else visits)
+    if workflow is direct:
+        assert items(result) == [("x", integrated, integrated, integrated + 200)]
+    assert result.friction is not None
+    first = 600 + (200 if visits else 0)
+    assert [(c.at, c.increments, c.delay_ended_at) for c in result.friction.conflicts] == [
+        (first, ("x", "y"), first + waits),
+        (2 * first + waits, ("y",), 2 * first + 2 * waits),
+    ]
+    starts = (0, first + waits, 2 * first + 2 * waits)
+    assert result.friction.attempts == tuple(
+        VerificationAttempt("x", number, start, start + 600, AttemptOutcome.PASSED)
+        for number, start in enumerate(starts, 1)
+    )
+
+
+@pytest.mark.parametrize(
+    "leaves,ended",
+    [
+        # The retry restarts and passes at 1500. Conflict delay until 1800, then verification.
+        pytest.param(900, 2400, id="during a retry"),
+        # Leaves before the retry would end, so it restarts then and passes at 1800.
+        pytest.param(1200, 2700, id="when a retry ends"),
+        # Y's conflict sent the batch back. The delay runs until 1500 without it.
+        pytest.param(1400, 2100, id="during a conflict delay"),
+        pytest.param(1500, 2100, id="when a conflict delay ends"),
+    ],
+)
+def test_leaving_during_friction(leaves: float, ended: float, adverse: set[tuple[str | int, ...]]) -> None:
+    adverse |= {("x", 1, FLAKE), ("x", 1, CONFLICT) if leaves <= 1200 else ("y", 1, CONFLICT)}
+    # Three attempts are enough, because a restart is none.
+    limits = loops(max_verification_attempts=3)
+    friction = rubbing(Friction(flaky(), conflicting()), direct)
+    assert outcome(simulate(work("x"), work("y", 0, leaves), loops=limits, workflow=friction)) == [
+        ("integrated", "x", "y", ended)
+    ]
+    closed = simulate(work("x", 0, leaves), work("y", 0, leaves), loops=limits, workflow=friction)
+    assert outcome(closed) == [("closed", "", "x y", leaves)]
+    assert closed.friction is not None
+    if leaves <= 1200:
+        assert closed.friction.attempts[-1].ended_at == leaves and closed.friction.attempts[-1].outcome is None
+    else:
+        assert closed.friction.conflicts[-1].delay_ended_at == leaves
+
+
+def test_the_attempt_limit_counts_retries_and_bounds_conflicts(adverse: set[tuple[str | int, ...]]) -> None:
+    limits = loops(max_verification_attempts=2)
+    adverse |= {("x", 1, FLAKE), ("x", 2, FLAKE)}
+    retried = rubbing(Friction(flaky(attempts=3)))
+    # The third attempt would start at 1200.
+    assert simulate(work("x"), work("y"), loops=limits, workflow=retried).engine_truncated
+    assert not simulate(work("x"), work("y"), loops=limits, workflow=retried, until=1200).engine_truncated
+    always = simulate(work("x"), work("y"), loops=limits, workflow=rubbing(Friction(conflicts=conflicting(1)), direct))
+    assert always.engine_truncated and always.metrics is None
+    assert always.friction is not None and len(always.friction.conflicts) == 2
+
+
+def test_packaging_does_not_change_which_increments_conflict() -> None:
+    increments = [work(f"x{index:02}", index) for index in range(40)]
+    friction = rubbing(Friction(conflicts=conflicting(0.5, (100, 200, 300))), direct)
+    found = []
+    for size in (1, 4):
+        result = simulate(*increments, rule=pairs(size), workflow=friction)
+        assert result.friction is not None
+        assert {batch.state for batch in result.batches} == {BatchState.INTEGRATED}
+        found.append(sorted(name for conflict in result.friction.conflicts for name in conflict.increments))
+        # The first conflicting increment and the number of its conflict select the delay, not the batch's opener.
+        numbers: Counter[str] = Counter()
+        for conflict in result.friction.conflicts:
+            numbers.update(conflict.increments)
+            first = conflict.increments[0]
+            stream = random_stream(7, 3, first, numbers[first], "conflict-delay")
+            assert conflict.delay_ended_at == conflict.at + (100, 200, 300)[stream.integers(3)]
+        assert max(numbers.values()) > 1
+        assert (size == 1) == all(c.increments[0] == c.batch_id for c in result.friction.conflicts)
+    assert found[0] == found[1] and len(set(found[0])) < len(found[0])
+
+
+def test_curves_read_their_input_when_the_value_is_needed(adverse: set[tuple[str | int, ...]]) -> None:
+    def read(
+        over: CurveInput, *increments: WorkIncrement, rule: PackagingRule, workflow: Any = direct, takes: float = 600
+    ) -> Any:
+        flat = curve(over, (1, 0.4), (2, 0.4))
+        friction = Friction(flaky(flat, 1), conflicting(flat, curve(over, (1, 300), (2, 300))))
+        log = simulate(*increments, loops=loops(takes), rule=rule, workflow=rubbing(friction, workflow)).friction
+        assert log is not None
+        return {
+            (value.parameter, value.at): (value.input_value, value.extrapolated)
+            for value in log.curve_values
+            if value.batch_id == "b"
+        }
+
+    flake, conflict, delay = "flake_probability", "conflict_probability", "conflict_delay_seconds"
+    adverse |= {("b", 1, CONFLICT), ("b", 2, FLAKE)}
+    # A verification of 600 seconds follows every opening. B opens at 600 and conflicts at 1200, waits until 1500,
+    # flakes at 2100, is reworked until 2200 and integrates at 2800.
+    others = {"a": 0, "b": 600, "c": 100, "aa": 600, "e": 900, "f": 1000, "g": 1100}
+    singles = [work(name, ready, author=name) for name, ready in others.items()]
+    # A integrates at 600, when B opens, and AA at 1200, just before B is checked. Only C, at 700, is between them. E at
+    # 1500 is part of the new base, and F and G follow at 1600 and 1700. The rework does not move the base.
+    assert read("intervening_integrations", *singles, rule=OneIncrementPerBatch()) == {
+        **{(name, 1200): (1, False) for name in (flake, conflict, delay)},
+        **{(name, at): (2, False) for name, at in ((flake, 2100), (flake, 2800), (conflict, 2800))},
+    }
+    adverse.remove(("b", 2, FLAKE))
+    # Without a verification time, A integrates in the moment in which B opens and is checked, so nothing is between.
+    now = read("intervening_integrations", work("a"), work("b", author="rob"), rule=OneIncrementPerBatch(), takes=0)
+    assert {value for (_, at), value in now.items() if at == 0} == {(0, True)}
+    # Nothing resets the age, neither the conflict nor the departure of B, which opened the batch.
+    trio = (work("b", 600, 1300), work("c", 650), work("d", 700))
+    ages = read("branch_age_seconds", *trio, rule=pairs(3), workflow=lambda rule: replace(direct(rule), policy=SHORT))
+    # Closed at 700, conflict at 1300: B leaves first, so the verification restarts and ends at 1900.
+    assert ages == {(name, 1900): (1300, True) for name in (flake, conflict)}
+    adverse |= {("c", 1, CONFLICT)}
+    # C conflicts at 1900 and D leaves during the delay until 2200. One is on the edge of the range, not beyond it.
+    trio = (work("b", 600, 1300), work("c", 650), work("d", 700, 2000))
+    assert read("batch_size", *trio, rule=pairs(3)) == {
+        **{(name, 1900): (2, False) for name in (flake, conflict, delay)},
+        **{(name, 2800): (1, False) for name in (flake, conflict)},
+    }
+
+
+def test_a_curve_sets_the_probability_and_the_delay() -> None:
+    # Certain for two increments and impossible for one, whichever draws come up.
+    friction = Friction(
+        conflicts=conflicting(curve("batch_size", (1, 0), (2, 1)), curve("batch_size", (1, 0), (3, 500)))
+    )
+    result = simulate(work("x"), work("y", 0, 700), loops=RevisionLoops(600), workflow=rubbing(friction, direct))
+    # The conflict at 600 costs 250 seconds, halfway along the curve.
+    assert outcome(result) == [("integrated", "x", "y", 1450)]
+    assert result.friction is not None
+    assert result.friction.curve_values == (
+        CurveValue("x", 600, "conflict_probability", 2, 1, False),
+        CurveValue("x", 600, "conflict_delay_seconds", 2, 250, False),
+        CurveValue("x", 1450, "conflict_probability", 1, 0, False),
+    )
+
+
+def test_friction_measures_count_what_crosses_either_edge_of_the_window(adverse: set[tuple[str | int, ...]]) -> None:
+    adverse |= {("a1", 1, CONFLICT), ("b1", 1, FLAKE), ("b1", 2, FLAKE), ("c1", 1, CONFLICT), ("c1", 2, CONFLICT)}
+    adverse |= {("d1", 1, CONFLICT), ("f1", 1, VERIFICATION), ("g1", 1, VERIFICATION), ("m1", 1, FLAKE)}
+    adverse.add(("n1", 1, CONFLICT))
+
+    def pair(name: str, ready: float, leaves: float | None = None, both: float | None = None) -> list[WorkIncrement]:
+        return [work(f"{name}1", ready, both, author=name), work(f"{name}2", ready, leaves or both, author=name)]
+
+    increments = (
+        # Conflicts at 600 and waits until 900, before the window. Integrates at 1500 without A2.
+        *pair("a", 0, leaves=700),
+        # Flakes at 700 and as the last allowed attempt at 1300. Integrates at 2000.
+        *pair("b", 100),
+        # Waits 800-1100, across the start of the window, and 1700-2000. Integrates at 2600.
+        *pair("c", 200),
+        # Conflicts at 8800, and the horizon cuts the delay after 200 seconds.
+        *pair("d", 8200),
+        # Still being verified at the horizon.
+        *pair("e", 8500),
+        # Fails at 900, before the window, and integrates at 1600.
+        *pair("f", 300),
+        # Fails at 1600 and integrates at 2300.
+        *pair("g", 1000),
+        # Integrates exactly when the window starts.
+        *pair("h", 400),
+        # Closes during its verification, which has no result.
+        *pair("k", 2000, both=2100),
+        # Flakes at 1600 and integrates at 2200.
+        *pair("m", 1000),
+        # Conflicts exactly when the window starts, waits until 1300 and integrates at 1900.
+        *pair("n", 400),
+    )
+    friction = Friction(flaky(), conflicting(curve("batch_size", (2, 0.4), (3, 0.4))))
+    window = MetricWindow(1000, 9000, 60, 0)
+    result = simulate(*increments, loops=loops(), workflow=rubbing(friction, direct), measurement=window)
+    assert result.metrics is not None
+    assert result.metrics.integration.integrated_increments == 15
+    assert result.metrics.friction == FrictionMetrics(
+        # A 2 once, B 3, C 3, F 2, G 2, H 1, M 2 and N 2 twice each.
+        attempts_per_integrated_increment=Metric(32 / 15),
+        finished_attempts=14,  # A, B twice, C twice, D, F, G twice, H, M twice and N twice
+        failed_attempts=1,  # G
+        flaky_retries=Metric(1),  # M
+        exhausted_verifications=Metric(1),  # B
+        unfinished_attempts_end=1,  # E
+        conflicts=Metric(3),  # C at 1700, D and N
+        conflict_delay_seconds=Metric(100 + 300 + 200 + 300),
+        # A 300 once, C 600 twice and N 300 twice.
+        conflict_delay_per_integrated_increment=Metric(2100 / 15),
+        conflict_delays_unfinished_end=Metric(1),  # D
+        # One check for each of B, D, F, G, H and M, two for A and N, three for C. A has one increment at its second.
+        curve_values=Metric(13),
+        extrapolated_values=Metric(1),
+    )
+    # Without friction there is nothing to retry or to conflict with, which is not a count of zero.
+    plain = simulate(*increments, loops=loops(), workflow=direct, measurement=window)
+    assert plain.friction is None and plain.metrics is not None
+    measured = plain.metrics.friction
+    assert (measured.finished_attempts, measured.failed_attempts, measured.unfinished_attempts_end) == (7, 1, 1)
+    assert {measured.flaky_retries, measured.exhausted_verifications} == {Metric(None, "no_flaky_verification")}
+    assert {
+        measured.conflicts,
+        measured.conflict_delay_seconds,
+        measured.conflict_delay_per_integrated_increment,
+        measured.conflict_delays_unfinished_end,
+    } == {Metric(None, "no_declared_conflicts")}
+    assert {measured.curve_values, measured.extrapolated_values} == {Metric(None, "no_response_curve")}
+    # Only E, which does not integrate.
+    late = simulate(*pair("e", 8500), loops=loops(), workflow=rubbing(friction, direct), measurement=window)
+    assert late.metrics is not None
+    none = Metric(None, "no_integrated_increments")
+    assert late.metrics.friction.attempts_per_integrated_increment == none
+    assert late.metrics.friction.conflict_delay_per_integrated_increment == none
 
 
 # A small time grid makes simultaneous events common.

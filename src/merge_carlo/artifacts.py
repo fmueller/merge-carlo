@@ -20,6 +20,7 @@ from merge_carlo import __version__
 from merge_carlo.reporting import (
     COMPARED_MEASURES,
     DEPLOYMENT_LIMITS_NOT_MODELED,
+    FRICTION_CURVE_EXTRAPOLATED,
     MAX_SUMMARY_BYTES,
     MERGES_PER_ADDED_ARRIVAL,
     MODEL_EFFORT_REPLACED,
@@ -28,6 +29,9 @@ from merge_carlo.reporting import (
     TRUNK_BREAKAGE_NOT_MODELED,
     BoundedPackagingSettings,
     Comparison,
+    CurveUse,
+    FrictionSettings,
+    FrictionValue,
     IntegrationSettings,
     MergeQueueSettings,
     OriginAssumptions,
@@ -45,6 +49,7 @@ from merge_carlo.reporting import (
 from merge_carlo.reporting import Evidence as Evidence
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.engine import FIFOResult
+from merge_carlo.simulation.friction import Conflicts, FlakyVerification, Friction, FrictionMetrics, ResponseCurve
 from merge_carlo.simulation.integration import IntegrationMetrics, PostIntegrationReviewMetrics
 from merge_carlo.simulation.metrics import (
     HorizonShare,
@@ -66,6 +71,7 @@ _RUN_REASONS = (
     "no_merge_queue",
     "not_a_pull_request_run",
     "no_integration_policy",
+    "no_declared_conflicts",
     "no_pull_request_branch",
     "no_pipeline",
 )
@@ -137,20 +143,21 @@ def _metrics(dictionary: MetricDictionary | None, missing: str) -> dict[str, Met
     return values
 
 
+def _integrated(measure: Metric) -> Metric:
+    """Name the sample of a measure of merged pull requests as increments."""
+    return Metric(None, "no_integrated_increments") if measure.value is None else measure
+
+
 def _as_increments(work: MetricDictionary) -> dict[str, Metric | float]:
     """Read pull requests as the work increments they are, so that they compare with batches of the same work."""
-
-    def integrated(delay: Metric) -> Metric:
-        return Metric(None, "no_integrated_increments") if delay.value is None else delay
-
     return {
         "open_increments_start": work.wip_start,
         "ready_increments": work.arrivals,
         "integrated_increments": work.merges,
         "abandoned_increments": work.abandonments,
         "open_increments_end": work.wip_end,
-        "ready_to_integration_median": integrated(work.ready_to_merge_median),
-        "ready_to_integration_p95": integrated(work.ready_to_merge_p95),
+        "ready_to_integration_median": _integrated(work.ready_to_merge_median),
+        "ready_to_integration_p95": _integrated(work.ready_to_merge_p95),
     }
 
 
@@ -169,18 +176,22 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
         "review_service": {},
         "merge_queue": {},
         "integration": {},
+        "friction": {},
         "post_integration_review": {},
         "pipeline": {},
     }
     if metrics is not None:
         measured["review_service"] = _fields(metrics.review_service)
         measured["integration"] = _as_increments(metrics.all_work)
+        attempts = metrics.all_work.verification_attempts_per_merge
+        measured["friction"] = {"attempts_per_integrated_increment": _integrated(attempts)}
         if metrics.merge_queue is not None:
             measured["merge_queue"] = _fields(metrics.merge_queue)
     if batches is not None:
         service = batches.review_service
         measured["review_service"] = _fields(service)
         measured["integration"] = _fields(batches.integration)
+        measured["friction"] = _fields(batches.friction)
         if batches.post_integration_review is not None:
             measured["post_integration_review"] = _fields(batches.post_integration_review)
         if batches.pipeline is not None:
@@ -195,6 +206,7 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
         ("review_service", ReviewService, truncated),
         ("merge_queue", MergeQueueMetrics, truncated or "no_merge_queue"),
         ("integration", IntegrationMetrics, truncated or "no_integration_policy"),
+        ("friction", FrictionMetrics, truncated or "no_integration_policy"),
         ("post_integration_review", PostIntegrationReviewMetrics, truncated or "no_post_integration_review"),
         ("pipeline", PipelineMetrics, truncated or "no_pipeline"),
     ):
@@ -205,7 +217,12 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
 
 
 def _fields(
-    measures: ReviewService | MergeQueueMetrics | IntegrationMetrics | PostIntegrationReviewMetrics | PipelineMetrics,
+    measures: ReviewService
+    | MergeQueueMetrics
+    | IntegrationMetrics
+    | FrictionMetrics
+    | PostIntegrationReviewMetrics
+    | PipelineMetrics,
 ) -> dict[str, Metric | float]:
     return {field.name: getattr(measures, field.name) for field in fields(measures)}
 
@@ -317,6 +334,32 @@ def _pipeline(policy: PipelinePolicy) -> PipelineSettings:
     )
 
 
+def _friction(friction: Friction) -> FrictionSettings:
+    def value(declared: float | tuple[float, ...] | ResponseCurve) -> FrictionValue:
+        if isinstance(declared, ResponseCurve):
+            values = [point.value for point in declared.points]
+            return FrictionValue(
+                smallest=min(values),
+                largest=max(values),
+                curve_input=declared.input,
+                curve_start=declared.points[0].at,
+                curve_end=declared.points[-1].at,
+                fitted=declared.fit is not None,
+            )
+        values = list(declared) if isinstance(declared, tuple) else [declared]
+        return FrictionValue(smallest=min(values), largest=max(values))
+
+    retries, conflicts = friction.retries, friction.conflicts
+    return FrictionSettings(
+        flake_probability=None if retries is None else value(retries.flake_probability),
+        max_attempts=None if retries is None else retries.max_attempts,
+        conflict_probability=None if conflicts is None else value(conflicts.probability),
+        conflict_delay_seconds=None
+        if conflicts is None or conflicts.delay_seconds is None
+        else value(conflicts.delay_seconds),
+    )
+
+
 def _integration_policies(experiment: Experiment) -> list[IntegrationSettings]:
     """List the limits that packaging draws from, after the declared maximums."""
     found = []
@@ -348,8 +391,41 @@ def _integration_policies(experiment: Experiment) -> list[IntegrationSettings]:
                     eligible_fraction=workflow.bypass.eligible_fraction, audit_fraction=workflow.bypass.audit_fraction
                 ),
                 pipeline=None if workflow.pipeline is None else _pipeline(workflow.pipeline),
+                friction=None if workflow.friction is None else _friction(workflow.friction),
             )
         )
+    return found
+
+
+def _curved(experiment: Experiment) -> list[str]:
+    """Name the scenarios with a response curve."""
+    return [
+        scenario.name
+        for scenario in experiment.scenarios
+        if scenario.integration is not None
+        and scenario.integration.friction is not None
+        and scenario.integration.friction.curves()
+    ]
+
+
+def _curve_uses(experiment: Experiment, values: Mapping[tuple[str, str, str], list[Metric]]) -> list[CurveUse]:
+    def counts(assumption: str, scenario: str, measure: str) -> list[int]:
+        return [int(item.value or 0) for item in values[assumption, scenario, f"friction.{measure}"]]
+
+    found = []
+    curved = sorted(_curved(experiment))
+    for assumption in sorted(item.name for item in experiment.assumptions):
+        for scenario in curved:
+            extrapolated = counts(assumption, scenario, "extrapolated_values")
+            found.append(
+                CurveUse(
+                    assumption=assumption,
+                    scenario=scenario,
+                    values=sum(counts(assumption, scenario, "curve_values")),
+                    extrapolated=sum(extrapolated),
+                    extrapolated_replications=sum(count > 0 for count in extrapolated),
+                )
+            )
     return found
 
 
@@ -403,6 +479,11 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
     )
     sets = [assumption.name for assumption in experiment.assumptions]
     scenarios = ["baseline", *(scenario.name for scenario in experiment.scenarios)]
+    curved = _curved(experiment)
+    # No run reads this many values.
+    curve_use = CurveUse(
+        assumption="", scenario="", values=10**18, extrapolated=10**18, extrapolated_replications=count
+    )
     pairs = _paired_runs(experiment)
     sides = [side for pair in pairs for side in (pair.run, pair.compared_with)]
     return (
@@ -418,12 +499,15 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
                 *_integration_policies(experiment),
             )
         )
+        + len(sets) * len(curved) * size(curve_use.model_dump(mode="json"))
+        + len(curved) * names(sets)
+        + len(sets) * names(curved)
         + size(evidence.model_dump(mode="json"))
         + 10_000  # the remaining keys and the limitation codes
     )
 
 
-def _basis(declared: BoundedPackaging | PipelinePolicy) -> dict[str, str]:
+def _basis(declared: BoundedPackaging | PipelinePolicy | FlakyVerification | Conflicts) -> dict[str, str]:
     return {name: basis for name, basis in asdict(declared.basis).items() if getattr(declared, name) is not None}
 
 
@@ -449,7 +533,7 @@ def _bundle(
             # One increment per batch has no parameters, so its record would not name the rule.
             packaging = scenario["integration"]["packaging"]
             packaging["rule"] = "bounded" if packaging else "one_increment_per_batch"
-            for name in ("bypass", "pipeline"):
+            for name in ("bypass", "pipeline", "friction"):
                 if scenario["integration"][name] is None:
                     del scenario["integration"][name]
     if not experiment.comparisons:
@@ -513,6 +597,16 @@ def _bundle(
         if scenario.integration is not None and scenario.integration.pipeline is not None
     }:
         card["pipeline_provenance"] = pipeline_provenance
+    if friction_provenance := {
+        scenario.name: {
+            name: _basis(part)
+            for name, part in (("retries", friction.retries), ("conflicts", friction.conflicts))
+            if part is not None
+        }
+        for scenario in experiment.scenarios
+        if scenario.integration is not None and (friction := scenario.integration.friction) is not None
+    }:
+        card["friction_provenance"] = friction_provenance
     _write(stage / "model-card.json", card)
     values: dict[tuple[str, str, str], list[Metric]] = defaultdict(list)
     limitations: set[str] = set() if assumption_provenance is None else {MODEL_EFFORT_REPLACED}
@@ -571,7 +665,8 @@ def _bundle(
                             mode="json",
                             # The v1 trace contract lacks the completion evidence for held-out replay. A run
                             # without a merge queue leaves out the queue's log, one without review after
-                            # integration its items, and one without a pipeline its deployments.
+                            # integration its items, one without a pipeline its deployments, and one without
+                            # friction its attempts and conflicts.
                             exclude={
                                 side: {
                                     "pull_requests": {"__all__": {"first_review_completed_at"}},
@@ -579,7 +674,9 @@ def _bundle(
                                 }
                                 if isinstance(result, FIFOResult)
                                 else {
-                                    name: True for name in ("review_items", "pipeline") if getattr(result, name) is None
+                                    name: True
+                                    for name in ("review_items", "pipeline", "friction")
+                                    if getattr(result, name) is None
                                 }
                                 for side, result in enumerate(row.trace)
                             },
@@ -663,6 +760,9 @@ def _bundle(
                             MERGES_PER_ADDED_ARRIVAL: asdict(per_arrival[replication]),
                         },
                     )
+    curve_uses = _curve_uses(experiment, values)
+    if any(item.extrapolated for item in curve_uses):
+        limitations.add(FRICTION_CURVE_EXTRAPOLATED)
     summary = Summary(
         evidence=evidence,
         requested_replications=experiment.replications,
@@ -684,6 +784,7 @@ def _bundle(
         origin_assumptions=_origin_assumptions(experiment),
         merge_queues=merge_queues,
         integration_policies=integration_policies,
+        curve_uses=curve_uses,
     )
     _write(stage / "summary.json", summary.model_dump(mode="json"))
     with (stage / "summary.csv").open("w", encoding="utf-8", newline="") as output:
