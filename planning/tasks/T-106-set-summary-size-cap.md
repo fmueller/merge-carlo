@@ -25,7 +25,7 @@ updated_at: "2026-12-24T14:15:28Z"
 - The cap allows a baseline and 1,000 scenarios with one assumption set, 10-character names and 1,000 replications, or the task reports measured evidence why that is not reasonable and leaves the number to the maintainer.
 - The time and memory to read a summary at the new cap are measured and documented.
 - `simulate` still refuses, before it starts, every run whose summary `report` could not read.
-- A test inflates a saved summary with merge queues to the longest values the contract allows and checks that it stays within the computed bound. It fails when the bound leaves out a second undefined reason per measure or the other compared measures.
+- A test inflates a saved summary with merge queues and integration policies to the longest values the contract allows and checks that it stays within the computed bound. It fails when the bound leaves out a second undefined reason per measure or the other compared measures, or the integration settings.
 - `docs/artifacts.md` and `CHANGELOG.md` state the final limits.
 
 ## Verification Notes
@@ -39,3 +39,5 @@ updated_at: "2026-12-24T14:15:28Z"
 - The end-to-end check of T-076 never found the bound too small. The largest accepted run with 10-character names, one
   set and 200 replications had 270 pairs with queues. It took 531 s, and its summary had 12,084,389 bytes against a bound
   of 16,742,609. No existing test fails when either part named in the acceptance is dropped from `_summary_size_bound`.
+- After T-089 the cap allows about 230 pairs with 10-character names and about 210 with 30. The end-to-end check measured
+  239 and 229 for one set with integration policies, and 234 to 248 and 221 to 232 with several sets.

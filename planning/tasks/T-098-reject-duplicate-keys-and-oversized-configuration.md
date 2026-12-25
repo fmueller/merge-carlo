@@ -21,12 +21,16 @@ Make scenario and assumption files fail early when they would lose data or hang 
 - `max_review_visits` and `max_verification_attempts` have a documented upper bound in the configuration contract and the exported schema.
 - `max_build_attempts`, `max_queue_attempts` and `max_builds` of a merge queue have such a bound too.
 - `merge_queue:` with nothing under it is rejected with a message that says to declare the queue or leave the key out. Today it runs without a queue.
+- `integration:` with nothing under it is rejected in the same way. Today the scenario runs as plain pull requests.
+- A list after `<<`, such as `<<: [*first, *second]`, gives the first mapping precedence, as YAML defines, or is rejected with a message. Today the last one wins.
+- A `packaging` without `rule` gets a message that names `rule` and its values, and the example in a "must be a list" message fits the key.
 - Reusing one long list through YAML aliases cannot multiply memory far beyond the file's size.
 - An effort product that overflows names the origin whose factor caused it, not only the set.
 - A number in the form `1e2` is either accepted or rejected with a message that says how to write it.
 - Each rejection exits 2 with a specific message and writes nothing. The shipped examples still load.
 - Tests fail when any of these existing limits in `Experiment` is removed: replications, total arrivals, trace indexes, reviewers, and assumption sets.
 - A test fails when `resolve_service` in `simulation/engine.py` accepts a non-finite or boolean effort for one item. The mutation run of T-078 found that no test covers this check.
+- A test fails when `Experiment` checks a coordination delay or an origin override against integration scenarios in the first assumption set only. The check of T-089 found that no test notices this, and the unsupported value would then be ignored.
 
 ## Verification Notes
 
@@ -46,3 +50,5 @@ Make scenario and assumption files fail early when they would lose data or hang 
   names a scenario that is visible in the file.
 - The end-to-end check of T-073 found the last two input problems. It also showed that a second `origin_overrides` block in
   one set silently drops the first, so cover repeated keys inside a set and inside an override.
+- PyYAML 6.0.4 causes the wrong order after `<<`: `flatten_mapping` compares the identity of key strings, not their text,
+  so only one-character keys work. The end-to-end check of T-089 found it.
