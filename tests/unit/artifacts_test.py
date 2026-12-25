@@ -233,8 +233,12 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     queued = Scenario("queue\U0001f600" * 20, merge_queue=MergeQueuePolicy((700, 900), max_group_size=10**40))
     basis = PackagingBasis("assumed", "assumed", "assumed", "assumed", "assumed")
     limits = BoundedPackaging((1, 10**40), 10**41, (1 / 3, 1e300 / 3), 1e301 / 3, 10**40, basis)
-    batched = Scenario("batches\U0001f600" * 20, integration=replace(SINGLE, packaging=limits))
-    scenarios = (*experiment().scenarios, queued, batched)
+    batched = Scenario(
+        "batches\U0001f600" * 20, integration=replace(SINGLE, packaging=limits, bypass=ReviewBypass(1 / 3, 1 / 7))
+    )
+    direct = replace(SINGLE, policy="direct_to_trunk", review="continuous_post_integration_review")
+    after = Scenario("after\U0001f600" * 20, integration=direct)
+    scenarios = (*experiment().scenarios, queued, batched, after)
     names = [RunName(item.name, scenario) for item in sets for scenario in ("baseline", *(s.name for s in scenarios))]
     pairs = tuple(PairedRuns(*sides) for sides in permutations(names, 2))
     config = replace(experiment(), assumptions=sets, scenarios=scenarios, replications=10, comparisons=pairs)
@@ -262,7 +266,7 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     with pytest.raises(ValueError, match="1002 runs and 668 comparisons could need more than"):
         write_experiment(replace(experiment(), assumptions=many), evidence(), tmp_path / "new" / "out")
     monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", size - 1)
-    with pytest.raises(ValueError, match="10 runs and 90 comparisons could need more than"):
+    with pytest.raises(ValueError, match="12 runs and 132 comparisons could need more than"):
         write_experiment(config, evidence(), tmp_path / "new" / "out")
     monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", truncated_size - 1)
     with pytest.raises(ValueError, match="6 runs and 6 comparisons could need more than"):

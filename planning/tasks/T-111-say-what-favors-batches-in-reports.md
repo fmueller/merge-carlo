@@ -22,6 +22,7 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 - The paired merge tables, the backlog list and "Merge difference per added arrival" each say that runs with an integration policy are left out and where they are. "Only the declared comparisons are shown" no longer implies that all of them are in that table.
 - `docs/limitations.md` lists every measure that gives `different_units`, including checks per merge, builds per merge and average queue length. Its note on rounded deadlines also covers verification, which changes demanded service.
 - Tests fail when a pull-request run compared with a batch run appears in the merge tables, when the note that the first tables cover pull requests is missing, when `trunk_breakage_not_modeled` is missing for a bundle with batches and no merge queue, when utilization without any duty is saved as zero, and when an unused `bypass` is saved in `resolved-scenarios.json`.
+- When a batch run with blocking review and no bypass is compared with a pull-request run that has a review bypass, the comparison section points to the unreviewed merges. T-079 added this pointer only for comparisons that include a batch run with a bypass or with review after integration.
 - Reports without an integration policy do not change, and older bundles still render.
 
 ## Verification Notes

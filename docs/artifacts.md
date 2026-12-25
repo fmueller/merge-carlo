@@ -53,12 +53,12 @@ No objects are pickled. Artifacts are:
 | `manifest.json` | Application/model/schema versions, seed/keyed PCG64 scheme, timezone, dependency/Python versions, evidence status, SHA-256 hashes, and source model/dataset lineage |
 | `resolved-scenarios.json` | Entire resolved experiment, including baseline inputs, UTC bounds and elapsed durations; `demand_kinds` distinguishes additive from replacement transforms |
 | `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced; with a merge queue, `merge_queue_provenance` gives the basis of each queue value per scenario; with bounded packaging, `packaging_provenance` gives the basis of each declared limit per scenario |
-| `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations. `merge_queue` is `null` in a run without a queue. A run with an integration policy has its measures in `batch_metrics`, and `merges` and `metrics` are `null`; in every other run `batch_metrics` is `null` |
+| `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations. `merge_queue` is `null` in a run without a queue. A run with an integration policy has its measures in `batch_metrics`, and `merges` and `metrics` are `null`; in every other run `batch_metrics` is `null`. Its `post_integration_review` is `null` without review after integration |
 | `paired-deltas.jsonl` | One row per comparison and replication: both runs, the all-work merge difference, the differences of the other compared measures and the merge difference per added arrival, each with a reason when undefined. The relative merge difference is also undefined, as `zero_baseline`, when the compared-with run merged nothing |
 | `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired summaries of merges, the other compared measures and the merge difference per added arrival, overrides by origin, the main settings of each merge queue, the resolved settings of each integration policy, and event probabilities |
 | `summary.csv` | Long-form metric summaries with total, defined, excluded, median, central-90% bounds and undefined reason |
 | `report.md` | Deterministic six-section report, read from `summary.json` |
-| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved. A run with a merge queue adds every queue entry and build in `merge_queue`. A run with an integration policy instead lists its batches, with the increments and drawn limits of each |
+| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved. A run with a merge queue adds every queue entry and build in `merge_queue`. A run with an integration policy instead lists its batches, with the increments and drawn limits of each and whether it bypassed review. An increment's `bypass_eligible` is the operator's label, not the drawn eligibility; the batch's `review_bypassed` gives the outcome. With review after integration, it also lists every review item: when it was created, started and completed, its reviewer, its findings, and whether it was unfinished at the end |
 
 The manifest hashes every other file, including the report; it does not hash
 itself. `dataset_content_hash` currently identifies the canonical serialized
@@ -74,7 +74,7 @@ Summaries retain scalar metric values for exact run-level quantiles; they do not
 pool individual PR latencies or retain all replication/trace objects. Baselines
 are counted once per assumption and replication. Both `all_work` and `new_ready`
 are preserved, including fixed-horizon total/eligible/excluded counts, and
-`review_service`, `merge_queue` and `integration` cover all work. Undefined
+`review_service`, `merge_queue`, `integration` and `post_integration_review` cover all work. Undefined
 replication reasons remain in paired rows.
 
 `summary.json` carries `replication_counts`: requested, usable and
@@ -134,14 +134,24 @@ mixes runs with and without a queue that trunk breakage is not modeled. The limi
 empty and every `merge_queue.*` row has the reason `no_merge_queue`, or `engine_truncated` for
 a truncated run.
 
-`integration_policies` lists the policy, gate, review and packaging of each scenario that integrates
-in batches. For bounded packaging it holds the smallest and largest size and age a batch can draw,
+`integration_policies` lists the policy, gate, review, packaging and review bypass of each scenario that
+integrates in batches. `bypass` is `null` without one. For bounded packaging it holds the smallest and largest size and age a batch can draw,
 after the maximums, with the maximums and the cadence. The report then adds the [integration
 measures](limitations.md#integration-measures) and a table of the comparisons with such a run, leaves
 these runs out of the tables about pull requests, and says beside them that trunk breakage is not
 modeled. The limitation `trunk_breakage_not_modeled` marks such a bundle too. In a bundle without an
 integration policy, the list is empty and the report does not change. The reader rejects settings
 that do not match the scenarios whose `unit` is `batch`.
+
+A scenario with review after integration adds the [measures of that
+review](limitations.md#measures-of-review-after-integration) to the report, and the limitation
+`post_integration_remediation_not_modeled` marks its bundle. Every other run that is not
+truncated has the reason `no_post_integration_review` in each `post_integration_review.*` row. `integration.bypassed_increments`
+has the reason `no_review_bypass` in a batch run without a bypass, and
+`integration.branch_lifetime_*` the reason `no_pull_request_branch` with `direct_to_trunk`. In
+`resolved-scenarios.json`, the bypass of a scenario with an integration policy is in
+`integration.bypass`, and its own `bypass` is `null`. Beside the comparisons, the report repeats the review
+debt and the bypassed increments of the runs that have them. No paired delta of either is saved.
 
 With several assumption sets, every table keeps one row per set and the report
 adds a direction table. It covers comparisons of two pull-request runs within a
@@ -178,8 +188,8 @@ files larger than 16 MiB. It does not authenticate who produced an artifact.
 
 `report` reads a `summary.json` of at most 16 MiB, so `simulate` refuses a run before
 it starts when its summary could be larger. With default comparisons, that allows
-about 230 pairs of assumption set and scenario, counting the baseline as a scenario,
-when names have 10 characters, and about 210 when they have 30. The check assumes the
+about 210 pairs of assumption set and scenario, counting the baseline as a scenario,
+when names have 10 characters, and about 195 when they have 30. The check assumes the
 longest possible numbers and reasons, so it also refuses some runs that would have
 fitted. Version 0.1.1 had no such check: it accepted 1,000 scenarios, but could finish
 a run and then fail without saving anything.
@@ -225,7 +235,7 @@ changes.
 5. New measurements and labels are saved in every run, whether or not the user
    declared anything new.
 
-Four changes show how to apply this:
+Five changes show how to apply this:
 
 - Overrides by origin: without an assumptions file, save nothing. With one,
   `origin_overrides` in `resolved-scenarios.json` holds the resolved probabilities
@@ -246,6 +256,10 @@ Four changes show how to apply this:
   provenance out of `model-card.json`, when the scenario declares none. In `summary.json`, always save
   the integration measures. A run of pull requests has those per increment, and the reason
   `no_integration_policy` for those per batch.
+- Review after integration and bypass for batches: leave `bypass` out of `integration` in
+  `resolved-scenarios.json` when the scenario declares none. In `summary.json`, always save the measures,
+  with a reason in a run that they do not apply to. Older files lack them because their batches all had
+  blocking review. A trace leaves out `review_items` when there is no review after integration.
 
 The v0.1.1 test in `tests/unit/experiment_test.py` checks this for a run without new
 inputs, and checks that every measurement v0.1.1 saved still has the same value. Its

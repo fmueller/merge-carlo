@@ -31,6 +31,7 @@ dependencies:
     - T-109-say-what-an-incomplete-collection-is-missing
     - T-110-save-review-queue-length-of-batch-runs
     - T-111-say-what-favors-batches-in-reports
+    - T-112-say-when-a-bypass-has-no-eligible-work
 updated_at: "2026-12-23T20:29:44Z"
 ---
 

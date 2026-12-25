@@ -25,7 +25,7 @@ class ReviewBypass:
     """Assumed eligibility and independent audit probabilities, not a classifier.
 
     None eligibility uses operator-supplied PullRequest.bypass_eligible labels.
-    Audit flags are always resolved by the engine, once at proposal entry.
+    Audit flags are always resolved by the engine, once per item and before any review.
     """
 
     eligible_fraction: float | None
@@ -36,6 +36,18 @@ class ReviewBypass:
             raise ValueError("eligible fraction must be between zero and one")
         if not 0 <= self.audit_fraction <= 1:
             raise ValueError("audit fraction must be between zero and one")
+
+    def draw(self, item_id: str, *, labeled: bool, root_seed: int, replication: int) -> tuple[bool, bool]:
+        """Return whether this item is eligible, and whether it is eligible but audited."""
+        eligible = (
+            labeled
+            if self.eligible_fraction is None
+            else random_stream(root_seed, replication, item_id, "bypass-eligibility").random() < self.eligible_fraction
+        )
+        audited = (
+            eligible and random_stream(root_seed, replication, item_id, "bypass-audit").random() < self.audit_fraction
+        )
+        return eligible, audited
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,13 +220,13 @@ class ReviewCapacity:
             self.withdraw(item_id)
         return finished
 
-    def start(self, at: Fraction, queue: Iterable[WaitingReview]) -> list[str]:
+    def start(self, at: Fraction, queue: Iterable[WaitingReview]) -> dict[str, str]:
         """Give each free reviewer on duty, by identifier, the first item in the queue that is not their own.
 
-        Return the items whose review starts, in that order.
+        Return the reviewer of each item whose review starts, in that order.
         """
         waiting = list(queue)
-        started = []
+        started = {}
         for reviewer_id in self.duty:
             if reviewer_id in self._reviews or self._duty_end(reviewer_id, at) is None:
                 continue
@@ -222,7 +234,7 @@ class ReviewCapacity:
             if item is not None:
                 waiting.remove(item)
                 self._reviews[reviewer_id] = _Review(item.item_id, item.effort_seconds)
-                started.append(item.item_id)
+                started[item.item_id] = reviewer_id
         return started
 
     def next_events(self, at: Fraction) -> list[Fraction]:
@@ -484,14 +496,8 @@ def run_fifo(
                     schedule(pr_id, now, coordination_seconds)
             for p in arrivals.get(now, []):
                 if bypass is not None:
-                    eligible = (
-                        p.bypass_eligible
-                        if bypass.eligible_fraction is None
-                        else random_stream(root_seed, replication, p.pr_id, "bypass-eligibility").random()
-                        < bypass.eligible_fraction
-                    )
-                    audited = eligible and (
-                        random_stream(root_seed, replication, p.pr_id, "bypass-audit").random() < bypass.audit_fraction
+                    eligible, audited = bypass.draw(
+                        p.pr_id, labeled=p.bypass_eligible, root_seed=root_seed, replication=replication
                     )
                     p = replace(p, bypass_eligible=eligible, bypass_audited=audited)
                 if (

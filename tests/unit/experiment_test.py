@@ -45,7 +45,7 @@ from merge_carlo.experiment import (
     build_experiment,
     load_model,
 )
-from merge_carlo.reporting import write_report
+from merge_carlo.reporting import render_report, write_report
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateArrival, WeekTemplate
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow
 from merge_carlo.simulation.domain import WorkOrigin
@@ -2019,6 +2019,139 @@ def test_integration_policies_save_and_report_the_same_work_in_different_batches
     assert "| base | long | all_work" not in report and "not_a_pull_request_run" not in report
 
 
+REVIEWS = f"""  - name: blocking
+    integration: &single{SINGLE}
+  - name: continuous
+    integration: &continuous {{<<: *single, policy: direct_to_trunk, review: continuous_post_integration_review}}
+  - name: nobody
+    absences: &away [{{reviewer: reviewer, absences: [{{start: 2026-09-07T00:00:00, end: 2026-09-09T00:00:00}}]}}]
+    integration: *continuous
+  - name: bypass
+    bypass: {{eligible_fraction: 1, audit_fraction: 0}}
+    integration: {{<<: *single, policy: direct_to_trunk}}
+  - name: audited
+    bypass: {{eligible_fraction: 1, audit_fraction: 1}}
+    integration: *single
+  - name: stuck
+    absences: *away
+    integration: *single
+comparisons:
+  - {{run: {{assumption: base, scenario: continuous}}, compared_with: {{assumption: base, scenario: blocking}}}}
+  - {{run: {{assumption: base, scenario: bypass}}, compared_with: {{assumption: base, scenario: baseline}}}}
+  - {{run: {{assumption: base, scenario: stuck}}, compared_with: {{assumption: base, scenario: bypass}}}}
+"""
+
+
+def test_review_after_integration_and_bypass_are_saved_and_reported(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    sets = BATCH_SETS.replace("verification_seconds: 600", "verification_seconds: 600, first_change_probability: 1")
+    # Verification takes 600 seconds and a review 300. The window is 86400-172800, and duty ends at 172799.
+    # The first item is created at 86000, before the window, and reviewed until 86300. The second is created at
+    # 86200, waits 100 seconds and completes at 86601, because duty pauses for a second at midnight. The last is
+    # created at 172600 and never completes.
+    ready = (85_400, 85_600, 90_000, 172_000)
+    result = CliRunner().invoke(app, batch_args(tmp_path, out, REVIEWS, sets, ready))
+    assert result.exit_code == 0, result.output
+    summary = json.loads((out / "summary.json").read_text())
+    rows = {(row["scenario"], row["metric"]): row for row in summary["rows"]}
+
+    def medians(scenario: str, group: str, *names: str) -> list[float | None]:
+        return [rows[scenario, f"{group}.{name}"]["summary"]["median"]["value"] for name in names]
+
+    items = ("review_debt_start", "created_items", "completed_items", "review_debt_end", "unreviewed_increments_end")
+    times = (
+        *("started_reviews", "integration_to_review_start_median", "integration_to_review_completion_median"),
+        *("reviews_with_findings", "review_debt_age_median", "waiting_items_peak"),
+    )
+    assert medians("continuous", "post_integration_review", *items) == [1, 2, 2, 1, 1]
+    assert medians("continuous", "post_integration_review", *times) == [2, 0, 350.5, 2, 200, 0]
+    # Without duty nothing is reviewed. No time is defined, and the debt grows by every item.
+    assert medians("nobody", "post_integration_review", *items) == [2, 2, 0, 4, 4]
+    assert medians("nobody", "post_integration_review", *times) == [0, None, None, 0, pytest.approx(84_400), 4]
+    for name, reason in (
+        ("integration_to_review_start_p95", "no_started_reviews"),
+        ("integration_to_review_completion_p95", "no_completed_reviews"),
+    ):
+        assert rows["nobody", f"post_integration_review.{name}"]["undefined_reasons"] == {reason: 2}
+    assert rows["nobody", "all_work.review_utilization"]["undefined_reasons"] == {"no_declared_review_capacity": 2}
+    # Integration does not depend on the review.
+    for scenario in ("continuous", "nobody", "bypass"):
+        assert medians(scenario, "integration", "integrated_increments", "ready_to_integration_p95") == [2, 600]
+        reasons = rows[scenario, "integration.branch_lifetime_median"]["undefined_reasons"]
+        assert reasons == {"no_pull_request_branch": 2}
+    assert medians("bypass", "integration", "bypassed_increments") == [2]
+    assert medians("audited", "integration", "bypassed_increments") == [0]
+    assert medians("bypass", "review_service", "demanded_seconds", "consumed_seconds") == [0, 0]
+    assert rows["continuous", "integration.bypassed_increments"]["undefined_reasons"] == {"no_review_bypass": 2}
+    # Runs without review after integration have none of its measures, and say so.
+    for scenario in ("baseline", "bypass"):
+        found = [
+            row
+            for (name, metric), row in rows.items()
+            if name == scenario and metric.startswith("post_integration_review.")
+        ]
+        assert len(found) == 15
+        assert all(row["undefined_reasons"] == {"no_post_integration_review": 2} for row in found)
+    assert "post_integration_remediation_not_modeled" in summary["limitations"]
+    # Nothing integrates without a reviewer, but the missing branch is the reason that holds for the whole run.
+    (stuck,) = (pair for pair in summary["comparisons"] if pair["scenario"] == "stuck")
+    assert stuck["undefined_reasons"]["integration.branch_lifetime_median"] == {"no_pull_request_branch": 2}
+
+    resolved = json.loads((out / "resolved-scenarios.json").read_text())["experiment"]["scenarios"]
+    declared = {scenario["name"]: scenario["integration"].get("bypass", "none") for scenario in resolved}
+    assert declared == {
+        **dict.fromkeys(("blocking", "continuous", "nobody", "stuck"), "none"),
+        "bypass": {"eligible_fraction": 1, "audit_fraction": 0},
+        "audited": {"eligible_fraction": 1, "audit_fraction": 1},
+    }
+    traces = {row["scenario"]: row["diagnostics"][1] for row in map(json.loads, (out / "traces.jsonl").open())}
+    assert [item["completed_at"] for item in traces["continuous"]["review_items"]] == [86_300, 86_601, 90_900, None]
+    assert {len(batch["increments"]) for batch in traces["continuous"]["batches"]} == {1}
+    assert "review_items" not in traces["bypass"]
+    assert {batch["review_bypassed"] for batch in traces["bypass"]["batches"]} == {True}
+
+    report = html.unescape((out / "report.md").read_text())
+    sections = {part.splitlines()[0]: part for part in re.split(r"\n##+ ", report)}
+    after = sections["Review after integration"]
+    assert "Remediation after a post-integration finding is not modeled" in after
+    assert "| base | continuous | 1 [1, 1] | 2 [2, 2] | 2 [2, 2] | 1 [1, 1] | 1 [1, 1] | 200 [200, 200] |" in after
+    assert "| base | nobody | 0 [0, 0] | null [null, null]; undefined in 2 of 2 (no_started_reviews: 2) |" in after
+    assert "| base | bypass |" not in after
+    assert "need not add up" in after
+    policies = sections["Integration policies"]
+    assert "| blocking_review, bypass: eligible 1, audited 0 |" in policies
+    assert "no human review is scheduled for" in policies
+    assert "With the same packaging, review and bypass they give the same results." in policies
+    assert "Integrated work can still wait for its review" in policies
+    limits = next(part for name, part in sections.items() if name.startswith("Interpretation"))
+    assert "a batch reaches trunk before its one review" in limits
+    assert "a batch gets no human review if every increment in it is eligible and none is audited" in limits
+    compared = sections["Comparisons with an integration policy"]
+    assert "Remediation after a post-integration finding is not modeled" in compared
+    # The debt stands beside the deltas, so that faster integration does not read as finished work.
+    assert "| base | continuous | 1 [1, 1] | 1 [1, 1] | null [null, null]; undefined in 2 of 2" in compared
+    assert "| base | nobody |" not in compared
+    # A pull-request run has no row in that table, whether or not it bypasses reviews.
+    assert "A bypass can leave out whole reviews" in compared
+    assert "For pull-request runs, see Bypassed merges" in compared
+    assert (
+        "| Review debt at the end | Unreviewed increments at the end | Increments that bypassed review in the window |"
+    ) in compared
+
+    def only(scenario: str) -> str:
+        kept = [pair for pair in summary["comparisons"] if pair["scenario"] == scenario]
+        (tmp_path / "summary.json").write_text(json.dumps(summary | {"comparisons": kept}))
+        return render_report(tmp_path).split("### Comparisons with an integration policy\n")[1].split("\n## ")[0]
+
+    # The text and the table cover only the runs that are compared.
+    after_integration, bypassed = only("continuous"), only("stuck")
+    assert "Remediation after a post-integration finding is not modeled" in after_integration
+    assert "leave out whole reviews" not in after_integration and "Bypassed merges" not in after_integration
+    assert "leave out whole reviews" in bypassed and "Remediation after" not in bypassed
+    assert "| base | bypass | null" in bypassed and "| base | stuck | null" not in bypassed
+    assert not re.search(r"deploys|deployed|released|(is|are) safe", report)
+
+
 def test_comparing_a_batch_with_a_merge_queue_shows_both_limitations(tmp_path: Path) -> None:
     text = f"""  - name: queue
     merge_queue: {{build_seconds: [600]}}
@@ -2104,9 +2237,9 @@ def test_every_policy_accounts_for_the_same_increments(tmp_path: Path, change: s
     [
         ("policy: direct_to_trunk", "", "direct_to_trunk cannot be combined with blocking_review"),
         (
-            "policy: direct_to_trunk, review: continuous_post_integration_review",
+            "policy: direct_to_trunk}, bypass: {eligible_fraction: 0.5, audit_fraction: 0",
             "",
-            "continuous_post_integration_review is not yet supported",
+            "unless a bypass with eligible fraction one and audit fraction zero removes every review",
         ),
         ("gate: merge_queue", "", "merge_queue is not yet supported"),
         ("gate: none", "", "integration.gate: Input should be 'direct_verification' or 'merge_queue'"),
@@ -2124,7 +2257,6 @@ def test_every_policy_accounts_for_the_same_increments(tmp_path: Path, change: s
             "basis names cadence_seconds, which this packaging does not set",
         ),
         ("packaging: {rule: weekly}", "", "scenarios.0.integration.packaging: Input tag 'weekly'"),
-        ("}, bypass: {eligible_fraction: 0.5, audit_fraction: 0", "", "review bypass for batches is not yet supported"),
         (
             "review: continuous_post_integration_review}, bypass: {eligible_fraction: 1, audit_fraction: 0",
             "",

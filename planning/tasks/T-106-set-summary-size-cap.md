@@ -41,3 +41,5 @@ updated_at: "2026-12-24T14:15:28Z"
   of 16,742,609. No existing test fails when either part named in the acceptance is dropped from `_summary_size_bound`.
 - After T-089 the cap allows about 230 pairs with 10-character names and about 210 with 30. The end-to-end check measured
   239 and 229 for one set with integration policies, and 234 to 248 and 221 to 232 with several sets.
+- After T-079 the cap allows about 210 pairs with 10-character names and about 195 with 30. Measured with 1 to 20
+  assumption sets: 200 to 215 and 190 to 200. The new rows are saved in every run.

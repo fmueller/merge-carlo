@@ -1,0 +1,81 @@
+# Every number in this file is invented. Replace the batch limits, the bypass fractions and the duty
+# with your own before you read anything into the results.
+schema_version: 1
+execution:
+  observation_start: "2026-09-07T00:00:00"
+  horizon_days: 28
+  warmup_days: 14
+  root_seed: 42
+  replications: 100
+  calendars:
+    - name: review-duty
+      timezone: Europe/Berlin
+      windows:
+        - {name: monday, weekday: 0, start: "09:00:00", end: "12:00:00"}
+        - {name: tuesday, weekday: 1, start: "09:00:00", end: "12:00:00"}
+        - {name: wednesday, weekday: 2, start: "09:00:00", end: "12:00:00"}
+        - {name: thursday, weekday: 3, start: "09:00:00", end: "12:00:00"}
+        - {name: friday, weekday: 4, start: "09:00:00", end: "12:00:00"}
+  reviewers:
+    - {name: reviewer-a, calendar: review-duty}
+    - {name: reviewer-b, calendar: review-duty}
+scenarios:
+  # Every scenario packages its work in the same way. Within each comparison, the work and the duty are the same
+  # too, so only the review and the name of the policy differ.
+  - name: review-first
+    integration: &review-first
+      policy: short_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 3
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        basis:
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+      gate: direct_verification
+      review: blocking_review
+  - name: trunk-then-review
+    integration: &trunk-then-review
+      <<: *review-first
+      policy: direct_to_trunk
+      review: continuous_post_integration_review
+  # No human review is scheduled for some batches, or for any of them.
+  - name: some-bypass
+    bypass: {eligible_fraction: 0.6, audit_fraction: 0.1}
+    integration: *review-first
+  - name: trunk-no-review
+    bypass: {eligible_fraction: 1, audit_fraction: 0}
+    integration:
+      <<: *review-first
+      policy: direct_to_trunk
+  # Each of these takes capacity away, or adds work, before and after integration.
+  - name: absence-review-first
+    absences: &absence
+      - reviewer: reviewer-b
+        absences:
+          - {start: "2026-09-07T00:00:00", end: "2026-10-05T00:00:00"}
+    integration: *review-first
+  - name: absence-trunk-then-review
+    absences: *absence
+    integration: *trunk-then-review
+  - name: demand-review-first
+    demand: &demand {kind: additive_ai, fraction: 0.5}
+    integration: *review-first
+  - name: demand-trunk-then-review
+    demand: *demand
+    integration: *trunk-then-review
+comparisons:
+  - run: {assumption: base, scenario: trunk-then-review}
+    compared_with: {assumption: base, scenario: review-first}
+  - run: {assumption: base, scenario: some-bypass}
+    compared_with: {assumption: base, scenario: review-first}
+  - run: {assumption: base, scenario: trunk-no-review}
+    compared_with: {assumption: base, scenario: review-first}
+  - run: {assumption: base, scenario: absence-trunk-then-review}
+    compared_with: {assumption: base, scenario: absence-review-first}
+  - run: {assumption: base, scenario: demand-trunk-then-review}
+    compared_with: {assumption: base, scenario: demand-review-first}

@@ -30,6 +30,8 @@ class WorkIncrement:
     origin: WorkOrigin
     ready_at: float
     abandonment_deadline: float | None = None
+    # The operator's label for a review bypass without an eligible fraction.
+    bypass_eligible: bool = False
 
     def __post_init__(self) -> None:
         if not self.increment_id or not self.author_id:
@@ -44,7 +46,14 @@ class WorkIncrement:
         """Each pull-request arrival is one increment and keeps its identifier."""
         if arrival.state is not PullRequestState.READY:
             raise ValueError("an increment requires a fresh pull-request arrival")
-        return cls(arrival.pr_id, arrival.author_id, arrival.origin, arrival.ready_at, arrival.abandonment_deadline)
+        return cls(
+            arrival.pr_id,
+            arrival.author_id,
+            arrival.origin,
+            arrival.ready_at,
+            arrival.abandonment_deadline,
+            arrival.bypass_eligible,
+        )
 
 
 @dataclass(frozen=True, slots=True)

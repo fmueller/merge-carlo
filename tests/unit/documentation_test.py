@@ -157,6 +157,9 @@ def run_shipped_example(tmp_path: Path, heading: str, name: str) -> tuple[dict[s
         f"examples/{name}.yaml": str(tmp_path / "scenarios.yaml"),
         f"out/{name}": str(tmp_path / "out"),
     }
+    assumptions = f"examples/{name}-assumptions.yaml"
+    if assumptions in args:
+        paths[assumptions] = str(ROOT / assumptions)
     result = CliRunner().invoke(app, _replace_cli_paths(args, paths))
     assert result.exit_code == 0, result.output
     return shipped, json.loads((tmp_path / "out" / "summary.json").read_text())
@@ -208,6 +211,26 @@ def test_documented_integration_policies_run_as_shipped(tmp_path: Path) -> None:
     assert largest < warmup
     # A boundary at the end of the warm-up would close every open long-lived batch as the window starts.
     assert warmup % limits["long-lived"]["cadence_seconds"] != 0
+
+
+@pytest.mark.unit
+def test_documented_review_policies_run_as_shipped(tmp_path: Path) -> None:
+    shipped, summary = run_shipped_example(tmp_path, "## Choose when work is reviewed", "review-policies")
+    policies = {item["scenario"]: item for item in summary["integration_policies"]}
+    # Every scenario packages the work in the same way, and each pair has the same demand and absences.
+    assert len({json.dumps(item["packaging"]) for item in policies.values()}) == 1
+    scenarios = {item["name"]: item for item in shipped["scenarios"]}
+    seen = set()
+    for pair in summary["comparisons"]:
+        run, other = pair["scenario"], pair["compared_with"]["scenario"]
+        assert all(scenarios[run].get(key) == scenarios[other].get(key) for key in ("demand", "absences"))
+        assert (policies[other]["review"], policies[other]["bypass"]) == ("blocking_review", None)
+        seen.add((policies[run]["policy"], policies[run]["review"], policies[run]["bypass"] is not None))
+    assert seen == {
+        ("direct_to_trunk", "continuous_post_integration_review", False),
+        ("short_lived_pull_request", "blocking_review", True),
+        ("direct_to_trunk", "blocking_review", True),
+    }
 
 
 @pytest.mark.unit

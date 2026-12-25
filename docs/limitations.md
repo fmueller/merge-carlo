@@ -694,32 +694,37 @@ arrivals instead.
 
 ## Integration policies
 
-`simulation.integration.run_integration` takes packaged batches through verification, human
-review and integration into trunk. It is a separate model beside `run_fifo`. Scenario files
+`simulation.integration.run_integration` takes packaged batches through verification and
+integration into trunk, with human review before, after or not at all. It is a separate model beside `run_fifo`. Scenario files
 [choose it with `integration`](configuration.md#compare-integration-policies), and a run without
 that key stays a pull-request run. Integration is neither deployment nor release.
 
 An `IntegrationWorkflow` names an integration policy, a packaging rule, a gate and a review
 policy, and optionally a review bypass. Each is chosen separately:
 
-- **Runs today.** `short_lived_pull_request` and `long_lived_pull_request`, each with
-  `direct_verification` and `blocking_review`.
-- **Valid, but not yet supported.** The `merge_queue` gate, `continuous_post_integration_review`
-  and review bypass. `direct_to_trunk` needs one of the last two. Scenario files and
-  `run_integration` reject these.
+- **Runs today.** With the `direct_verification` gate, `short_lived_pull_request` and
+  `long_lived_pull_request` run with `blocking_review`, with or without a review bypass, and all
+  three policies run with [`continuous_post_integration_review`](#review-after-integration).
+  `direct_to_trunk` also runs with a [bypass](#review-bypass-for-batches) that removes every review.
+- **Valid, but not yet supported.** The `merge_queue` gate. Scenario files and `run_integration`
+  reject it.
 - **Invalid.** `direct_to_trunk` with blocking review, unless a bypass with eligible fraction one
   and audit fraction zero removes every review; and review bypass with continuous review.
   Creating the workflow fails.
 
 **The two pull-request policies differ only in their name and the packaging you declare for
-them.** With the same packaging they give the same result. The model neither checks that a
+them.** With the same packaging, review and bypass they give the same result. The model neither checks that a
 "short-lived" batch is small nor adds a duration or risk for a long-lived branch.
+`direct_to_trunk` is also only a name for declared choices, except that it has no pull-request
+branch and therefore no branch lifetime. With the same packaging, review and bypass, its work
+integrates at the same times as that of a pull-request policy.
 
 ### What happens to a batch
 
-A batch is verified, reviewed and then integrates at once. If verification fails, it is
-verified again after the rework delay (`author_response_seconds`). If a review requests changes,
-it is verified and reviewed again after the same delay.
+With blocking review, a batch is verified, reviewed and then integrates at once. If verification
+fails, it is verified again after the rework delay (`author_response_seconds`). If a review requests
+changes, it is verified and reviewed again after the same delay. Verification, rework and packaging
+work the same way with the other review policies.
 
 - **Verification.** Each increment draws whether it fails, and one failure fails the batch.
   Only the increments that failed draw again. The others keep their result, also after requested
@@ -758,9 +763,65 @@ leaves, the batch closes and does not integrate. Nothing happens at the horizon 
 due then is censored, including a batch that packaging still holds open. A batch that integrated,
 was abandoned completely or was censored never changes again.
 
+### Review after integration
+
+With `continuous_post_integration_review`, a batch integrates at the moment its verification
+passes. At that moment it creates one review item, which waits for a reviewer. **Nothing that
+happens to the item changes the integration.**
+
+- **Capacity.** Reviewers work as they do before integration: only on duty, never on their own
+  batch, on one item at a time, and they keep an interrupted review until they are on duty again.
+  The first item created comes first, then the smaller batch identifier. The effort is the sum over
+  the increments that integrated.
+- **Findings.** When a review completes, each increment draws once whether it has a finding, with
+  `first_change_probability`. The key is the one of its first requested change under blocking
+  review. The same increment therefore gets the same first answer under both policies, in every
+  packaging. `repeat_change_probability` has no effect.
+- **After a finding.** The review is complete and the finding is counted. It creates no rework and no
+  second visit. **Remediation after a finding is not modeled**, so the results leave out its cost and
+  its time.
+- **Deadlines.** An abandonment deadline is the time at which an author gives up on work that has not
+  integrated. After integration it has no effect: the increment stays integrated, and its effort
+  stays in the review item.
+- **The horizon.** An item that is unfinished at the horizon is **review debt**, whether it waits or
+  is in review. It is neither a completed review nor a failed integration.
+- **Limits.** An item gets one visit, so `max_review_visits` never applies to it.
+
+Simultaneous events keep the order above, and the new item comes into existence when verification
+ends:
+
+- An increment whose deadline is the moment its verification would end leaves first, and the
+  verification starts again.
+- A review that ends when another batch integrates ends first. Its reviewer then takes the oldest
+  waiting item, which can be the new one if no older one waits.
+- Duty that starts when a batch integrates can start its review at that moment, and the time from
+  integration to review start is zero. Duty that ends then cannot.
+- A review that would end exactly at the horizon stays unfinished, although all its effort was spent.
+  A batch whose verification would end there does not integrate and creates no item.
+
+### Review bypass for batches
+
+A [bypass](#review-bypass) beside `blocking_review` means that no human review is scheduled for some
+batches, before or after integration. It cannot be combined with continuous review.
+
+- **Draws.** Every increment draws eligibility and audit with the keys that `run_fifo` uses, so a pull
+  request and its increment get the same answers. With an eligible fraction of `None`, eligibility is the
+  operator's label, which `WorkIncrement.from_arrival` keeps. Generated arrivals have no label, so a
+  scenario file that leaves out `eligible_fraction` bypasses nothing.
+- **Decision.** A batch bypasses review if every increment is eligible and none is audited. This is
+  decided once, when the batch first passes verification, for the increments it holds then. An
+  ineligible or audited increment that leaves earlier does not count. One that leaves later, while the
+  batch waits, is in review or is in rework, changes nothing: the batch still needs its reviews. Larger
+  batches therefore bypass less often at the same fractions.
+- **Result.** A batch that bypasses integrates at the moment its verification passes. It is recorded as
+  `review_bypassed`, with no visit and no review item. It is **neither reviewed nor review debt**.
+- **`direct_to_trunk`** accepts a bypass only with an eligible fraction of one and an audit fraction of
+  zero.
+
 ### Differences from pull-request runs
 
-A batch of one increment behaves like a pull request in `run_fifo` with the same seed, except:
+With blocking review, with or without a bypass, a batch of one increment behaves like a pull request in
+`run_fifo` with the same seed, except:
 
 - After requested changes, a pull request draws its verification again and can fail. A batch
   cannot. Results differ only if both failures and requested changes occur.
@@ -779,7 +840,8 @@ A batch of one increment behaves like a pull request in `run_fifo` with the same
   run.
 
 `no_eligible_reviewer` names each increment that nobody but its author could review after it was
-ready, by the same rule as for pull requests. Trunk breakage is not modeled: a batch verified
+ready, by the same rule as for pull requests. It leaves out increments that are eligible for a bypass
+and not audited, even if another increment makes their batch need a review. Trunk breakage is not modeled: a batch verified
 against an old base always integrates cleanly.
 
 ### Integration measures
@@ -815,9 +877,10 @@ integrating or is still open gives no sample.
 | Measure | What it covers | Undefined |
 | --- | --- | --- |
 | `integrated_batches` | The sample size of this group. | - |
+| `bypassed_increments` | Those of the `integrated_increments` whose batch bypassed review. No human review is scheduled for them. | `no_review_bypass`, if the scenario declares no bypass |
 | `batch_size_*` | Increments that the batch integrates. Those that left before do not count. | `no_integrated_batches` |
 | `batch_age_*` | Seconds from the opening of the batch, when its first increment is ready, until packaging closes it. | `no_integrated_batches` |
-| `branch_lifetime_*` | Seconds from the opening of the batch until it integrates: its age, plus verification, rework, review and all waiting. | `no_integrated_batches` |
+| `branch_lifetime_*` | Seconds from the opening of the batch until it integrates: its age, plus verification, rework, blocking review and all waiting. | `no_integrated_batches`; with `direct_to_trunk`, always `no_pull_request_branch` |
 | `open_batches_end` | Batches that are still open at the horizon, in packaging, verification, rework or review. | - |
 
 If the increment that opened a batch leaves while others remain, age and lifetime still count from
@@ -841,6 +904,43 @@ Read the measures with these limits in mind:
 - Lifetime ends at integration. It says nothing about deployment, release or conflicts, which
   are not part of it.
 
+### Measures of review after integration
+
+Each run with `continuous_post_integration_review` saves these measures once, as
+`post_integration_review.*`, over all review items in the measurement window, including items created
+before it starts. An item is created when its batch integrates, so an item is one batch. The window
+rule is the one above. Every other run gives the reason `no_post_integration_review`, never a zero, and a
+truncated run gives `engine_truncated`.
+
+| Measure | What it covers | Undefined |
+| --- | --- | --- |
+| `review_debt_start` | Items created before the window whose review had not completed before it. A review that completes exactly when the window starts still counts. | - |
+| `created_items` | Items created in the window. It equals `integrated_batches`. | - |
+| `completed_items` | Items whose review completes in the window, whenever they were created. It is the sample of `integration_to_review_completion_*` and the denominator of `reviews_with_findings`. | - |
+| `review_debt_end` | Items that are unfinished at the horizon, waiting or in review. It is the sample of `review_debt_age_*`. | - |
+| `unreviewed_increments_end` | The integrated increments in those items: integrated work that still awaits a completed review. | - |
+| `review_debt_age_*` | Seconds from integration to the horizon for each item of `review_debt_end`, also for the part before the window. | `no_review_debt` |
+| `started_reviews` | Items whose review starts in the window, whenever they were created and whether or not they complete. | - |
+| `integration_to_review_start_*` | Seconds from integration to the start of the review, for each of the `started_reviews`. | `no_started_reviews` |
+| `integration_to_review_completion_*` | Seconds from integration to the end of the review, for each of the `completed_items`. | `no_completed_reviews` |
+| `reviews_with_findings` | Those of the `completed_items` in which at least one increment has a finding. | - |
+| `waiting_items_peak` | The most items that wait for their review to start at one time, settled after all events at that time. Items in review do not count, nor does one whose review starts as it is created. | - |
+| `waiting_items_time_average` | The number of waiting items averaged over the window. | - |
+
+In every run, `review_debt_start` + `created_items` = `completed_items` + `review_debt_end`.
+Reviewer time is in `review_service` and `all_work.review_utilization`, as for every run. An item
+demands its effort when it is created.
+
+- **Read the times beside the debt.** Items that no reviewer has started have no time to review start,
+  and debt has no time to completion. When review falls behind, these times can therefore stay short or
+  have no value while the debt grows. Without any review capacity they are undefined, never zero.
+- **Faster integration here does not remove the review.** Each batch still needs its one review. Rework
+  and repeat reviews after a finding are left out, so the demanded effort can be lower than with blocking
+  review. Read `ready_to_integration_*` beside `review_debt_end`.
+- **`waiting_items_*` count items after integration.** They are not a queue of batches that wait for a
+  blocking review, nor one of pull requests, and are never compared with either.
+- The measures do not show that unreviewed work is safe, or that a finding is a defect.
+
 ### What compares with a pull-request run
 
 Each comparison saves paired deltas. A run with an integration policy, on either side, has these:
@@ -853,7 +953,11 @@ Each comparison saves paired deltas. A run with an integration policy, on either
 - **Reviewer time** (`all_work.review_utilization`, and demanded and consumed `review_service`). It
   compares with any other run, because it describes the reviewers and not the items they review.
 - **Branch lifetime** (`branch_lifetime_median`). It compares only two runs with an integration
-  policy. A pull-request run does not have it.
+  policy other than `direct_to_trunk`. A pull-request run and `direct_to_trunk` do not have it.
+
+The [measures of review after integration](#measures-of-review-after-integration) have no paired
+deltas. The report shows them for each run, and lists the review debt of the runs again beside the
+comparisons.
 
 Counts of pull requests and batches are different units. Their differences are undefined with the
 reason `different_units`, which includes merges, arrivals, open pull requests and the merge
