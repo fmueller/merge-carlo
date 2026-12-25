@@ -9,6 +9,7 @@ execution:
     - name: review-duty
       timezone: Europe/Berlin
       windows:
+        # Weekday 0 is Monday, so the only reviewer has one duty day a week.
         - name: weekday-morning
           weekday: 0
           start: "09:00:00"
@@ -21,7 +22,7 @@ scenarios:
     demand:
       kind: additive_ai
       fraction: 0.25
-  - name: extended-duty
+  - name: short-duty
     calendars:
       - name: review-duty
         timezone: Europe/Berlin

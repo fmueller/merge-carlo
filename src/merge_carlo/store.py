@@ -272,6 +272,39 @@ def dataset_content_hash(data: dict[str, object]) -> str:
     return hashlib.sha256(_canonical(data).encode()).hexdigest()
 
 
+def export_extraction(db: sqlite3.Connection, extraction_id: UUID) -> dict[str, object]:
+    """Versioned semantic content: no extraction UUID, retrieval time or secret.
+
+    Source timestamps, analysis bounds, API version, statuses, and repository
+    identity are semantic. Retrieval provenance remains in the local manifest.
+    The caller holds the transaction. No workspace key is needed.
+    """
+    row = db.execute("SELECT manifest FROM extractions WHERE id = ?", (str(extraction_id),)).fetchone()
+    if row is None:
+        raise StoreError("extraction not found")
+    metadata = json.loads(row[0])
+    del metadata["id"], metadata["retrieved_at"]
+    result: dict[str, object] = {"schema_version": 1, "manifest": metadata}
+    for name in _MODELS:
+        columns = "payload" if name == "pull_requests" else "pr_id, payload"
+        rows = db.execute(f"SELECT {columns} FROM {name} WHERE extraction_id = ?", (str(extraction_id),)).fetchall()
+        result[name] = sorted(
+            [
+                json.loads(row[0]) if name == "pull_requests" else {"pr_id": row[0], **json.loads(row[1])}
+                for row in rows
+            ],
+            key=_canonical,
+        )
+    result["collection_status"] = [
+        {"kind": kind, "pr_id": parent or None, "status": status, "reason": reason}
+        for kind, parent, status, reason in db.execute(
+            "SELECT kind, pr_id, status, reason FROM collection_status WHERE extraction_id = ? ORDER BY kind, pr_id",
+            (str(extraction_id),),
+        )
+    ]
+    return result
+
+
 def project_observation(kind: Kind, raw: dict[str, object]) -> dict[str, object]:
     """Validate and allowlist a transient record; actor pseudonymization is at save."""
     try:
@@ -423,39 +456,10 @@ class ProjectedStore:
                 self._db.execute("ROLLBACK")
 
     def export(self, extraction_id: UUID) -> dict[str, object]:
-        """Versioned semantic content: no extraction UUID, retrieval time or secret.
-
-        Source timestamps, analysis bounds, API version, statuses, and repository
-        identity are semantic. Retrieval provenance remains in the local manifest.
-        """
+        """Read one extraction as export_extraction describes it, in a single snapshot."""
         try:
             self._db.execute("BEGIN")
-            row = self._db.execute("SELECT manifest FROM extractions WHERE id = ?", (str(extraction_id),)).fetchone()
-            if row is None:
-                raise StoreError("extraction not found")
-            metadata = json.loads(row[0])
-            del metadata["id"], metadata["retrieved_at"]
-            result: dict[str, object] = {"schema_version": self.schema_version, "manifest": metadata}
-            for name in _MODELS:
-                columns = "payload" if name == "pull_requests" else "pr_id, payload"
-                rows = self._db.execute(
-                    f"SELECT {columns} FROM {name} WHERE extraction_id = ?", (str(extraction_id),)
-                ).fetchall()
-                result[name] = sorted(
-                    [
-                        json.loads(row[0]) if name == "pull_requests" else {"pr_id": row[0], **json.loads(row[1])}
-                        for row in rows
-                    ],
-                    key=_canonical,
-                )
-            result["collection_status"] = [
-                {"kind": kind, "pr_id": parent or None, "status": status, "reason": reason}
-                for kind, parent, status, reason in self._db.execute(
-                    "SELECT kind, pr_id, status, reason FROM collection_status "
-                    "WHERE extraction_id = ? ORDER BY kind, pr_id",
-                    (str(extraction_id),),
-                )
-            ]
+            result = export_extraction(self._db, extraction_id)
             self._db.execute("COMMIT")
             return result
         except sqlite3.Error:

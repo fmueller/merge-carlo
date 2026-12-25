@@ -58,3 +58,6 @@ updated_at: "2026-12-24T14:15:28Z"
 - After T-091 the cap still allows about 180 pairs with 10-character names and about 165 with 30, because batches in a merge
   queue use rows that every run already saved. Measured with 1 to 20 assumption sets, also with a queue in every scenario:
   170 to 182 and 152 to 170. The low values come from many sets, where one more scenario adds many pairs.
+- T-097 left the cap alone and restated the limits so that they hold: 180 pairs with 10 ASCII characters and 165 with 30, at up
+  to 1,000 replications. Every even split into sets and scenarios fits. Longer names cost more: about 130 pairs with 100
+  characters. Characters outside ASCII are escaped, so they count several times.

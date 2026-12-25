@@ -1,7 +1,10 @@
 import json
 import re
 import shlex
-from datetime import UTC, datetime
+import subprocess
+import textwrap
+from contextlib import redirect_stdout
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
@@ -12,7 +15,6 @@ from uuid import uuid4
 import httpx
 import pytest
 import yaml
-from pydantic import TypeAdapter
 from typer.testing import CliRunner
 
 from merge_carlo import simulation
@@ -24,27 +26,31 @@ from merge_carlo.configuration import (
     AssumptionConfig,
     ScenarioConfig,
     load_assumption_config,
+    load_scenario_config,
 )
 from merge_carlo.experiment import ModelSource, build_experiment
-from merge_carlo.simulation.domain import WorkOrigin
+from merge_carlo.holdout import read_human_reviewers
 from merge_carlo.simulation.friction import CurveInput
 from merge_carlo.simulation.integration import IntegrationPolicy
 from merge_carlo.simulation.runner import Experiment, PairedRuns, RunName
 from merge_carlo.store import Batch, Manifest, ProjectedStore, WorkspaceKey
-from merge_carlo.validation import (
-    ElapsedDelayObservation,
-    FrozenReplayModel,
-    ObservedOutcomes,
-    ReplayArrival,
-    ReplayDuty,
-    ValidationInput,
-    ValidationThresholds,
-)
 from tests.unit.experiment_test import model, write_model
 
 ROOT = Path(__file__).resolve().parents[2]
 if not (ROOT / "docs").is_dir():
     ROOT = ROOT.parent
+CALIBRATION = "docs/calibration.md"
+OVERRIDES = "## Override assumptions by declared origin"
+CROSS = "## Cross added demand with changed effort"
+
+
+def _documented_blocks(page: str, heading: str, language: str) -> list[str]:
+    """Return the code blocks of one language between a heading and the next heading of any level."""
+    section = (ROOT / page).read_text(encoding="utf-8").split(f"\n{heading}\n")[1]
+    section = re.split(r"^#{2,} ", section, flags=re.MULTILINE)[0]
+    found = re.findall(rf"^ *```{language}\n(.*?)^ *```", section, re.DOTALL | re.MULTILINE)
+    assert found, f"{page} has no {language} block under {heading}"
+    return [textwrap.dedent(block) for block in found]
 
 
 @pytest.mark.unit
@@ -93,21 +99,25 @@ def test_documented_comparisons_run_with_the_shipped_examples() -> None:
     assert len(experiment.comparisons) == len(documented["comparisons"]) == 2
 
 
-def documented_experiment(heading: str) -> Experiment:
-    """Build the assumption sets and scenario fields documented under a heading, on top of the shipped scenarios."""
-    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split(heading)[1]
-    sets, scenarios = (yaml.safe_load(block.split("```")[0]) for block in section.split("```yaml")[1:3])
+def documented_sets_and_scenarios(heading: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read the assumption sets and the scenario fields under a heading, on top of the shipped scenarios."""
+    sets, scenarios = map(yaml.safe_load, _documented_blocks("docs/configuration.md", heading, "yaml")[:2])
     shipped = yaml.safe_load((ROOT / "examples" / "scenarios.yaml").read_text(encoding="utf-8"))
+    return sets, {**shipped, **scenarios}
+
+
+def documented_experiment(heading: str) -> Experiment:
+    sets, scenarios = documented_sets_and_scenarios(heading)
     return build_experiment(
         ModelSource(model(), "c" * 64, ()),
-        ScenarioConfig.model_validate({**shipped, **scenarios}),
+        ScenarioConfig.model_validate(scenarios),
         AssumptionConfig.model_validate(sets),
     )
 
 
 @pytest.mark.unit
 def test_documented_origin_overrides_give_the_contrasts_they_name() -> None:
-    experiment = documented_experiment("## Override assumptions by")
+    experiment = documented_experiment(OVERRIDES)
     neutral = RunName("neutral", "additive-ai")
     assert set(experiment.comparisons) == {
         PairedRuns(RunName(name, "additive-ai"), neutral) for name in ("effort-only", "extra-rounds-only", "combined")
@@ -127,7 +137,7 @@ def test_documented_origin_overrides_give_the_contrasts_they_name() -> None:
 
 @pytest.mark.unit
 def test_documented_cross_of_demand_and_effort_gives_the_pairs_it_names() -> None:
-    experiment = documented_experiment("## Cross added demand")
+    experiment = documented_experiment(CROSS)
     unchanged = RunName("current-effort", "baseline")
     assert set(experiment.comparisons) == {
         PairedRuns(RunName("current-effort", "additive-ai"), unchanged),
@@ -390,14 +400,6 @@ def test_readme_resources_resolve_outside_the_repository() -> None:
     assert "--until" not in readme
 
 
-def _documented_python_source(path: Path) -> str:
-    matches = re.findall(r"```python\n(.*?)\n```", path.read_text(encoding="utf-8"), re.DOTALL)
-    assert len(matches) == 1
-    source = matches[0]
-    assert isinstance(source, str)
-    return source
-
-
 def _synthetic_projected_dataset(tmp_path: Path) -> tuple[Path, Path, str, str]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     workspace_path = tmp_path / "workspace"
@@ -517,83 +519,11 @@ def synthetic_calibration_inputs(tmp_path: Path) -> tuple[dict[str, Path], str]:
     paths = {
         "data/cohort/dataset.sqlite": dataset_path,
         "/private/path/merge-carlo-key": workspace_path,
-        "data/cohort/calibration-coverage.json": coverage_path,
+        "configs/calibration-coverage.json": coverage_path,
         "configs/calibration-assumptions.json": assumptions_path,
         "configs/human-reviewers.json": reviewers_path,
-        "models/repository": tmp_path / "models" / "repository",
     }
     return paths, dataset_hash
-
-
-def _run_documented_calibration(paths: dict[str, Path]) -> Path:
-    documentation_path = ROOT / "docs" / "calibration.md"
-    calibration_source = _documented_python_source(documentation_path)
-    replacements = {json.dumps(source): json.dumps(str(path)) for source, path in paths.items()}
-    replacements["datetime(2026, 7, 1, tzinfo=UTC)"] = "datetime(2026, 9, 1, tzinfo=UTC)"
-    for source, replacement in replacements.items():
-        assert source in calibration_source
-        calibration_source = calibration_source.replace(source, replacement)
-    exec(compile(calibration_source, str(documentation_path), "exec"), {"__name__": "__main__"})
-    return paths["models/repository"]
-
-
-def _write_synthetic_validation_input(path: Path, dataset_hash: str) -> None:
-    request = ValidationInput(
-        dataset_content_hash=dataset_hash,
-        fitting_interval_start=datetime(2026, 8, 1, tzinfo=UTC),
-        training_cutoff=datetime(2026, 9, 1, tzinfo=UTC),
-        validation_interval_start=datetime(2026, 9, 7, tzinfo=UTC),
-        validation_interval_end=datetime(2026, 9, 14, tzinfo=UTC),
-        observed=ObservedOutcomes(1, 1, 1, 1, (60.0,), (1,), 0),
-        model=FrozenReplayModel(
-            model_version="fifo-v0.1",
-            timezone="Europe/Berlin",
-            service_seconds=60,
-        ),
-        arrivals=(ReplayArrival("pr-1", "author", WorkOrigin.HUMAN, datetime(2026, 9, 8, tzinfo=UTC)),),
-        benchmark_observations=(
-            ElapsedDelayObservation(
-                ready_at=datetime(2026, 8, 10, tzinfo=UTC),
-                observed_until=datetime(2026, 8, 20, tzinfo=UTC),
-                first_review_elapsed_seconds=60,
-                completion_category="merged",
-                completion_elapsed_seconds=3600,
-            ),
-        ),
-        reviewer_duty=(
-            ReplayDuty(
-                "reviewer",
-                datetime(2026, 9, 7, tzinfo=UTC),
-                datetime(2026, 9, 14, tzinfo=UTC),
-            ),
-        ),
-        root_seed=42,
-        replications=1,
-        thresholds=ValidationThresholds(min_mature_pull_requests=1, min_replications=1),
-    )
-    payload = TypeAdapter(ValidationInput).dump_python(request, mode="json")
-    payload["schema_version"] = 1
-    path.write_text(json.dumps(payload), encoding="utf-8")
-
-
-def _documented_cli_args(command: str, documentation_path: Path = ROOT / "README.md") -> list[str]:
-    documentation = documentation_path.read_text(encoding="utf-8")
-    for block in re.findall(r"```bash\n(.*?)\n```", documentation, re.DOTALL):
-        lines = block.splitlines()
-        for index, line in enumerate(lines):
-            invocation = line.removeprefix("uv run ")
-            if invocation != f"merge-carlo {command}" and not invocation.startswith(f"merge-carlo {command} "):
-                continue
-            command_lines: list[str] = []
-            for candidate in lines[index:]:
-                if command_lines and candidate.removeprefix("uv run ").startswith("merge-carlo "):
-                    break
-                command_lines.append(candidate)
-            command_text = re.sub(r"\\\s*\n\s*", " ", "\n".join(command_lines))
-            tokens = shlex.split(command_text.removeprefix("uv run "))
-            assert tokens[0] == "merge-carlo"
-            return tokens[1:]
-    raise AssertionError(f"documented {command} command not found")
 
 
 def _replace_cli_paths(args: list[str], replacements: dict[str, str]) -> list[str]:
@@ -604,172 +534,180 @@ def _replace_cli_paths(args: list[str], replacements: dict[str, str]) -> list[st
     return result
 
 
+REVIEWER = 9000000001  # The ID in the documented command.
+
+
+def _collected_repository(request: httpx.Request) -> httpx.Response:
+    """One reviewed and merged pull request a day; two became ready before the documented start."""
+    path = request.url.path
+    if path == "/repos/OWNER/REPOSITORY":
+        return httpx.Response(200, json={"id": 91})
+    first = datetime(2026, 3, 30, 9, tzinfo=UTC)
+    if path.endswith("/pulls"):
+        rows = []
+        for number in range(1, 156):
+            created = first + timedelta(days=number - 1)
+            merged = (created + timedelta(days=2)).isoformat()
+            rows.append(
+                {
+                    "id": number,
+                    "number": number,
+                    "state": "closed",
+                    "created_at": created.isoformat(),
+                    "updated_at": merged,
+                    "closed_at": merged,
+                    "merged_at": merged,
+                    "draft": False,
+                    "title": "PRIVATE_TITLE",
+                    "user": {"id": 101, "type": "User", "login": "PRIVATE_LOGIN"},
+                }
+            )
+        return httpx.Response(200, json=rows)
+    number = int(path.split("/")[-2])
+    ready = first + timedelta(days=number - 1, hours=1)
+    if path.endswith("/reviews"):
+        submitted = (ready + timedelta(hours=2)).isoformat()
+        reviewer = {"id": REVIEWER, "type": "User", "login": "PRIVATE_REVIEWER"}
+        return httpx.Response(
+            200, json=[{"id": number, "state": "APPROVED", "submitted_at": submitted, "user": reviewer}]
+        )
+    # Every fifth one was opened ready, so it has no dated ready event.
+    events = [{"id": number, "event": "ready_for_review", "created_at": ready.isoformat()}] if number % 5 else []
+    return httpx.Response(200, json=events)
+
+
+def _run_documented(page: str, heading: str, key: Path) -> str:
+    """Run every bash block under a heading as written, except for the private key path, and return the output."""
+    output = ""
+    for block in _documented_blocks(page, heading, "bash"):
+        pending = ""
+        for line in block.replace("/private/path/merge-carlo-key", str(key)).replace("\\\n", " ").splitlines():
+            pending += line + "\n"
+            if pending.count("'") % 2:
+                continue
+            args = shlex.split(pending.removeprefix("uv run "))
+            pending = ""
+            if args[0] == "merge-carlo":
+                result = CliRunner().invoke(app, args[1:])
+                assert result.exit_code == 0, (args, result.output)
+                output += result.output
+            elif args[:2] == ["python", "-c"]:
+                assert args[-2] == ">"
+                with Path(args[-1]).open("w") as target, redirect_stdout(target), pytest.MonkeyPatch.context() as patch:
+                    patch.setattr("sys.argv", ["-c", *args[3:-2]])
+                    exec(args[2], {})
+            else:
+                subprocess.run(args, check=True)
+        assert not pending, f"unclosed quote in {page} under {heading}"
+    return output
+
+
+def _write_documented_inputs() -> None:
+    """Save the example files, and fill in the coverage from the places that the documented table names."""
+    (effort,) = _documented_blocks(CALIBRATION, "### Active review effort", "json")
+    Path("configs/calibration-assumptions.json").write_text(effort)
+    (text,) = _documented_blocks(CALIBRATION, "### Coverage", "json")
+    coverage = json.loads(text)
+    CalibrationCoverage.model_validate(coverage)
+    inspection = json.loads(Path("out/inspection/inspection.json").read_text())
+    collection_status = {}
+    for family in coverage["collection_status"]:
+        units = inspection["endpoint_coverage"][family]
+        statuses = units["statuses"]
+        if statuses["partial"]:
+            collection_status[family] = "partial"
+        elif statuses["unavailable"]:
+            collection_status[family] = "unavailable"
+        elif statuses["not_requested"] == units["collection_units"]:
+            collection_status[family] = "not_requested"
+        else:
+            collection_status[family] = "complete"
+    filled = {
+        "dataset_content_hash": inspection["dataset_content_hash"],
+        **{name: inspection["dataset"][name] for name in ("analysis_start", "analysis_end", "retrieved_at")},
+        "collection_status": collection_status,
+        "readiness_basis_counts": dict.fromkeys(coverage["readiness_basis_counts"], 0)
+        | inspection["readiness_basis"]["counts"],
+        "origin_counts": dict.fromkeys(coverage["origin_counts"], 0) | inspection["origin_attribution"]["counts"],
+        "lifecycle_exclusion_counts": inspection["lifecycle_exclusions"]["reasons"],
+    }
+    # The user declares the other three. This dataset is generated.
+    assert coverage.keys() - filled.keys() == {"repository", "readiness_policy", "synthetic_data"}
+    filled["synthetic_data"] = True
+    Path("configs/calibration-coverage.json").write_text(json.dumps(coverage | filled))
+
+
 @pytest.mark.unit
-def test_documented_persisted_pipeline_smoke_uses_synthetic_artifacts(
+def test_documented_path_from_a_collected_dataset_to_a_report_runs_as_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    readme_paths, dataset_hash = synthetic_calibration_inputs(tmp_path / "readme-calibration")
-    readme_model_dir = _run_documented_calibration(readme_paths)
-    docs_paths, docs_dataset_hash = synthetic_calibration_inputs(tmp_path / "docs-calibration")
-    docs_model_dir = _run_documented_calibration(docs_paths)
-    assert docs_dataset_hash != dataset_hash
-    scenarios = tmp_path / "scenarios.yaml"
-    scenario_text = (ROOT / "examples" / "scenarios.yaml").read_text(encoding="utf-8")
-    scenarios.write_text(
-        scenario_text.replace("replications: 200", "replications: 1"),
-        encoding="utf-8",
-    )
-    validation_input = tmp_path / "replay-evidence.json"
-    _write_synthetic_validation_input(validation_input, dataset_hash)
-    docs_validation_input = tmp_path / "docs-replay-evidence.json"
-    _write_synthetic_validation_input(docs_validation_input, docs_dataset_hash)
-    runner = CliRunner()
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(_collected_repository))
+    monkeypatch.setenv("GITHUB_TOKEN", "PRIVATE_TOKEN")
+    key, work = tmp_path / "key", tmp_path / "work"
+    work.mkdir()
+    (work / "examples").symlink_to(ROOT / "examples")
+    monkeypatch.chdir(work)
+    console = _run_documented("README.md", "### Collect and inspect", key)
+    # Set aside, not deleted, so that the last check reads every file.
+    Path("out").rename("readme-inspection")
 
-    command_model_dir = tmp_path / "command-model"
-    calibrated = runner.invoke(
+    console += _run_documented(CALIBRATION, "## From a collected dataset to a report", key)
+    _run_documented(CALIBRATION, "## Prepare the input files", key)
+    scenarios = Path("configs/scenarios.yaml")
+    scenarios.write_text(re.sub(r"replications: \d+", "replications: 1", scenarios.read_text()))
+    _run_documented(CALIBRATION, "### Human reviewers", key)
+    reviewers = Path("configs/human-reviewers.json")
+    assert read_human_reviewers(reviewers) == {WorkspaceKey(key).actor(REVIEWER)}
+    (roster,) = _documented_blocks(CALIBRATION, "### Human reviewers", "json")
+    Path("roster.json").write_text(roster)
+    assert len(read_human_reviewers(Path("roster.json"))) == 1
+    _write_documented_inputs()
+    console += _run_documented(CALIBRATION, "### Without validation", key)
+    unvalidated = Path("out/experiment/report.md").read_text()
+    assert unvalidated.startswith("# Experiment report — SYNTHETIC")
+    assert "Validation: not_performed" in unvalidated
+    console += _run_documented(CALIBRATION, "### With held-out validation", key)
+    assert "## Fit diagnostics" in Path("out/validated-experiment/report.md").read_text()
+
+    fitted, prepared = (
+        json.loads(Path(directory, "calibration.json").read_text())
+        for directory in ("models/repository", "out/prepared/model")
+    )
+    # Only calibrate fits the two that became ready before the analysis start.
+    assert fitted["usable_pull_requests"] - prepared["usable_pull_requests"] == 2
+    assert fitted["substantive_decisions"] > 0
+    separate = CliRunner().invoke(
         app,
-        _replace_cli_paths(
-            _documented_cli_args("calibrate", ROOT / "docs" / "calibration.md"),
-            {
-                **{source: str(path) for source, path in docs_paths.items()},
-                "models/repository": str(command_model_dir),
-                "2026-07-01T00:00:00Z": "2026-09-01T00:00:00Z",
-            },
-        ),
+        ["report", "--results", "out/experiment", "--validation", "out/validation/validation.json", "--out", "x.md"],
     )
-    assert calibrated.exit_code == 0, calibrated.output
-    names = ["calibration.json", "model-card.md", "model.json"]
-    assert sorted(path.name for path in command_model_dir.iterdir()) == names
-    for name in names:
-        assert (command_model_dir / name).read_bytes() == (docs_model_dir / name).read_bytes()
+    assert separate.exit_code == 2
+    assert "validation and results lineage do not match" in separate.output
 
-    def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.path.count("/") == 3:
-            return httpx.Response(200, json={"id": 17})
-        return httpx.Response(200, json=[])
+    (example,) = _documented_blocks(CALIBRATION, "## Calibrate from Python", "python")
+    from_command = Path("models/repository").rename("models/command")
+    exec(example.replace("/private/path/merge-carlo-key", str(key)), {})
+    for path in from_command.iterdir():
+        assert Path("models/repository", path.name).read_bytes() == path.read_bytes()
 
-    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    Path("out").rename("guide-out")
+    console += _run_documented("README.md", "### Calibrate, validate, and compare", key)
+    for heading, name in ((OVERRIDES, "origin"), (CROSS, "effort")):
+        sets, document = documented_sets_and_scenarios(heading)
+        document["execution"]["replications"] = 1
+        Path(f"configs/{name}-sets.yaml").write_text(yaml.safe_dump(sets))
+        Path(f"configs/{name}-scenarios.yaml").write_text(yaml.safe_dump(document))
+        console += _run_documented("docs/configuration.md", heading, key)
 
-    collection = tmp_path / "cohort"
-    collected = runner.invoke(
-        app,
-        _replace_cli_paths(
-            _documented_cli_args("collect"),
-            {
-                "data/cohort": str(collection),
-                "/private/path/merge-carlo-key": str(tmp_path / "collection-workspace"),
-            },
-        ),
-    )
-    assert collected.exit_code == 0, collected.output
-    assert (collection / "dataset.sqlite").is_file()
+    written = console.encode() + b"".join(path.read_bytes() for path in work.rglob("*") if path.is_file())
+    for private in (b"PRIVATE", str(REVIEWER).encode(), (key / "actor.key").read_bytes(), str(key).encode()):
+        assert private not in written
 
-    inspection = tmp_path / "inspection"
-    inspected = runner.invoke(
-        app,
-        _replace_cli_paths(
-            _documented_cli_args("inspect"),
-            {
-                "data/cohort/dataset.sqlite": str(collection / "dataset.sqlite"),
-                "out/inspection": str(inspection),
-            },
-        ),
-    )
-    assert inspected.exit_code == 0, inspected.output
-    assert (inspection / "inspection.json").is_file()
-    assert (inspection / "report.md").is_file()
 
-    experiment = tmp_path / "experiment"
-    simulated = runner.invoke(
-        app,
-        _replace_cli_paths(
-            _documented_cli_args("simulate"),
-            {
-                "models/repository/model.json": str(readme_model_dir / "model.json"),
-                "configs/scenarios.yaml": str(scenarios),
-                "out/experiment": str(experiment),
-            },
-        ),
-    )
-    assert simulated.exit_code == 0, simulated.output
-
-    validated = runner.invoke(
-        app,
-        _replace_cli_paths(
-            _documented_cli_args("validate"),
-            {
-                "out/replay-evidence.json": str(validation_input),
-                "out/validation": str(tmp_path / "validation"),
-            },
-        ),
-    )
-    assert validated.exit_code == 0, validated.output
-
-    reported = runner.invoke(
-        app,
-        _replace_cli_paths(
-            _documented_cli_args("report"),
-            {
-                "out/experiment": str(experiment),
-                "out/validation/validation.json": str(tmp_path / "validation" / "validation.json"),
-                "out/experiment/report.md": str(experiment / "report.md"),
-            },
-        ),
-    )
-    assert reported.exit_code == 0, reported.output
-    report = (experiment / "report.md").read_text(encoding="utf-8")
-    assert report.startswith("# Experiment report — SYNTHETIC")
-    assert "Validation:" in report
-
-    docs_validated = runner.invoke(
-        app,
-        _replace_cli_paths(
-            _documented_cli_args("validate"),
-            {
-                "out/replay-evidence.json": str(docs_validation_input),
-                "out/validation": str(tmp_path / "docs-validation"),
-            },
-        ),
-    )
-    assert docs_validated.exit_code == 0, docs_validated.output
-
-    docs_experiment = tmp_path / "docs-experiment"
-    docs_simulated = runner.invoke(
-        app,
-        _replace_cli_paths(
-            _documented_cli_args("simulate", ROOT / "docs" / "calibration.md"),
-            {
-                "models/repository/model.json": str(command_model_dir / "model.json"),
-                "configs/scenarios.yaml": str(scenarios),
-                "out/experiment": str(docs_experiment),
-            },
-        ),
-    )
-    assert docs_simulated.exit_code == 0, docs_simulated.output
-
-    docs_reported = runner.invoke(
-        app,
-        _replace_cli_paths(
-            _documented_cli_args("report", ROOT / "docs" / "calibration.md"),
-            {
-                "out/experiment": str(docs_experiment),
-                "out/validation/validation.json": str(tmp_path / "docs-validation" / "validation.json"),
-                "out/experiment/report.md": str(docs_experiment / "report.md"),
-            },
-        ),
-    )
-    assert docs_reported.exit_code == 0, docs_reported.output
-    assert (docs_experiment / "report.md").read_text(encoding="utf-8").startswith("# Experiment report — SYNTHETIC")
-
-    invalid = runner.invoke(
-        app,
-        _replace_cli_paths(
-            _documented_cli_args("simulate"),
-            {
-                "models/repository/model.json": str(tmp_path / "missing-model.json"),
-                "configs/scenarios.yaml": str(scenarios),
-                "out/experiment": str(tmp_path / "invalid"),
-            },
-        ),
-    )
-    assert invalid.exit_code == 2
+@pytest.mark.unit
+def test_shipped_scenario_names_match_their_duty() -> None:
+    shipped = load_scenario_config(ROOT / "examples" / "scenarios.yaml")
+    assert shipped.execution is not None
+    (usual,) = shipped.execution.calendars[0].windows
+    (changed,) = next(item for item in shipped.scenarios if item.name == "short-duty").calendars[0].windows
+    assert (changed.weekday, changed.start) == (usual.weekday, usual.start)
+    assert changed.end < usual.end

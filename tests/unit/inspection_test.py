@@ -133,6 +133,12 @@ def _dataset(tmp_path: Path) -> Path:
     return dataset
 
 
+def _content_hash(tmp_path: Path, extraction: UUID) -> str:
+    """Return the hash that calibrate compares with the coverage record."""
+    with ProjectedStore(tmp_path / "dataset.sqlite", WorkspaceKey(tmp_path / "private"), existing_only=True) as store:
+        return store.content_hash(extraction)
+
+
 def test_inspect_writes_quality_report_without_identifying_text(runner: CliRunner, tmp_path: Path) -> None:
     out = tmp_path / "inspection"
 
@@ -141,7 +147,12 @@ def test_inspect_writes_quality_report_without_identifying_text(runner: CliRunne
     assert result.exit_code == 0, result.output
     report = json.loads((out / "inspection.json").read_text(encoding="utf-8"))
     markdown = (out / "report.md").read_text(encoding="utf-8")
-    assert markdown == (FIXTURES / "inspection-report.md").read_text(encoding="utf-8")
+    content_hash = _content_hash(tmp_path, UUID(int=21))
+    assert report["dataset_content_hash"] == content_hash
+    assert f"Dataset content hash: {content_hash}" in result.output.splitlines()
+    # The random workspace key changes the pseudonyms, and with them the hash.
+    expected = (FIXTURES / "inspection-report.md").read_text(encoding="utf-8")
+    assert markdown.replace(content_hash, "CONTENT_HASH") == expected
     assert report["counts"] == {
         "ci_observations": 0,
         "derived_features": 3,
@@ -171,6 +182,27 @@ def test_inspect_writes_quality_report_without_identifying_text(runner: CliRunne
     assert "PRIVATE_LOGIN" not in json.dumps(report)
     assert "PRIVATE_BODY" not in markdown
     assert "PRIVATE_LOGIN" not in markdown
+
+
+def test_inspect_selects_one_of_several_extractions(runner: CliRunner, tmp_path: Path) -> None:
+    dataset, other = _dataset(tmp_path), UUID(int=22)
+    with ProjectedStore(dataset, WorkspaceKey(tmp_path / "private"), existing_only=True) as store:
+        (manifest,) = store.manifests()
+        store.save(manifest.model_copy(update={"id": other}), [Batch("pull_requests", [])])
+    args = ["inspect", "--dataset", str(dataset), "--out"]
+
+    ambiguous = runner.invoke(app, [*args, str(tmp_path / "ambiguous")])
+
+    assert ambiguous.exit_code == 2
+    assert f"holds 2 extractions: {manifest.id}, {other}" in ambiguous.output
+    assert not (tmp_path / "ambiguous").exists()
+    for extraction, pulls in ((manifest.id, 3), (other, 0)):
+        out = tmp_path / str(extraction)
+        result = runner.invoke(app, [*args, str(out), "--extraction", str(extraction)])
+        assert result.exit_code == 0, result.output
+        report = json.loads((out / "inspection.json").read_text(encoding="utf-8"))
+        assert report["counts"]["pull_requests"] == pulls
+        assert report["dataset_content_hash"] == _content_hash(tmp_path, extraction)
 
 
 @pytest.mark.parametrize("corruption", ["manifest", "payload", "status"])

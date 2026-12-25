@@ -344,7 +344,7 @@ def _calibrate_args(paths: dict[str, Path], out: Path) -> list[str]:
     options = {
         "--dataset": paths["data/cohort/dataset.sqlite"],
         "--workspace": paths["/private/path/merge-carlo-key"],
-        "--coverage": paths["data/cohort/calibration-coverage.json"],
+        "--coverage": paths["configs/calibration-coverage.json"],
         "--calibration-assumptions": paths["configs/calibration-assumptions.json"],
         "--human-reviewers": paths["configs/human-reviewers.json"],
         "--cutoff": "2026-09-01T00:00:00Z",
@@ -393,7 +393,7 @@ def test_calibrate_selects_an_extraction_and_replaces_a_bundle_only_on_request(
         *(f"Evidence flag: {flag}" for flag in model["evidence_flags"]),
     ]
 
-    coverage = paths["data/cohort/calibration-coverage.json"]
+    coverage = paths["configs/calibration-coverage.json"]
     coverage.write_text(coverage.read_text(encoding="utf-8").replace('"synthetic_data":true', '"synthetic_data":false'))
     refused = runner.invoke(app, args)
     assert refused.exit_code == 2
@@ -433,7 +433,7 @@ def test_calibrate_failures_name_the_cause_and_write_nothing(
         pytest.skip("root ignores file permissions")
     paths, dataset_hash = synthetic_calibration_inputs(tmp_path / "inputs")
     dataset, workspace = paths["data/cohort/dataset.sqlite"], paths["/private/path/merge-carlo-key"]
-    coverage, effort = paths["data/cohort/calibration-coverage.json"], paths["configs/calibration-assumptions.json"]
+    coverage, effort = paths["configs/calibration-coverage.json"], paths["configs/calibration-assumptions.json"]
     extra: list[str] = []
     match case:
         case "coverage hash":

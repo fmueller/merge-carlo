@@ -109,7 +109,9 @@ Incomplete collections exit 3 and retain explicit statuses. Readiness defaults
 to strict evidence handling; work origin stays unknown unless locally declared.
 
 Inspect the dataset without the private key. This writes `inspection.json`
-and `report.md` with coverage, missingness, censoring, and extraction limitations:
+and `report.md` with coverage, missingness, censoring, and extraction limitations.
+Unreleased versions after 0.1.1 also show the dataset content hash that calibration
+asks for:
 
 ```bash
 merge-carlo inspect --dataset data/cohort/dataset.sqlite --out out/inspection
@@ -121,33 +123,52 @@ Follow the [Python calibration guide](https://github.com/fmueller/merge-carlo/bl
 to prepare coverage, reviewer, and effort-assumption inputs and write
 `models/repository/model.json`, `calibration.json`, and `model-card.md`.
 Active review effort is an explicit assumption, **never inferred from elapsed
-review delay**.
+review delay**. Version 0.1.1 finds no usable pull requests in a dataset collected after
+the training cutoff, which is the usual case; unreleased versions do.
 
-Unreleased versions after 0.1.1 can write these files from the same prepared
-inputs with `merge-carlo calibrate`; see the
-[command guide](https://github.com/fmueller/merge-carlo/blob/main/docs/calibration.md#calibrate-from-the-command-line).
-They can also prepare held-out evidence from a collected
-dataset with `merge-carlo prepare-validation`; see the
-[workflow and split semantics](https://github.com/fmueller/merge-carlo/blob/main/docs/validation.md#prepare-evidence-from-a-collected-dataset).
-With a versioned held-out replay evidence file, run descriptive
-validation. By default failed gates are warnings; `--strict` exits 4 when a
-declared criterion fails:
+Unreleased versions after 0.1.1 can write these files with `merge-carlo calibrate`. The
+[step-by-step guide](https://github.com/fmueller/merge-carlo/blob/main/docs/calibration.md#from-a-collected-dataset-to-a-report)
+has an example of every input file and says where each value comes from.
 
-```bash
-merge-carlo validate --input out/replay-evidence.json --out out/validation --strict
-```
-
-See [validation](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/validation.md)
-for the evidence contract. Then simulate the saved model and generate a report
-from the result artifacts, without rerunning the simulation:
+Then simulate the model. Start `configs/scenarios.yaml` from the
+[example](https://github.com/fmueller/merge-carlo/blob/v0.1.1/examples/scenarios.yaml),
+whose `extended-duty` scenario shortens duty despite its name. The command already
+writes `out/experiment/report.md`, marked as not validated:
 
 ```bash
 merge-carlo simulate --model models/repository/model.json \
   --scenarios configs/scenarios.yaml --out out/experiment
-merge-carlo report --results out/experiment \
-  --validation out/validation/validation.json \
-  --out out/experiment/report.md --overwrite
 ```
+
+Version 0.1.1 can validate only a replay-evidence file that you prepare by hand; see
+[validation](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/validation.md)
+for the evidence contract and the `validate` command. Then pass its `validation.json` to
+`merge-carlo report --validation`.
+
+Unreleased versions after 0.1.1 prepare the evidence from the collected dataset. Run them
+from a [checkout](https://github.com/fmueller/merge-carlo#development), with `uv run`
+before each command. For one report with the scenarios and the validation, simulate the
+model that `prepare-validation` writes.
+These versions reject that validation for results of a separately calibrated model:
+
+```bash
+merge-carlo prepare-validation \
+  --dataset data/cohort/dataset.sqlite --workspace /private/path/merge-carlo-key \
+  --cutoff 2026-07-01T00:00:00Z --timezone Europe/Berlin \
+  --human-reviewers configs/human-reviewers.json \
+  --assumptions configs/calibration-assumptions.json \
+  --scenarios configs/scenarios.yaml --out out/prepared
+merge-carlo validate --input out/prepared/replay-evidence.json --out out/validation
+merge-carlo simulate --model out/prepared/model/model.json \
+  --scenarios configs/scenarios.yaml --out out/validated-experiment
+merge-carlo report --results out/validated-experiment \
+  --validation out/validation/validation.json \
+  --out out/validated-experiment/report.md --overwrite
+```
+
+`report` never reruns the simulation. By default, failed validation gates are warnings;
+`validate --strict` exits 4 when a declared criterion fails. See the
+[workflow and split semantics](https://github.com/fmueller/merge-carlo/blob/main/docs/validation.md#prepare-evidence-from-a-collected-dataset).
 
 Unreleased versions after 0.1.1 can add `--assumptions` with a file of named
 assumption sets. The report then shows each set and names scenarios whose merge

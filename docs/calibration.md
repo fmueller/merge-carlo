@@ -8,46 +8,248 @@ render a deterministic model card. `write_calibration` publishes `model.json`,
 directory, or replaces an existing bundle with `overwrite=True`. The persisted
 `simulate` command consumes the resulting `model.json`.
 
-After `collect` and `inspect`, the exported projected dataset, a data-only
-coverage record, explicit human-reviewer identifiers, and active-effort
-assumptions are the calibration inputs. You prepare the coverage and assumption
-files; calibration never derives them.
+## From a collected dataset to a report
 
-## Calibrate from the command line
+These steps start from a dataset that [`collect`](cohort-collection.md) wrote to
+`data/cohort`, and run in a checkout of this repository. Replace
+`/private/path/merge-carlo-key` with the private key directory of that collection.
+`inspect` works without the key; finding pseudonyms, `calibrate` and
+`prepare-validation` need it. Of these commands, only `collect` contacts GitHub.
 
-`merge-carlo calibrate` runs these functions on one collected dataset. For the same
-inputs it writes the same bytes as the Python API. It is offline and needs no
-`GITHUB_TOKEN`, but it does need the private workspace key used for the collection.
+The dates fit a collection from 2026-04-01 to 2026-09-01, as in the README. Choose a
+`--cutoff` inside your own analysis interval, with at least one complete week from Monday
+to Sunday between the analysis start and the cutoff. Choose your own `--timezone`, and
+change the timezone of the duty calendars in the scenario file too.
+
+1. Inspect the dataset. The command prints the dataset content hash and writes it to
+   `inspection.json` and `report.md`:
+
+   ```bash
+   uv run merge-carlo inspect --dataset data/cohort/dataset.sqlite --out out/inspection
+   ```
+
+2. Prepare the [input files](#prepare-the-input-files) in `configs/`.
+3. Choose one of two paths:
+
+| You want | Model to simulate | Report |
+| --- | --- | --- |
+| A scenario comparison | `models/repository/model.json` from `calibrate` | Written by `simulate`, marked as not validated |
+| The same comparison with held-out validation in one report | `out/prepared/model/model.json` from `prepare-validation` | Written again by `report --validation` |
+
+**`report --validation` accepts only results of the model that the validation used.**
+It rejects results of a separately calibrated model with `validation and results
+lineage do not match`, even if both models come from the same dataset and cutoff.
+
+### Without validation
+
+[Calibrate](#calibrate-from-the-command-line), then simulate. `simulate` already writes
+`out/experiment/report.md`, so you do not need `report`:
 
 ```bash
 uv run merge-carlo calibrate \
   --dataset data/cohort/dataset.sqlite --workspace /private/path/merge-carlo-key \
-  --coverage data/cohort/calibration-coverage.json \
+  --coverage configs/calibration-coverage.json \
   --calibration-assumptions configs/calibration-assumptions.json \
   --human-reviewers configs/human-reviewers.json \
   --cutoff 2026-07-01T00:00:00Z --timezone Europe/Berlin \
   --outcome-horizon-days 7 --out models/repository
+uv run merge-carlo simulate --model models/repository/model.json \
+  --scenarios configs/scenarios.yaml --out out/experiment
 ```
 
-The coverage file is a `CalibrationCoverage` record. The
-[live workflow script](live-workflow.md) writes one for each repository. Its
-`dataset_content_hash` must match the exported extraction. The assumptions file is
-JSON with the active review effort of every work origin, the same file that
-`prepare-validation` takes. It is not the scenario assumptions YAML described in
-[configuration](configuration.md). The reviewer file is a JSON array of dataset
-pseudonyms that you declare human.
+### With held-out validation
 
-If the dataset holds several extractions, name one with `--extraction`; the error
-lists their IDs. `--overwrite` replaces an existing bundle, but refuses a directory
-that holds anything other than its three files.
+`prepare-validation` calibrates its own model, so this path needs neither `calibrate`
+nor a coverage file. It does need a complete collection that was made after the analysis
+interval ended, at least one declared reviewer, and on both sides of the cutoff at least
+one pull request with seven days of follow-up:
+
+```bash
+uv run merge-carlo prepare-validation \
+  --dataset data/cohort/dataset.sqlite --workspace /private/path/merge-carlo-key \
+  --cutoff 2026-07-01T00:00:00Z --timezone Europe/Berlin \
+  --human-reviewers configs/human-reviewers.json \
+  --assumptions configs/calibration-assumptions.json \
+  --scenarios configs/scenarios.yaml --out out/prepared
+uv run merge-carlo validate --input out/prepared/replay-evidence.json \
+  --out out/validation
+uv run merge-carlo simulate --model out/prepared/model/model.json \
+  --scenarios configs/scenarios.yaml --out out/validated-experiment
+uv run merge-carlo report --results out/validated-experiment \
+  --validation out/validation/validation.json \
+  --out out/validated-experiment/report.md --overwrite
+```
+
+`validate` exits 0 even if a gate fails, and the report shows the result. With
+`--strict`, a failed gate exits 4. See [validation](validation.md) for the split and the
+gates.
+
+### Which pull requests each model fits
+
+`calibrate` fits every usable pull request that became ready before the cutoff,
+including older ones that became ready before the analysis start.
+`prepare-validation` fits only those that became ready in its fitting interval, from the
+analysis start to the cutoff. The older pull requests change the evidence counts, the
+observed delays and the requested-change share. They do not change the weekly arrivals,
+which come only from complete weeks inside the analysis interval.
+
+A dataset is usually collected after the cutoff. Under the default `strict` readiness
+policy, a pull request is then usable only with a `ready_for_review` event dated before
+the cutoff. One that was opened ready has no such event. If that leaves too little,
+run the same `collect` command again with `--resume` and an
+[`--attribution-config`](cohort-collection.md) that sets the policy `created_at_proxy`. It
+assumes that a pull request without a ready event from before the cutoff was ready when it
+was created, even if it was a draft. Then:
+
+- Inspect into a new directory, and update the hash, `retrieved_at`, the policy and the
+  counts in the coverage file.
+- Add `--overwrite` to `calibrate` and `simulate`. Give `prepare-validation` and `validate`
+  new output directories, and use those in the later commands.
+- Pass the same `--attribution-config` whenever you use `--resume`. Without it, the policy
+  returns to `strict`.
+
+## Prepare the input files
+
+Create the directory and start from the shipped scenarios, whose numbers are invented:
+
+```bash
+mkdir -p configs
+cp examples/scenarios.yaml configs/scenarios.yaml
+```
+
+Git ignores `configs/` in this repository. Keep the reviewer and coverage files private,
+like the dataset.
+
+### Human reviewers
+
+`configs/human-reviewers.json` is a JSON array with the dataset pseudonym of every
+account that you declare to be a human reviewer:
+
+```json
+["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+```
+
+The dataset holds no logins, and no command turns a pseudonym into a name. You can go the
+other way, from a person you know to the pseudonym, with the workspace key and the
+numeric GitHub account ID. That ID is the `id` field of
+`https://api.github.com/users/LOGIN`. Look it up in a browser and do not save the
+response, which can contain a name and an email address. List the ID of each reviewer at
+the end of this command, here with the invented ID `9000000001`:
+
+```bash
+uv run python -c 'import json, pathlib, sys; from merge_carlo.store import WorkspaceKey
+key = WorkspaceKey(pathlib.Path(sys.argv[1]))
+print(json.dumps(sorted(key.actor(int(account)) for account in sys.argv[2:])))' \
+  /private/path/merge-carlo-key 9000000001 > configs/human-reviewers.json
+```
+
+The command works offline and writes only pseudonyms. **Pseudonyms are not anonymous.**
+Pull-request numbers and review times can be matched with GitHub, and anyone with the key
+can try out account IDs. Do not save a list that links people to pseudonyms. Your shell
+history keeps the IDs you typed and so shows whom you declared; remove that entry.
+
+If the command fails, it leaves the file empty, so correct it and run it again. Without
+an ID it writes `[]`, which declares nobody. An ID that never reviewed in this dataset, or
+another workspace's key, causes no error. If `substantive_decisions` in
+`calibration.json` is unexpectedly low, check both.
+
+### Active review effort
+
+`configs/calibration-assumptions.json` gives the active review effort for every work
+origin, in seconds per visit. All four origins are required. The numbers are invented:
+
+```json
+{
+  "review_effort": {
+    "human": {"kind": "lognormal", "median_seconds": 900, "sigma": 0.4},
+    "ai": {"kind": "lognormal", "median_seconds": 900, "sigma": 0.4},
+    "non_ai_automation": {"kind": "constant", "seconds": 300},
+    "unknown": {"kind": "empirical", "seconds": [600, 900, 1500]}
+  }
+}
+```
+
+These values are your own assumption, for example from asking reviewers how long they
+actively work on one review. **Never take them from the time a pull request waited**:
+that time includes queueing, which the simulation adds itself. `simulate` uses the
+`human` effort for every pull request unless you give it [named assumption
+sets](configuration.md#simulate-named-assumption-sets). [Inputs and
+evidence](#inputs-and-evidence) describes the three kinds.
+
+This JSON file is the same for `calibrate` and `prepare-validation`. It is not the YAML
+file of scenario assumptions described in [configuration](configuration.md).
+
+### Coverage
+
+`configs/calibration-coverage.json` states what the dataset covers. Only `calibrate`
+needs it. The [live workflow script](live-workflow.md) writes one for each repository;
+otherwise you write it by hand, because no command derives it:
+
+```json
+{
+  "dataset_content_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "repository": "OWNER/REPOSITORY",
+  "analysis_start": "2026-04-01T00:00:00Z",
+  "analysis_end": "2026-09-01T00:00:00Z",
+  "retrieved_at": "2026-09-15T08:30:00Z",
+  "collection_status": {
+    "pull_requests": "complete",
+    "reviews": "complete",
+    "lifecycle_events": "complete",
+    "ci_observations": "not_requested"
+  },
+  "readiness_policy": "strict",
+  "readiness_basis_counts": {
+    "observed_event": 310,
+    "supported_reconstruction": 0,
+    "created_at_proxy": 0,
+    "unknown": 40
+  },
+  "origin_counts": {"human": 0, "ai": 0, "non_ai_automation": 0, "unknown": 350},
+  "lifecycle_exclusion_counts": {"unknown_readiness": 40},
+  "synthetic_data": false
+}
+```
+
+Copy the values from `out/inspection/inspection.json`:
+
+| Field | Where the value comes from |
+| --- | --- |
+| `dataset_content_hash` | `dataset_content_hash`, also printed by `inspect` |
+| `repository` | The repository you collected. The model card repeats it; an email address is rejected. |
+| `analysis_start`, `analysis_end`, `retrieved_at` | The same names in `dataset` |
+| `collection_status` | For each of the four collections, `statuses` in `endpoint_coverage`: `partial` if any unit is partial, else `unavailable` if any is unavailable, else `not_requested` if every unit is, else `complete` |
+| `readiness_policy` | `readiness_policy` in the file you passed to `collect --attribution-config`, or `strict` if you set none |
+| `readiness_basis_counts` | `counts` in `readiness_basis`. List all four bases, with 0 for one that is missing there. |
+| `origin_counts` | `counts` in `origin_attribution`. List all four origins, with 0 for one that is missing there. |
+| `lifecycle_exclusion_counts` | `reasons` in `lifecycle_exclusions` |
+| `synthetic_data` | Your declaration: `true` only for generated data |
+
+`calibrate` compares only the hash and the readiness policy with the dataset. A wrong
+but valid value in another field goes unnoticed into the model card, and can change the
+evidence flags. Only the three groups of counts are replaced, when calibration [rebuilds
+the history](#inputs-and-evidence). The hash changes when you collect again with
+`--resume`, so inspect again too. Do not put these files in `data/cohort`: `--resume`
+refuses a dataset directory that holds other files.
+
+## Calibrate from the command line
+
+`merge-carlo calibrate`, [shown above](#without-validation), runs the functions below on
+one collected dataset. For the same inputs it writes the same bytes as the Python API. It
+is offline and needs no `GITHUB_TOKEN`, but it does need the private workspace key used
+for the collection.
+
+If the dataset holds several extractions, name one with `--extraction`, for `inspect` and
+for `calibrate`; the error lists their IDs. Each extraction has its own content hash.
+`prepare-validation` accepts only a dataset with one extraction. `--overwrite` replaces an
+existing bundle, but refuses a directory that holds anything other than its three files.
 
 The command prints the evidence status and one line per evidence flag. An
 `exploratory_only` or `synthetic_demonstration` model still exits `0`. Invalid input
 exits `2`; an unreadable dataset or key, or an incomplete pull-request collection,
 exits `3`. A failed calibration writes no bundle. If only deleting the replaced
 bundle fails, the command exits `2` with the new one in place. The command fits one
-model and does not validate it; for held-out evidence use
-[`prepare-validation`](validation.md#prepare-evidence-from-a-collected-dataset).
+model and does not validate it.
 
 ## Calibrate from Python
 
@@ -67,7 +269,7 @@ from merge_carlo.store import ProjectedStore, WorkspaceKey
 
 dataset_path = Path("data/cohort/dataset.sqlite")
 workspace_path = Path("/private/path/merge-carlo-key")
-coverage_path = Path("data/cohort/calibration-coverage.json")
+coverage_path = Path("configs/calibration-coverage.json")
 assumptions_path = Path("configs/calibration-assumptions.json")
 reviewers_path = Path("configs/human-reviewers.json")
 
@@ -93,18 +295,9 @@ result = calibrate_model(features, assumptions, coverage)
 write_calibration(result, Path("models/repository"))
 ```
 
-The output directory contains `model.json`, `calibration.json`, and
-`model-card.md`. The model artifact is then consumed by the persisted
-`simulate` command, and `report` reads only saved experiment and validation
-artifacts:
-
-```bash
-uv run merge-carlo simulate --model models/repository/model.json \
-  --scenarios configs/scenarios.yaml --out out/experiment
-uv run merge-carlo report --results out/experiment \
-  --validation out/validation/validation.json \
-  --out out/experiment/report.md --overwrite
-```
+The output directory contains `model.json`, `calibration.json`, and `model-card.md`.
+If the command already wrote to that directory, use another one or pass `overwrite=True` to
+`write_calibration`. [Simulate](#without-validation) the model as above.
 
 ## Inputs and evidence
 

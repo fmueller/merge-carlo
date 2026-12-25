@@ -16,11 +16,13 @@ write_experiment(
 text = render_report(Path("out/experiment"))
 ```
 
-The persisted workflow is as follows. Add `--assumptions examples/assumptions.yaml`
-to `simulate` to run [named assumption sets](configuration.md#simulate-named-assumption-sets):
+The persisted workflow is as follows, with the model and evidence of
+[`prepare-validation`](calibration.md#with-held-out-validation). Add
+`--assumptions examples/assumptions.yaml` to `simulate` to run
+[named assumption sets](configuration.md#simulate-named-assumption-sets):
 
 ```bash
-merge-carlo simulate --model models/repository/model.json \
+merge-carlo simulate --model out/prepared/model/model.json \
   --scenarios configs/scenarios.yaml --out out/experiment
 merge-carlo report --results out/experiment \
   --validation out/validation/validation.json \
@@ -224,12 +226,14 @@ files larger than 16 MiB. It does not authenticate who produced an artifact.
 ## Summary size limit
 
 `report` reads a `summary.json` of at most 16 MiB, so `simulate` refuses a run before
-it starts when its summary could be larger. With default comparisons, that allows
-about 180 pairs of assumption set and scenario, counting the baseline as a scenario,
-when names have 10 characters, and about 165 when they have 30. The check assumes the
-longest possible numbers and reasons, so it also refuses some runs that would have
-fitted. Version 0.1.1 had no such check: it accepted 1,000 scenarios, but could finish
-a run and then fail without saving anything.
+it starts when its summary could be larger. With default comparisons and at most 1,000
+replications, 180 pairs of assumption set and scenario fit when all names have 10 ASCII
+characters, and 165 when they have 30, counting the baseline as a scenario. More
+replications, and scenarios with an integration policy, pipeline or friction curves, lower
+this by a few pairs. Longer names lower it further, to about 130 pairs with 100
+characters. The check assumes the longest possible numbers and reasons, so it also refuses
+some runs that would have fitted. Version 0.1.1 had no such check: it accepted 1,000
+scenarios, but could finish a run and then fail without saving anything.
 
 ## Reading older artifacts
 

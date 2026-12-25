@@ -217,6 +217,7 @@ __marimo__/
 /data/
 mutants/
 /models/
+/configs/
 *.sqlite
 *.sqlite-journal
 planning/artifacts/
