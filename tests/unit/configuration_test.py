@@ -27,6 +27,7 @@ def test_shipped_examples_validate_against_exported_schemas(tmp_path: Path) -> N
         ("assumptions", "assumptions"),
         ("scenarios", "scenarios"),
         ("scenarios", "merge-queue"),
+        ("scenarios", "integration-policies"),
     ):
         schema = json.loads((tmp_path / f"{contract}.schema.json").read_text(encoding="utf-8"))
         document = yaml.safe_load((examples / f"{name}.yaml").read_text(encoding="utf-8"))
@@ -46,7 +47,7 @@ def test_export_is_deterministic_and_documents_effort_composition(tmp_path: Path
     assert (first / "assumptions.schema.json").read_bytes() == (second / "assumptions.schema.json").read_bytes()
     assert {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in first.iterdir()} == {
         "assumptions.schema.json": "3c3df4bf97052fb303cd05fb2d54c1ef3969ec1b14a3813429afdb2975e7824a",
-        "scenarios.schema.json": "c54cef60abf00c8f50bccbf5d3b2bb74fc6df12d7a29cd5b2fc41f1cd57baa6d",
+        "scenarios.schema.json": "90e508ae6d674b8a135ce4955ade0f5e23393ac4697d109c1ab7773762dbbd0f",
     }
     scenarios = json.loads((first / "scenarios.schema.json").read_text(encoding="utf-8"))
     assert "default" not in scenarios["properties"]["comparisons"]  # an empty list is rejected

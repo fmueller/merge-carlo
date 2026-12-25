@@ -10,7 +10,7 @@ import pytest
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateArrival, WeekTemplate
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
-from merge_carlo.simulation.engine import Abandonment, OriginOverride, ReviewBypass, RevisionLoops
+from merge_carlo.simulation.engine import Abandonment, FIFOResult, OriginOverride, ReviewBypass, RevisionLoops
 from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.runner import (
     AssumptionSet,
@@ -160,6 +160,7 @@ def test_capacity_replacement_and_sampled_diagnostics_preserve_baseline() -> Non
         assert (row.trace is not None) == (row.replication == 1)
         if row.trace is not None:
             baseline, scenario = row.trace
+            assert isinstance(scenario, FIFOResult)
             assert all(p.origin is WorkOrigin.HUMAN for p in baseline.pull_requests)
             if row.scenario_id == "replacement":
                 assert all(p.origin is WorkOrigin.AI for p in scenario.pull_requests)

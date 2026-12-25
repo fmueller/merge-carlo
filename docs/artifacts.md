@@ -52,13 +52,13 @@ No objects are pickled. Artifacts are:
 | --- | --- |
 | `manifest.json` | Application/model/schema versions, seed/keyed PCG64 scheme, timezone, dependency/Python versions, evidence status, SHA-256 hashes, and source model/dataset lineage |
 | `resolved-scenarios.json` | Entire resolved experiment, including baseline inputs, UTC bounds and elapsed durations; `demand_kinds` distinguishes additive from replacement transforms |
-| `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced; with a merge queue, `merge_queue_provenance` gives the basis of each queue value per scenario |
-| `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations. `merge_queue` is `null` in a run without a queue |
+| `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced; with a merge queue, `merge_queue_provenance` gives the basis of each queue value per scenario; with bounded packaging, `packaging_provenance` gives the basis of each declared limit per scenario |
+| `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations. `merge_queue` is `null` in a run without a queue. A run with an integration policy has its measures in `batch_metrics`, and `merges` and `metrics` are `null`; in every other run `batch_metrics` is `null` |
 | `paired-deltas.jsonl` | One row per comparison and replication: both runs, the all-work merge difference, the differences of the other compared measures and the merge difference per added arrival, each with a reason when undefined. The relative merge difference is also undefined, as `zero_baseline`, when the compared-with run merged nothing |
-| `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired summaries of merges, the other compared measures and the merge difference per added arrival, overrides by origin, the main settings of each merge queue, and event probabilities |
+| `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired summaries of merges, the other compared measures and the merge difference per added arrival, overrides by origin, the main settings of each merge queue, the resolved settings of each integration policy, and event probabilities |
 | `summary.csv` | Long-form metric summaries with total, defined, excluded, median, central-90% bounds and undefined reason |
 | `report.md` | Deterministic six-section report, read from `summary.json` |
-| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved. A run with a merge queue adds every queue entry and build in `merge_queue` |
+| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved. A run with a merge queue adds every queue entry and build in `merge_queue`. A run with an integration policy instead lists its batches, with the increments and drawn limits of each |
 
 The manifest hashes every other file, including the report; it does not hash
 itself. `dataset_content_hash` currently identifies the canonical serialized
@@ -74,7 +74,7 @@ Summaries retain scalar metric values for exact run-level quantiles; they do not
 pool individual PR latencies or retain all replication/trace objects. Baselines
 are counted once per assumption and replication. Both `all_work` and `new_ready`
 are preserved, including fixed-horizon total/eligible/excluded counts, and
-`review_service` and `merge_queue` cover all work. Undefined
+`review_service`, `merge_queue` and `integration` cover all work. Undefined
 replication reasons remain in paired rows.
 
 `summary.json` carries `replication_counts`: requested, usable and
@@ -98,20 +98,25 @@ Each saved comparison names both runs. `assumption` and `scenario` name the firs
 which is always all-work merges. `other_measures` holds the paired deltas of
 `all_work.arrivals`, `wip_end`, `queue_time_average`, `first_review_median`,
 `ready_to_merge_median`, `review_utilization` and `verification_attempts_per_merge`, of
-`demanded_seconds` and `consumed_seconds` in `review_service`, and of
-`enqueue_to_merge_median` and `builds_per_merge` in `merge_queue`. `merges_per_added_arrival`
+`demanded_seconds` and `consumed_seconds` in `review_service`, of
+`enqueue_to_merge_median` and `builds_per_merge` in `merge_queue`, and of
+`integrated_increments`, `open_increments_end`, `ready_to_integration_median` and
+`branch_lifetime_median` in `integration`. `merges_per_added_arrival`
 summarizes the
 [merge difference per added
 arrival](limitations.md#work-balance-and-reviewer-service), which the report shows
-with both differences for every comparison. `undefined_reasons` counts, per
-measure, why pairs have no value: `engine_truncated` when either run was
+with both differences for every comparison of two pull-request runs.
+`undefined_reasons` counts, per measure, why pairs have no value: `engine_truncated` when either run was
 truncated, `different_units` for every pair when a count would mix units,
-`no_merge_queue` when either run has no queue to measure, or the
+`no_merge_queue` when either run has no queue to measure, `not_a_pull_request_run` or
+`no_integration_policy` when either run is of the other kind, or the
 reason of the run that has no value, such as `no_merges`. A relative delta that is
 undefined where the merge delta is not has the reason `zero_baseline`. The merge
 difference per added arrival can also have `no_added_arrivals` or `unmatched_runs`.
-`unit` in `replication_counts` says what each run counts. The reader rejects a defined
-count difference between runs with different units. [Declared
+`unit` in `replication_counts` says what each run takes to trunk: `pull_request`, or `batch` with an
+integration policy. The reader rejects a defined count difference between runs with different units.
+Differences in increments are allowed, because [every pull request is one
+increment](limitations.md#what-compares-with-a-pull-request-run). [Declared
 comparisons](configuration.md#compare-chosen-runs) replace the default ones; the
 limitation `only_declared_comparisons` marks such a bundle, and its report shows
 both runs, the other measures and the undefined reasons.
@@ -129,10 +134,19 @@ mixes runs with and without a queue that trunk breakage is not modeled. The limi
 empty and every `merge_queue.*` row has the reason `no_merge_queue`, or `engine_truncated` for
 a truncated run.
 
+`integration_policies` lists the policy, gate, review and packaging of each scenario that integrates
+in batches. For bounded packaging it holds the smallest and largest size and age a batch can draw,
+after the maximums, with the maximums and the cadence. The report then adds the [integration
+measures](limitations.md#integration-measures) and a table of the comparisons with such a run, leaves
+these runs out of the tables about pull requests, and says beside them that trunk breakage is not
+modeled. The limitation `trunk_breakage_not_modeled` marks such a bundle too. In a bundle without an
+integration policy, the list is empty and the report does not change. The reader rejects settings
+that do not match the scenarios whose `unit` is `batch`.
+
 With several assumption sets, every table keeps one row per set and the report
-adds a direction table. It covers comparisons within a set that at least two sets
-declare, in either order. A scenario reverses when its median paired merge delta
-is positive under one set and negative under another. The report names each
+adds a direction table. It covers comparisons of two pull-request runs within a
+set that at least two sets declare, in either order. A scenario reverses when its
+median paired merge delta is positive under one set and negative under another. The report names each
 reversal and suggests what to measure. It derives this from the saved comparisons,
 covers merge counts only, and does not test whether a small median could be
 chance.
@@ -164,8 +178,8 @@ files larger than 16 MiB. It does not authenticate who produced an artifact.
 
 `report` reads a `summary.json` of at most 16 MiB, so `simulate` refuses a run before
 it starts when its summary could be larger. With default comparisons, that allows
-about 260 pairs of assumption set and scenario, counting the baseline as a scenario,
-when names have 10 characters, and about 240 when they have 30. The check assumes the
+about 230 pairs of assumption set and scenario, counting the baseline as a scenario,
+when names have 10 characters, and about 210 when they have 30. The check assumes the
 longest possible numbers and reasons, so it also refuses some runs that would have
 fitted. Version 0.1.1 had no such check: it accepted 1,000 scenarios, but could finish
 a run and then fail without saving anything.
@@ -211,7 +225,7 @@ changes.
 5. New measurements and labels are saved in every run, whether or not the user
    declared anything new.
 
-Three changes show how to apply this:
+Four changes show how to apply this:
 
 - Overrides by origin: without an assumptions file, save nothing. With one,
   `origin_overrides` in `resolved-scenarios.json` holds the resolved probabilities
@@ -228,6 +242,10 @@ Three changes show how to apply this:
   always save the queue measures, with the reason `no_merge_queue` for a run without one.
   Older files lack them because their runs had no queue, so their report leaves out the
   queue tables.
+- Integration policies: leave `integration` out of a scenario in `resolved-scenarios.json`, and its
+  provenance out of `model-card.json`, when the scenario declares none. In `summary.json`, always save
+  the integration measures. A run of pull requests has those per increment, and the reason
+  `no_integration_policy` for those per batch.
 
 The v0.1.1 test in `tests/unit/experiment_test.py` checks this for a run without new
 inputs, and checks that every measurement v0.1.1 saved still has the same value. Its
@@ -243,8 +261,8 @@ strict readers reject fields they do not know.
 the same model, inputs and seed would give any pull request a different history:
 another event, time, reviewer or draw. Do not change it for a new measurement of
 the same history, or for an optional input that reproduces the old history when it
-is absent or neutral. Assumption sets, `effort_multiplier`, `origin_overrides` and a
-merge queue policy are such inputs, so the version stays `fifo-v0.1`. It is set once, as
+is absent or neutral. Assumption sets, `effort_multiplier`, `origin_overrides`, a
+merge queue policy and an integration policy are such inputs, so the version stays `fifo-v0.1`. It is set once, as
 `MODEL_VERSION` in `src/merge_carlo/artifacts.py`.
 
 After a change, saved bundles keep the version they were written with and `report`

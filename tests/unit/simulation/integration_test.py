@@ -16,11 +16,13 @@ from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, ReviewBypass, Reviewer, RevisionLoops, run_fifo
 from merge_carlo.simulation.integration import (
+    IntegrationMetrics,
     IntegrationResult,
     IntegrationWorkflow,
     draw_increments,
     run_integration,
 )
+from merge_carlo.simulation.metrics import Metric, MetricWindow, ReviewService
 from merge_carlo.simulation.packaging import (
     BoundedPackaging,
     OneIncrementPerBatch,
@@ -61,6 +63,7 @@ def simulate(
     reviewers: tuple[str, ...] = ("rob",),
     until: float = 9000,
     rule: PackagingRule | None = None,
+    measurement: MetricWindow | None = None,
 ) -> IntegrationResult:
     return run_integration(
         increments,
@@ -71,6 +74,7 @@ def simulate(
         loops=loops,
         root_seed=7,
         replication=3,
+        measurement=measurement,
     )
 
 
@@ -348,6 +352,88 @@ def test_an_attempt_limit_truncates_the_run(adverse: set[tuple[str, int, str]]) 
     assert truncated.batches[0].review_visit_count == 2
 
 
+def test_each_increment_that_only_its_author_could_review_is_named() -> None:
+    # Rob is the only reviewer and has duty until 9000. He cannot review his own work.
+    result = simulate(work("x", author="rob"), work("y", author="rob"), work("z"))
+    assert result.limitations == ("no_eligible_reviewer:x", "no_eligible_reviewer:y")
+
+
+def test_measures_count_work_that_crosses_either_edge_of_the_window(adverse: set[tuple[str, int, str]]) -> None:
+    adverse |= {("e1", 1, CHANGE)}
+    increments = (
+        # Integrates at 800, before the window.
+        *(work("g1", author="gus"), work("g2", author="gus")),
+        # Reviewed 800-1000, so it integrates exactly when the window starts.
+        *(work("a1"), work("a2", 200)),
+        # Verified by 1100 and reviewed until 1300.
+        *(work("b1", 200, author="bob"), work("b2", 500, author="bob")),
+        # C1 leaves before the window and restarts the verification, which ends at 1200. C2 is reviewed 1300-1400.
+        *(work("c1", 300, 600, "cat"), work("c2", 400, author="cat")),
+        # D1 leaves in the window. D2 opens another batch, which stays open.
+        *(work("d1", 900, 2500, "dan"), work("d2", 3000, author="dan")),
+        # Reviewed 1600-1800 and, after requested changes, 2500-2700.
+        *(work("e1", 1000, author="eve"), work("e2", 1000, author="eve")),
+        # The review starts at 8900 and gets half of its effort.
+        *(work("f1", 8300, author="fay"), work("f2", 8300, author="fay")),
+        # Leaves exactly when the window starts, before its batch closes.
+        work("h1", 950, 1000, "hal"),
+    )
+    result = simulate(*increments, loops=loops(), measurement=MetricWindow(1000, 9000, 60, 0))
+    assert result.metrics is not None
+    measured = result.metrics.integration
+    assert measured == IntegrationMetrics(
+        open_increments_start=7,  # A1, A2, B1, B2, C2, D1 and H1
+        ready_increments=5,  # D2, E1, E2, F1 and F2
+        integrated_increments=7,
+        abandoned_increments=2,  # D1 and H1
+        open_increments_end=3,  # D2, F1 and F2
+        # A 1000 and 800, B 1100 and 800, C2 1000, E 1700 twice.
+        ready_to_integration_median=Metric(1000),
+        ready_to_integration_p95=Metric(1700),
+        integrated_batches=4,
+        batch_size_median=Metric(2),
+        batch_size_p95=Metric(2),
+        # A 200, B 300, C 100 and E 0.
+        batch_age_median=Metric(150),
+        batch_age_p95=measured.batch_age_p95,
+        # A 1000, B 1100, C 1100 from the readiness of C1, and E 1700.
+        branch_lifetime_median=Metric(1100),
+        branch_lifetime_p95=measured.branch_lifetime_p95,
+        open_batches_end=2,
+    )
+    assert (measured.batch_age_p95.value, measured.branch_lifetime_p95.value) == pytest.approx((285, 1610))
+    # Demanded: B 200, C 100, E 200 twice, F 200. F receives only 100 of it, and A's review ends as the window starts.
+    assert result.metrics.review_service == ReviewService(8000, Metric(900), 800, 200)
+    assert replace(result, metrics=None) == simulate(*increments, loops=loops())
+
+
+def test_a_visit_queued_as_the_window_starts_demands_its_effort(adverse: set[tuple[str, int, str]]) -> None:
+    # 999.9 + 0.1 is 1000 on paper and as a float, but the exact sum of the two floats is just below it.
+    window = MetricWindow(1000, 9000, 60, 0)
+    limits = loops(verification=0.1)
+    metrics = simulate(work("x", 999.9), loops=limits, rule=OneIncrementPerBatch(), measurement=window).metrics
+    assert metrics is not None
+    assert metrics.review_service.demanded_seconds == Metric(100)
+    assert metrics.review_service.consumed_seconds == pytest.approx(100)
+
+
+def test_measures_without_a_sample_or_a_complete_run_are_undefined(adverse: set[tuple[str, int, str]]) -> None:
+    window = MetricWindow(0, 9000, 60, 0)
+    metrics = simulate(work("x"), measurement=window).metrics
+    assert metrics is not None
+    measured = metrics.integration
+    assert (measured.integrated_increments, measured.open_increments_end, measured.open_batches_end) == (0, 1, 1)
+    assert measured.ready_to_integration_median == Metric(None, "no_integrated_increments")
+    for value in (measured.batch_size_p95, measured.batch_age_median, measured.branch_lifetime_median):
+        assert value == Metric(None, "no_integrated_batches")
+    adverse |= {("x", 1, VERIFICATION)}
+    once = loops(max_verification_attempts=1)
+    truncated = simulate(work("x"), loops=once, rule=OneIncrementPerBatch(), measurement=window)
+    assert truncated.engine_truncated and truncated.metrics is None
+    with pytest.raises(ValueError, match="measurement end must equal"):
+        simulate(work("x"), measurement=MetricWindow(0, 8999, 60, 0))
+
+
 def test_pull_request_policies_differ_only_in_name() -> None:
     increments = tuple(work(f"x{index}", index * 50) for index in range(9))
     short, long = (
@@ -447,6 +533,7 @@ def test_single_increments_behave_like_pull_requests(
 ) -> None:
     """Failures and requested changes are not combined: only a pull request verifies its rework anew."""
     limits = RevisionLoops(delay, 3, *probabilities, max_review_visits=3, max_verification_attempts=3)
+    window = MetricWindow(20, 60, 60, 0)
     service: dict[str, float] = {p.pr_id: 1 + index % 5 for index, p in enumerate(proposals)}
     expected = run_fifo(
         proposals,
@@ -457,6 +544,7 @@ def test_single_increments_behave_like_pull_requests(
         abandonment=abandonment,
         root_seed=seed,
         replication=2,
+        measurement=window,
     )
     result = run_integration(
         draw_increments(proposals, abandonment, root_seed=seed, replication=2),
@@ -467,10 +555,32 @@ def test_single_increments_behave_like_pull_requests(
         loops=limits,
         root_seed=seed,
         replication=2,
+        measurement=window,
     )
     assert (result.engine_truncated, result.reviewers) == (expected.engine_truncated, expected.reviewers)
     if result.engine_truncated:
         return
+    assert result.limitations == expected.limitations
+    assert result.metrics is not None and expected.metrics is not None
+    assert result.metrics.review_service == expected.metrics.review_service
+    measured, reference = result.metrics.integration, expected.metrics.all_work
+    assert (
+        measured.open_increments_start,
+        measured.ready_increments,
+        measured.integrated_increments,
+        measured.abandoned_increments,
+        measured.open_increments_end,
+        measured.ready_to_integration_median.value,
+        measured.branch_lifetime_p95.value,
+    ) == (
+        reference.wip_start,
+        reference.arrivals,
+        reference.merges,
+        reference.abandonments,
+        reference.wip_end,
+        reference.ready_to_merge_median.value,
+        reference.ready_to_merge_p95.value,
+    )
     ends = {
         PullRequestState.MERGED: "integrated",
         PullRequestState.CLOSED_WITHOUT_MERGE: "closed",

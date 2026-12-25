@@ -174,11 +174,22 @@ def _quantile(values: list[float], q: float, reason: str) -> Metric:
     return Metric(float(np.quantile(values, q))) if values else Metric(None, reason)
 
 
-def _median_p95(values: list[float], reason: str) -> tuple[Metric, Metric]:
+def median_p95(values: list[float], reason: str) -> tuple[Metric, Metric]:
     if not values:
         return Metric(None, reason), Metric(None, reason)
     median, p95 = np.quantile(values, (0.5, 0.95))
     return Metric(float(median)), Metric(float(p95))
+
+
+def review_service(
+    duty: Fraction, demanded: float, consumed: float | Fraction, repeat_visits: float | Fraction
+) -> ReviewService:
+    return ReviewService(
+        float(duty),
+        Metric(float(demanded)) if demanded <= MAX_DEMANDED_SECONDS else Metric(None, "exceeds_number_range"),
+        float(consumed),
+        float(repeat_visits),
+    )
 
 
 def summarize_metrics(metrics: Iterable[Metric]) -> MetricSummary:
@@ -230,8 +241,8 @@ def merge_queue_metrics(log: MergeQueueLog, policy: MergeQueuePolicy, window: Me
         Fraction(end) - Fraction(start) for start, end in clipped((b.started_at, b.ended_at) for b in log.builds)
     )
     slots = policy.max_concurrent_builds * (Fraction(window.end) - Fraction(window.start))
-    merge_median, merge_p95 = _median_p95(merge_delays, "no_merges")
-    start_median, start_p95 = _median_p95(waits, "no_started_entries")
+    merge_median, merge_p95 = median_p95(merge_delays, "no_merges")
+    start_median, start_p95 = median_p95(waits, "no_started_entries")
     return MergeQueueMetrics(
         enqueue_to_merge_median=merge_median,
         enqueue_to_merge_p95=merge_p95,
@@ -298,9 +309,10 @@ class Measurement:
                 self.changes[1] += 1
 
     def finish(
-        self, proposals: tuple[PullRequest, ...], duty_seconds: float, merge_queue: MergeQueueMetrics | None
+        self, proposals: tuple[PullRequest, ...], duty: Fraction, merge_queue: MergeQueueMetrics | None
     ) -> RunMetrics:
         window = self.window
+        service = review_service(duty, self.demanded, self.service[0], self.repeat_service)
 
         def dictionary(level: int) -> MetricDictionary:
             # Operational population: carry-in plus new arrivals, excluding
@@ -342,7 +354,7 @@ class Measurement:
             ]
 
             def clock(values: list[float]) -> tuple[Metric, Metric]:
-                return _median_p95(values, "no_reviewed_merges")
+                return median_p95(values, "no_reviewed_merges")
 
             spans = [(p.ready_at, p.terminal_at) for p in selected if p.terminal_at is not None]
             ready = sorted(start for start, _ in spans)
@@ -385,13 +397,13 @@ class Measurement:
                 share(True),
                 share(False),
                 Metric(unresolved / len(selected)) if selected else Metric(None, "no_eligible_cohort"),
-                Metric(self.service[level] / duty_seconds)
-                if duty_seconds
+                Metric(self.service[level] / service.duty_seconds)
+                if service.duty_seconds
                 else Metric(None, "no_declared_review_capacity"),
                 self.changes[level],
                 sum(p.first_review_at is None for p in merged),
                 len(first_reviews),
-                *_median_p95([decision for _, decision in first_reviews], "no_completed_reviews"),
+                *median_p95([decision for _, decision in first_reviews], "no_completed_reviews"),
                 len(reviewed),
                 *clock([end - p.ready_at for p, _, end in reviewed]),
                 *clock([start - p.ready_at for p, start, _ in reviewed]),
@@ -403,22 +415,10 @@ class Measurement:
                 *clock([float(p.review_visit_count) for p, _, _ in reviewed]),
                 *clock([p.author_response_seconds for p, _, _ in reviewed]),
                 math.fsum(end - max(start, window.start) for start, end in spans) / (window.end - window.start),
-                *_median_p95(seen, "no_arrivals"),
+                *median_p95(seen, "no_arrivals"),
                 Metric(sum(p.verification_count for p in merged) / len(merged))
                 if merged
                 else Metric(None, "no_merges"),
             )
 
-        return RunMetrics(
-            dictionary(0),
-            dictionary(1),
-            ReviewService(
-                duty_seconds,
-                Metric(self.demanded)
-                if self.demanded <= MAX_DEMANDED_SECONDS
-                else Metric(None, "exceeds_number_range"),
-                self.service[0],
-                self.repeat_service,
-            ),
-            merge_queue,
-        )
+        return RunMetrics(dictionary(0), dictionary(1), service, merge_queue)

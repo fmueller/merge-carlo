@@ -1,7 +1,7 @@
 """Fixed artifact fixture: rendering is independent of simulation."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -477,48 +477,110 @@ def test_reject_row_reasons_that_do_not_account_for_undefined_runs(reasons: dict
         Summary.model_validate(data)
 
 
-def test_report_shows_each_queue_measure_under_its_label(tmp_path: Path) -> None:
-    columns = {
-        "Enqueue to merge, median": "merge_queue.enqueue_to_merge_median",
-        "Enqueue to merge, p95": "merge_queue.enqueue_to_merge_p95",
-        "Merged entries": "all_work.merges",
-        "Enqueue to group start, median": "merge_queue.enqueue_to_start_median",
-        "Enqueue to group start, p95": "merge_queue.enqueue_to_start_p95",
-        "Entries whose group started": "merge_queue.started_entries",
-        "Queue length, time average": "merge_queue.length_time_average",
-        "Queue length, peak": "merge_queue.length_peak",
-        "Build-concurrency utilization": "merge_queue.build_concurrency_utilization",
-        "Entries left at the end": "merge_queue.censored_entries",
-        "Builds": "merge_queue.builds",
-        "New group": "merge_queue.new_group_builds",
-        "Bisect": "merge_queue.bisect_builds",
-        "Flaky retry": "merge_queue.flaky_retry_builds",
-        "Member left": "merge_queue.member_left_builds",
-        "Earlier ejection": "merge_queue.earlier_ejection_builds",
-        "Builds per merge": "merge_queue.builds_per_merge",
-        "Checks per merge": "all_work.verification_attempts_per_merge",
-        "Groups started": "merge_queue.new_group_builds",
-        "Group size, 5%": "merge_queue.group_size_p05",
-        "Group size, median": "merge_queue.group_size_median",
-        "Group size, 95%": "merge_queue.group_size_p95",
-        "Merged": "all_work.merges",
-        "Member failure": "merge_queue.member_failure_ejections",
-        "Merge conflict": "merge_queue.merge_conflict_ejections",
-        "Retries exhausted": "merge_queue.retry_exhausted_ejections",
-        "Abandoned": "merge_queue.abandoned_ejections",
-        "Superseded": "merge_queue.superseded_ejections",
-    }
-    values = {metric: 100 + index for index, metric in enumerate(dict.fromkeys(columns.values()))}
+QUEUE = {
+    "merge_queues": [
+        {
+            **{"scenario": "load", "isolation": "bisect", "max_group_size": 2, "max_concurrent_builds": 1},
+            "build_durations_vary": False,
+        }
+    ]
+}
+LIMITS = {
+    **{"smallest_batch_size": 2, "largest_batch_size": 3, "max_batch_size": 4, "cadence_seconds": 1234567},
+    **{"smallest_batch_age_seconds": 0.5, "largest_batch_age_seconds": 7654321, "max_batch_age_seconds": 7654321},
+}
+POLICY = {
+    **{"scenario": "load", "policy": "long_lived_pull_request", "gate": "direct_verification"},
+    **{"review": "blocking_review", "packaging": LIMITS},
+}
+
+
+def batched(*policies: Mapping[str, object]) -> dict[str, Any]:
+    """Return the fixture with a scenario that integrates batches, saved with these settings."""
     data = fixture().model_dump(mode="json")
-    data["rows"] = [
+    data["replication_counts"][1]["unit"] = "batch"
+    return data | {"integration_policies": list(policies)}
+
+
+@pytest.mark.parametrize(
+    "heading,saved,columns",
+    [
+        pytest.param(
+            "Merge queue",
+            fixture().model_dump(mode="json") | QUEUE,
+            {
+                "Enqueue to merge, median": "merge_queue.enqueue_to_merge_median",
+                "Enqueue to merge, p95": "merge_queue.enqueue_to_merge_p95",
+                "Merged entries": "all_work.merges",
+                "Enqueue to group start, median": "merge_queue.enqueue_to_start_median",
+                "Enqueue to group start, p95": "merge_queue.enqueue_to_start_p95",
+                "Entries whose group started": "merge_queue.started_entries",
+                "Queue length, time average": "merge_queue.length_time_average",
+                "Queue length, peak": "merge_queue.length_peak",
+                "Build-concurrency utilization": "merge_queue.build_concurrency_utilization",
+                "Entries left at the end": "merge_queue.censored_entries",
+                "Builds": "merge_queue.builds",
+                "New group": "merge_queue.new_group_builds",
+                "Bisect": "merge_queue.bisect_builds",
+                "Flaky retry": "merge_queue.flaky_retry_builds",
+                "Member left": "merge_queue.member_left_builds",
+                "Earlier ejection": "merge_queue.earlier_ejection_builds",
+                "Builds per merge": "merge_queue.builds_per_merge",
+                "Checks per merge": "all_work.verification_attempts_per_merge",
+                "Groups started": "merge_queue.new_group_builds",
+                "Group size, 5%": "merge_queue.group_size_p05",
+                "Group size, median": "merge_queue.group_size_median",
+                "Group size, 95%": "merge_queue.group_size_p95",
+                "Merged": "all_work.merges",
+                "Member failure": "merge_queue.member_failure_ejections",
+                "Merge conflict": "merge_queue.merge_conflict_ejections",
+                "Retries exhausted": "merge_queue.retry_exhausted_ejections",
+                "Abandoned": "merge_queue.abandoned_ejections",
+                "Superseded": "merge_queue.superseded_ejections",
+            },
+            id="merge queue",
+        ),
+        pytest.param(
+            "Integration policies",
+            batched(POLICY),
+            {
+                "Open at the start": "integration.open_increments_start",
+                "Ready in the window": "integration.ready_increments",
+                "Integrated": "integration.integrated_increments",
+                "Abandoned": "integration.abandoned_increments",
+                "Open at the end": "integration.open_increments_end",
+                "Ready to integration, median": "integration.ready_to_integration_median",
+                "Ready to integration, p95": "integration.ready_to_integration_p95",
+                "Integrated batches": "integration.integrated_batches",
+                "Batch size, median": "integration.batch_size_median",
+                "Batch size, p95": "integration.batch_size_p95",
+                "Batch age, median": "integration.batch_age_median",
+                "Batch age, p95": "integration.batch_age_p95",
+                "Branch lifetime, median": "integration.branch_lifetime_median",
+                "Branch lifetime, p95": "integration.branch_lifetime_p95",
+                "Batches open at the end": "integration.open_batches_end",
+                "Duty": "review_service.duty_seconds",
+                "Utilization": "all_work.review_utilization",
+                "Demanded service": "review_service.demanded_seconds",
+                "Consumed service": "review_service.consumed_seconds",
+                "Service on repeat visits": "review_service.repeat_visit_seconds",
+            },
+            id="integration policies",
+        ),
+    ],
+)
+def test_report_shows_each_measure_under_its_label(
+    tmp_path: Path, heading: str, saved: dict[str, Any], columns: dict[str, str]
+) -> None:
+    values = {metric: 100 + index for index, metric in enumerate(dict.fromkeys(columns.values()))}
+    rows = [
         SummaryRow(
             assumption="low", scenario="load", metric=metric, summary=MetricSummary(10, 8, 2, *[Metric(value)] * 3)
         ).model_dump(mode="json")
         for metric, value in values.items()
     ]
-    settings = {"isolation": "bisect", "max_group_size": 2, "max_concurrent_builds": 1, "build_durations_vary": False}
-    (tmp_path / "summary.json").write_text(json.dumps(data | {"merge_queues": [{"scenario": "load", **settings}]}))
-    section = render_report(tmp_path).split("### Merge queue\n")[1].split("\n## ")[0].splitlines()
+    (tmp_path / "summary.json").write_text(json.dumps(saved | {"rows": rows}))
+    section = render_report(tmp_path).split(f"### {heading}\n")[1].split("\n## ")[0].splitlines()
     shown: dict[str, str] = {}
     for header, row in zip(section, section[2:], strict=False):
         if header.startswith("| Assumption |"):
@@ -535,3 +597,26 @@ def test_reject_queue_settings_without_one_simulated_scenario(scenarios: list[st
     Summary.model_validate(data | {"merge_queues": [{"scenario": "load", **settings}]})
     with pytest.raises(ValidationError, match="queue settings need one entry per simulated scenario"):
         Summary.model_validate(data | {"merge_queues": [{"scenario": name, **settings} for name in scenarios]})
+
+
+def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
+    (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY)))
+    assert "| bounded | 2 to 3 (maximum 4) | 0.5 to 7654321 (maximum 7654321) | 1234567 |" in render_report(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "policies,message",
+    [
+        ([], "one entry per scenario that counts batches"),
+        ([POLICY, POLICY], "one entry per scenario that counts batches"),
+        ([POLICY, POLICY | {"scenario": "baseline"}], "one entry per scenario that counts batches"),
+        ([POLICY, POLICY | {"scenario": "gone"}], "one entry per scenario that counts batches"),
+        ([POLICY | {"packaging": LIMITS | {"max_batch_size": 2}}], "limits must be ordered"),
+        ([POLICY | {"packaging": LIMITS | {"smallest_batch_age_seconds": 8e6}}], "limits must be ordered"),
+    ],
+)
+def test_reject_integration_settings_that_do_not_match_the_runs(
+    policies: list[Mapping[str, object]], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        Summary.model_validate(batched(*policies))

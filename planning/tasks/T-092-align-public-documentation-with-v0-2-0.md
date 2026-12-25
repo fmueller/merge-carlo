@@ -29,6 +29,7 @@ dependencies:
     - T-107-keep-review-service-from-failing-on-rounding
     - T-108-stop-queue-property-tests-timing-out
     - T-109-say-what-an-incomplete-collection-is-missing
+    - T-110-save-review-queue-length-of-batch-runs
 updated_at: "2026-12-23T20:29:44Z"
 ---
 

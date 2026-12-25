@@ -156,8 +156,10 @@ direction reverses between them; see
 They also let a scenario file
 [choose which runs are compared](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#compare-chosen-runs),
 for example to [separate added demand from changed review effort](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#cross-added-demand-with-changed-effort),
-and simulate a [merge queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-a-merge-queue)
-between approval and merge.
+simulate a [merge queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-a-merge-queue)
+between approval and merge, and compare
+[short-lived with long-lived pull requests](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#compare-integration-policies)
+over the same work.
 
 Export the assumption and scenario schemas before authoring configuration:
 

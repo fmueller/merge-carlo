@@ -23,6 +23,15 @@ from pydantic import (
 
 from merge_carlo.calibration import Basis, DurationDistribution, LognormalDuration, service_distribution
 from merge_carlo.simulation.domain import WorkOrigin
+from merge_carlo.simulation.engine import ReviewBypass
+from merge_carlo.simulation.integration import (
+    IntegrationGate,
+    IntegrationPolicy,
+    IntegrationWorkflow,
+    ReviewPolicy,
+    check_supported,
+)
+from merge_carlo.simulation.packaging import BoundedPackaging, OneIncrementPerBatch, PackagingBasis
 from merge_carlo.simulation.runner import active_service_seconds
 
 _MAX_CONFIG_BYTES = 1_000_000
@@ -259,6 +268,12 @@ class ReviewBypassConfig(_ConfigModel):
     audit_fraction: float = Field(ge=0, le=1, allow_inf_nan=False)
 
 
+def _listed(value: object) -> object:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("must be a list, such as [600]")
+    return value
+
+
 type QueueParameter = Literal[
     "build_seconds",
     "max_group_size",
@@ -333,6 +348,65 @@ class MergeQueueConfig(_ConfigModel):
         return self
 
 
+type PackagingParameter = Literal[
+    "batch_sizes", "max_batch_size", "batch_age_seconds", "max_batch_age_seconds", "cadence_seconds"
+]
+
+
+class OneIncrementConfig(_ConfigModel):
+    rule: Literal["one_increment_per_batch"]
+
+
+class BoundedPackagingConfig(_ConfigModel):
+    """Close a batch at its increment count, age or cadence boundary, whichever comes first."""
+
+    rule: Literal["bounded"]
+    batch_sizes: Annotated[
+        tuple[Annotated[int, Field(strict=True, ge=1)], ...],
+        Field(min_length=1, max_length=100_000, description="Equally likely increment counts, drawn once per batch."),
+        BeforeValidator(_listed),
+    ]
+    max_batch_size: int = Field(strict=True, ge=1, description="A larger drawn size is lowered to this maximum.")
+    batch_age_seconds: Annotated[
+        tuple[Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)], ...],
+        Field(
+            min_length=1,
+            max_length=100_000,
+            description="Equally likely times that a batch may stay open, drawn once per batch. "
+            "Never use observed branch lifetimes.",
+        ),
+        BeforeValidator(_listed),
+    ]
+    max_batch_age_seconds: float = Field(
+        strict=True, gt=0, allow_inf_nan=False, description="A larger drawn age is lowered to this maximum."
+    )
+    cadence_seconds: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        description="Close every open batch at whole multiples of this time after the run start. "
+        "Leave out for no cadence.",
+    )
+    basis: dict[PackagingParameter, Basis] = Field(
+        default={}, description="Where the declared values come from. A parameter left out is assumed."
+    )
+
+    @model_validator(mode="after")
+    def basis_of_declared_values(self) -> Self:
+        if "cadence_seconds" in self.basis and self.cadence_seconds is None:
+            raise ValueError("basis names cadence_seconds, which this packaging does not set")
+        return self
+
+
+class IntegrationConfig(_ConfigModel):
+    """How shared work is packaged, verified, reviewed and integrated; each part is chosen separately."""
+
+    policy: IntegrationPolicy
+    packaging: Annotated[OneIncrementConfig | BoundedPackagingConfig, Field(discriminator="rule")]
+    gate: IntegrationGate
+    review: ReviewPolicy
+
+
 class ScenarioEntryConfig(_ConfigModel):
     name: str = Field(min_length=1)
     demand: DemandConfig | None = None
@@ -340,6 +414,9 @@ class ScenarioEntryConfig(_ConfigModel):
     absences: tuple[ReviewerAbsencesConfig, ...] = Field(default=(), max_length=_MAX_REVIEWERS)
     bypass: ReviewBypassConfig | None = None
     merge_queue: MergeQueueConfig | None = Field(default=None, description="Leave out to merge without a queue.")
+    integration: IntegrationConfig | None = Field(
+        default=None, description="Leave out to simulate every arrival as its own pull request."
+    )
 
     @model_validator(mode="after")
     def unique_overrides(self) -> Self:
@@ -350,6 +427,33 @@ class ScenarioEntryConfig(_ConfigModel):
             if len(set(names)) != len(names):
                 raise ValueError("scenario override names must be unique")
         return self
+
+    @model_validator(mode="after")
+    def supported_integration(self) -> Self:
+        workflow = self.integration_workflow()
+        if workflow is not None:
+            if self.merge_queue is not None and workflow.gate != "merge_queue":
+                raise ValueError(f"merge_queue cannot be combined with the integration gate {workflow.gate}")
+            check_supported(workflow)
+        return self
+
+    def review_bypass(self) -> ReviewBypass | None:
+        return None if self.bypass is None else ReviewBypass(self.bypass.eligible_fraction, self.bypass.audit_fraction)
+
+    def integration_workflow(self) -> IntegrationWorkflow | None:
+        """Resolve the workflow, with the bypass of this scenario; an invalid combination raises ValueError."""
+        if self.integration is None:
+            return None
+        declared = self.integration.packaging
+        packaging: OneIncrementPerBatch | BoundedPackaging = OneIncrementPerBatch()
+        if isinstance(declared, BoundedPackagingConfig):
+            values = declared.model_dump(exclude={"rule", "basis"})
+            bases = {str(name): basis for name, basis in declared.basis.items()}
+            basis = PackagingBasis(**{name: bases.get(name, "assumed") for name in values})
+            packaging = BoundedPackaging(**values, basis=basis)
+        return IntegrationWorkflow(
+            self.integration.policy, packaging, self.integration.gate, self.integration.review, self.review_bypass()
+        )
 
 
 class RunNameConfig(_ConfigModel):

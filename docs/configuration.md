@@ -6,8 +6,9 @@ absent; publication is staged so a failure does not leave a partial schema set.
 Repeated exports from the same application version are byte-identical.
 
 The matching data-only examples are [`examples/assumptions.yaml`](../examples/assumptions.yaml),
-[`examples/scenarios.yaml`](../examples/scenarios.yaml) and
-[`examples/merge-queue.yaml`](../examples/merge-queue.yaml). Configuration is
+[`examples/scenarios.yaml`](../examples/scenarios.yaml),
+[`examples/merge-queue.yaml`](../examples/merge-queue.yaml) and
+[`examples/integration-policies.yaml`](../examples/integration-policies.yaml). Configuration is
 limited to one megabyte, loaded with PyYAML's safe loader, and validated by
 strict Pydantic models. Unknown keys, Python object tags, invalid schema
 versions, non-finite numbers, and values outside their declared domains are
@@ -142,7 +143,8 @@ reassigns an assumed fraction of known-human arrivals without changing unknown
 or non-AI automation origins. Scenarios may also replace named duty calendars,
 declare reviewer absences, or configure hypothetical review bypass. These are
 inputs to the model, not measured team behavior or policy recommendations. A scenario can
-also [add a merge queue](#add-a-merge-queue).
+also [add a merge queue](#add-a-merge-queue) or [integrate work in
+batches](#compare-integration-policies).
 Additive demand fractions are finite and bounded at `1000`; the runner also
 accounts for their amplified proposal counts in its estimated-work limit before
 constructing a schedule.
@@ -187,15 +189,17 @@ exits with code 2 before anything runs or is written.
 Besides merges, each comparison saves paired deltas for arrivals, open work at the
 end of the window, time-average queue length, the medians of first-review and
 ready-to-merge time, review utilization, demanded and consumed review service,
-verification attempts per merge, and with a merge queue the median time from enqueue to
-merge and the builds per merge.
-The report shows them when the file has a list, and always shows the arrival
-difference beside the merge difference per added arrival. A pair is undefined, with a
-reason, when either run has no usable value. Runs that count different units, such as
-pull requests and batches, are never compared by count; today every run counts pull
-requests. A comparison between two assumption sets shows sensitivity to the
-assumptions, not the effect of a change. If the scenarios differ too, the delta mixes
-both.
+verification attempts per merge, with a merge queue the median time from enqueue to
+merge and the builds per merge, and four [integration
+measures](limitations.md#what-compares-with-a-pull-request-run).
+The report shows them when the file has a list. For two pull-request runs it always shows
+the arrival difference beside the merge difference per added arrival, and for a run with an
+integration policy it always shows the measures that compare. A pair is undefined, with
+a reason, when either run has no usable value. Runs that count different units, here
+pull requests and batches, are never compared by count; [comparing integration
+policies](#compare-integration-policies) says what does compare. A comparison between
+two assumption sets shows sensitivity to the assumptions, not the effect of a change. If
+the scenarios differ too, the delta mixes both.
 
 ## Cross added demand with changed effort
 
@@ -325,6 +329,114 @@ Before you compare queues:
 
 [Merge queue measures](limitations.md#merge-queue-measures) defines what the report shows.
 
+## Compare integration policies
+
+A scenario can package the arriving work into batches and take each batch through
+verification and review into trunk. Every arrival is one work increment. The policies
+therefore share the same work and random draws, and differ only in what you declare.
+[`examples/integration-policies.yaml`](../examples/integration-policies.yaml) compares
+short-lived with long-lived pull requests, alone and with added demand, shorter duty and an
+absence. All of its numbers are invented:
+
+```bash
+merge-carlo simulate --model models/repository/model.json \
+  --scenarios examples/integration-policies.yaml --out out/integration-policies
+```
+
+This part of it shows the pattern:
+
+```yaml
+scenarios:
+  - name: short-lived
+    integration: &short
+      policy: short_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 2
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        cadence_seconds: 86400
+        basis: &invented
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+          cadence_seconds: synthetic
+      gate: direct_verification
+      review: blocking_review
+  - name: long-lived
+    integration:
+      <<: *short
+      policy: long_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [4, 6, 8]
+        max_batch_size: 8
+        batch_age_seconds: [259200, 604800]
+        max_batch_age_seconds: 604800
+        cadence_seconds: 1209600
+        basis: *invented
+comparisons:
+  - run: {assumption: base, scenario: short-lived}
+    compared_with: {assumption: base, scenario: long-lived}
+```
+
+`policy`, `packaging`, `gate` and `review` are separate choices, and all four are required.
+**`short_lived_pull_request` and `long_lived_pull_request` are only names.** The packaging you
+declare makes the difference; with the same packaging they give the same results.
+
+`packaging` has one of two rules. `{rule: one_increment_per_batch}` closes every batch with its
+first increment and takes no other key. `rule: bounded` closes a batch at its size, its age or
+the next cadence boundary, whichever comes first:
+
+| Key | Allowed | Default |
+| --- | --- | --- |
+| `batch_sizes` | List of increment counts from 1, all equally likely. One value is constant. | required |
+| `max_batch_size` | Whole number from 1 | required |
+| `batch_age_seconds` | List of positive times that a batch may stay open, all equally likely | required |
+| `max_batch_age_seconds` | Positive seconds | required |
+| `cadence_seconds` | Whole number from 1; closes every open batch at multiples of this time after the run start, warm-up included | no cadence |
+| `basis` | For any key above that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic` | `assumed` |
+
+Each batch draws one size and one age. **A drawn value above its maximum is lowered to the
+maximum, not rejected.** In the example, a drawn size of 3 becomes 2, so two of three
+short-lived batches have a limit of 2. A maximum below every listed value makes that limit the
+same for every batch. The report shows the limits after this step. `basis` changes no result;
+`model-card.json` lists it.
+
+Demand, calendars, absences and assumption sets work as in other scenarios.
+[Loop limits, effort and delays](limitations.md#what-happens-to-a-batch) then apply to
+batches.
+
+Some choices are rejected before anything runs, with a message that names them:
+
+- **Not yet supported.** `gate: merge_queue`, `review: continuous_post_integration_review`, and
+  `bypass` in a scenario with `integration`. `direct_to_trunk` needs one of the last two, so it
+  cannot run yet.
+- **Invalid.** `direct_to_trunk` with `blocking_review`, unless `bypass` removes every review;
+  `bypass` with continuous review; and `merge_queue` with `gate: direct_verification`.
+- **Not modeled for batches.** An assumption set with a `coordination_seconds` above zero, or
+  with an origin override that changes a value. A file can then not run any scenario with
+  `integration` under that set, so use a separate assumptions file. An override that repeats the
+  shared values is accepted.
+
+Before you compare policies:
+
+- **Compare one policy with another.** By default each scenario is compared with the baseline,
+  in which every arrival is its own pull request. Declare the pair you want, as above, with the
+  same demand, duty and absence on both sides.
+- **Read increments, not batches.** A batch is not a pull request, and a batch of six is not a
+  batch of one, so batch counts are never subtracted. [What
+  compares](limitations.md#what-compares-with-a-pull-request-run) lists the measures that do.
+- **Use a warm-up longer than the largest age limit, and not a multiple of a long cadence.**
+  Otherwise the window starts before long-lived batches have settled, or in the moment when the
+  cadence closes all of them.
+- **Do not read the results as safety.** Trunk breakage is not modeled, and verification takes
+  the same time for a batch of any size.
+
+[Integration measures](limitations.md#integration-measures) defines what the report shows.
+
 ## Persisted execution
 
 The scenario document may include an `execution` section for the persisted
@@ -372,7 +484,7 @@ are independent.
    version](artifacts.md#when-the-model-version-changes) changes.
 2. Version 1 stays when you add an optional key or a new allowed value, such as
    another `kind`. Leaving the key out must mean exactly what the file meant before.
-   `comparisons`, `origin_overrides` and `merge_queue` are such keys.
+   `comparisons`, `origin_overrides`, `merge_queue` and `integration` are such keys.
 3. Removing or renaming a key, making one required, or changing a default, unit or
    meaning needs the next version. The loader then accepts both versions and reads
    an older file with its old meaning. It never guesses the version from the keys.

@@ -6,6 +6,7 @@ from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
 from pkgutil import iter_modules
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -138,26 +139,32 @@ def test_documented_cross_of_demand_and_effort_gives_the_pairs_it_names() -> Non
     assert (effort["current-effort"][1], effort["reduced-effort"][1]) == (1, 0.8)
 
 
-@pytest.mark.unit
-def test_documented_merge_queue_scenarios_run_as_shipped(tmp_path: Path) -> None:
-    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split("## Add a merge queue")[1]
+def run_shipped_example(tmp_path: Path, heading: str, name: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run the command under a heading once, check its excerpt, and return the shipped file and the saved summary."""
+    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split(heading)[1]
     command, excerpt = (section.split(f"```{kind}\n")[1].split("```")[0] for kind in ("bash", "yaml"))
-    text = (ROOT / "examples" / "merge-queue.yaml").read_text(encoding="utf-8")
+    text = (ROOT / "examples" / f"{name}.yaml").read_text(encoding="utf-8")
     shipped = yaml.safe_load(text)
     for key, items in yaml.safe_load(excerpt).items():
         assert all(item in shipped[key] for item in items)
 
     write_model(tmp_path / "model.json")
-    (tmp_path / "queue.yaml").write_text(text.replace("replications: 200", "replications: 1"), encoding="utf-8")
+    once = re.sub(r"replications: \d+", "replications: 1", text)
+    (tmp_path / "scenarios.yaml").write_text(once, encoding="utf-8")
     args = shlex.split(command.replace("\\\n", " "))[1:]
     paths = {
         "models/repository/model.json": str(tmp_path / "model.json"),
-        "examples/merge-queue.yaml": str(tmp_path / "queue.yaml"),
-        "out/merge-queue": str(tmp_path / "out"),
+        f"examples/{name}.yaml": str(tmp_path / "scenarios.yaml"),
+        f"out/{name}": str(tmp_path / "out"),
     }
     result = CliRunner().invoke(app, _replace_cli_paths(args, paths))
     assert result.exit_code == 0, result.output
-    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    return shipped, json.loads((tmp_path / "out" / "summary.json").read_text())
+
+
+@pytest.mark.unit
+def test_documented_merge_queue_scenarios_run_as_shipped(tmp_path: Path) -> None:
+    shipped, summary = run_shipped_example(tmp_path, "## Add a merge queue", "merge-queue")
     # Each comparison changes only the queue, whose parts are all covered.
     scenarios = {item["name"]: item for item in shipped["scenarios"]} | {"baseline": {}}
     for pair in summary["comparisons"]:
@@ -174,6 +181,33 @@ def test_documented_merge_queue_scenarios_run_as_shipped(tmp_path: Path) -> None
     }
     combined = {key for item in shipped["scenarios"] if "merge_queue" in item for key in item}
     assert combined == {"name", "merge_queue", "demand", "calendars", "absences", "bypass"}
+
+
+@pytest.mark.unit
+def test_documented_integration_policies_run_as_shipped(tmp_path: Path) -> None:
+    shipped, summary = run_shipped_example(tmp_path, "## Compare integration policies", "integration-policies")
+    scenarios = {item["name"]: item for item in shipped["scenarios"]}
+    changes: set[str] = set()
+    for pair in summary["comparisons"]:
+        if pair["compared_with"]["scenario"] == "baseline":
+            continue
+        # Each comparison of two policies changes only the policy and its packaging.
+        run, other = (dict(scenarios[name]) for name in (pair["scenario"], pair["compared_with"]["scenario"]))
+        first, second = run.pop("integration"), other.pop("integration")
+        assert (first["policy"], second["policy"]) == ("short_lived_pull_request", "long_lived_pull_request")
+        assert (first["gate"], first["review"]) == (second["gate"], second["review"])
+        assert {**run, "name": ""} == {**other, "name": ""}
+        changes |= run.keys()
+        assert pair["other_measures"]["integration.open_increments_end"]["defined"] == 1
+    assert changes == {"name", "demand", "calendars", "absences"}
+    # The section explains that a drawn size of 3 becomes 2.
+    limits = {item["scenario"]: item["packaging"] for item in summary["integration_policies"]}
+    assert (limits["short-lived"]["smallest_batch_size"], limits["short-lived"]["largest_batch_size"]) == (1, 2)
+    largest = max(item["largest_batch_age_seconds"] for item in limits.values() if item)
+    warmup = shipped["execution"]["warmup_days"] * 86_400
+    assert largest < warmup
+    # A boundary at the end of the warm-up would close every open long-lived batch as the window starts.
+    assert warmup % limits["long-lived"]["cadence_seconds"] != 0
 
 
 @pytest.mark.unit
