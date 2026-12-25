@@ -750,6 +750,7 @@ def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
             [POLICY | {"friction": FRICTION | {"flake_probability": {"smallest": 0, "largest": 1, "fitted": True}}}],
             "only a curve has a range or a fit",
         ),
+        ([POLICY | {"gate": "merge_queue"}], "the gate merge_queue and the settings of its queue need each other"),
         # The fixture has no counts of what this curve read.
         ([POLICY | {"friction": FRICTION}], "one entry per run with a response curve"),
     ],

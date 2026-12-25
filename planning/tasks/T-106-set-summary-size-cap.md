@@ -55,3 +55,6 @@ updated_at: "2026-12-24T14:15:28Z"
 - The end-to-end check of T-090 measured, for one set with integration, a pipeline and fitted curves, 181 pairs with
   10-character names and 174 with 30. With 13 scenarios and many sets it was 182 and 169. No test fails when the bound leaves
   out `curve_uses`.
+- After T-091 the cap still allows about 180 pairs with 10-character names and about 165 with 30, because batches in a merge
+  queue use rows that every run already saved. Measured with 1 to 20 assumption sets, also with a queue in every scenario:
+  170 to 182 and 152 to 170. The low values come from many sets, where one more scenario adds many pairs.

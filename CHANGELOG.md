@@ -55,7 +55,7 @@ Notable user-facing changes are recorded here using
   through verification and review into trunk. The report accounts for every piece of work and shows
   the resolved limits, the time from ready to integration, batch size and age, branch lifetime and
   unfinished work. The two policy names change nothing by themselves; the batching and review you
-  declare do. A merge queue for batches is not supported yet, and trunk breakage is not modeled. Start from
+  declare do. Trunk breakage is not modeled. Start from
   [`examples/integration-policies.yaml`](examples/integration-policies.yaml); see
   [compare integration policies](docs/configuration.md#compare-integration-policies).
 - Integrate directly to trunk and review afterwards, or bypass review for some batches:
@@ -81,6 +81,12 @@ Notable user-facing changes are recorded here using
   beyond its curve. These are workflow events, not evidence of defects or a measure of productivity. Start from
   [`examples/verification-friction.yaml`](examples/verification-friction.yaml); see
   [add verification retries and conflicts](docs/configuration.md#add-verification-retries-and-conflicts).
+- Put batches through a merge queue: `gate: merge_queue` beside a declared `merge_queue` works with every integration
+  policy, review, bypass, friction and pipeline. The builds of the queue are then the only automated verification of a
+  batch. Both gates use the same random draws for the failures and conflicts of the same work, and each kind of failure
+  is declared in one place. Trunk breakage is still not modeled, so no comparison of the gates shows the main benefit of a queue. Start
+  from [`examples/batch-merge-queue.yaml`](examples/batch-merge-queue.yaml); see
+  [put batches through a merge queue](docs/configuration.md#put-batches-through-a-merge-queue).
 - See how many checks each merged pull request needed: every pull-request run reports
   verification attempts per merge, and comparisons include it.
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the

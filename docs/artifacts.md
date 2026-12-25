@@ -53,12 +53,12 @@ No objects are pickled. Artifacts are:
 | `manifest.json` | Application/model/schema versions, seed/keyed PCG64 scheme, timezone, dependency/Python versions, evidence status, SHA-256 hashes, and source model/dataset lineage |
 | `resolved-scenarios.json` | Entire resolved experiment, including baseline inputs, UTC bounds and elapsed durations; `demand_kinds` distinguishes additive from replacement transforms |
 | `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced; with a merge queue, `merge_queue_provenance` gives the basis of each queue value per scenario; with bounded packaging, `packaging_provenance` gives the basis of each declared limit per scenario; with a pipeline, `pipeline_provenance` gives the basis of each of its values per scenario; with friction, `friction_provenance` gives the basis of each declared value of its `retries` and `conflicts` |
-| `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations. `merge_queue` is `null` in a run without a queue. A run with an integration policy has its measures in `batch_metrics`, and `merges` and `metrics` are `null`; in every other run `batch_metrics` is `null`. Its `post_integration_review` is `null` without review after integration, and its `pipeline` without a pipeline. Its `friction` holds the [friction measures](limitations.md#friction-measures) of every such run |
+| `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations. `merge_queue` is `null` in a run without a queue. A run with an integration policy has its measures in `batch_metrics`, and `merges` and `metrics` are `null`; in every other run `batch_metrics` is `null`. Its `post_integration_review` is `null` without review after integration, its `pipeline` without a pipeline, and its `merge_queue` without a merge queue. Its `friction` holds the [friction measures](limitations.md#friction-measures) of every such run |
 | `paired-deltas.jsonl` | One row per comparison and replication: both runs, the all-work merge difference, the differences of the other compared measures and the merge difference per added arrival, each with a reason when undefined. The relative merge difference is also undefined, as `zero_baseline`, when the compared-with run merged nothing |
 | `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired summaries of merges, the other compared measures and the merge difference per added arrival, overrides by origin, the main settings of each merge queue, the resolved settings of each integration policy, and event probabilities |
 | `summary.csv` | Long-form metric summaries with total, defined, excluded, median, central-90% bounds and undefined reason |
 | `report.md` | Deterministic six-section report, read from `summary.json` |
-| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved. A run with a merge queue adds every queue entry and build in `merge_queue`. A run with an integration policy instead lists its batches, with the increments and drawn limits of each and whether it bypassed review. An increment's `bypass_eligible` is the operator's label, not the drawn eligibility; the batch's `review_bypassed` gives the outcome. With review after integration, it also lists every review item: when it was created, started and completed, its reviewer, its findings, and whether it was unfinished at the end. With a pipeline, `pipeline` lists every deployment run (trigger, start, batches, attempts, end, outcome, the increments that failed it, and whether it was unfinished at the end) and every integrated increment (when it was ready, integrated and deployed, its attempts, and whether it was censored). A run that was truncated before the pipeline has no such entry. With friction, `friction` lists every verification attempt (batch, number, start, end, outcome), every conflict (batch, time, the increments that conflicted, the end of the delay) and every value read from a response curve (batch, time, parameter, input, value, and whether it was `extrapolated`) |
+| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved. A run with a merge queue adds every queue entry and build in `merge_queue`. A run with an integration policy instead lists its batches, with the increments and drawn limits of each and whether it bypassed review. An increment's `bypass_eligible` is the operator's label, not the drawn eligibility; the batch's `review_bypassed` gives the outcome. With review after integration, it also lists every review item: when it was created, started and completed, its reviewer, its findings, and whether it was unfinished at the end. With a pipeline, `pipeline` lists every deployment run (trigger, start, batches, attempts, end, outcome, the increments that failed it, and whether it was unfinished at the end) and every integrated increment (when it was ready, integrated and deployed, its attempts, and whether it was censored). A run that was truncated before the pipeline has no such entry. With friction, `friction` lists every verification attempt (batch, number, start, end, outcome), every conflict (batch, time, the increments that conflicted, the end of the delay) and every value read from a response curve (batch, time, parameter, input, value, and whether it was `extrapolated`). With the gate `merge_queue`, the batches also have `merge_queue`, whose entries name a batch, and `friction` lists no attempts |
 
 The manifest hashes every other file, including the report; it does not hash
 itself. `dataset_content_hash` currently identifies the canonical serialized
@@ -110,7 +110,7 @@ summarizes the
 arrival](limitations.md#work-balance-and-reviewer-service), which the report shows
 with both differences for every comparison of two pull-request runs.
 `undefined_reasons` counts, per measure, why pairs have no value: `engine_truncated` when either run was
-truncated, `different_units` for every pair when a count would mix units,
+truncated, `different_units` for every pair when a measure would mix units,
 `no_merge_queue` when either run has no queue to measure, `not_a_pull_request_run` or
 `no_integration_policy` when either run is of the other kind, `no_declared_conflicts` when either run does not model conflicts, `no_pipeline` when either run has no
 pipeline, or the
@@ -118,7 +118,9 @@ reason of the run that has no value, such as `no_merges`. A relative delta that 
 undefined where the merge delta is not has the reason `zero_baseline`. The merge
 difference per added arrival can also have `no_added_arrivals` or `unmatched_runs`.
 `unit` in `replication_counts` says what each run takes to trunk: `pull_request`, or `batch` with an
-integration policy. The reader rejects a defined count difference between runs with different units.
+integration policy. The reader rejects a defined count difference between runs with different units, and a defined `merge_queue` difference
+if either run has batches. It also rejects a defined `attempts_per_integrated_increment` difference between batches and
+pull requests that both have a merge queue.
 Differences in increments are allowed, because [every pull request is one
 increment](limitations.md#what-compares-with-a-pull-request-run). [Declared
 comparisons](configuration.md#compare-chosen-runs) replace the default ones; the
@@ -137,6 +139,13 @@ mixes runs with and without a queue that trunk breakage is not modeled. The limi
 `trunk_breakage_not_modeled` marks such a bundle. In a bundle without any queue, the list is
 empty and every `merge_queue.*` row has the reason `no_merge_queue`, or `engine_truncated` for
 a truncated run.
+
+A scenario whose `gate` in `integration_policies` is `merge_queue` is in this list too, and the reader rejects one without
+the other. An entry of its queue is a batch. In its rows, `merge_queue.flaky_retry_builds` and
+`retry_exhausted_ejections` can have the reason `no_flaky_verification`, `merge_queue.merge_conflict_ejections` the reason
+`no_declared_conflicts`, and the five `friction` counts of attempts have `verified_in_merge_queue`. In
+`resolved-scenarios.json`, its queue is in `integration.merge_queue`. The four parameters that [batches take from
+elsewhere](configuration.md#put-batches-through-a-merge-queue) are left out there and in `merge_queue_provenance`.
 
 `integration_policies` lists the policy, gate, review, packaging and review bypass of each scenario that
 integrates in batches. `bypass` is `null` without one. For bounded packaging it holds the smallest and largest size and age a batch can draw,
@@ -263,7 +272,7 @@ changes.
 5. New measurements and labels are saved in every run, whether or not the user
    declared anything new.
 
-Seven changes show how to apply this:
+Eight changes show how to apply this:
 
 - Overrides by origin: without an assumptions file, save nothing. With one,
   `origin_overrides` in `resolved-scenarios.json` holds the resolved probabilities
@@ -294,6 +303,9 @@ Seven changes show how to apply this:
 - Friction: leave `friction` out of `integration` in `resolved-scenarios.json`, its provenance out of `model-card.json` and
   its log out of a trace when the scenario declares none. In `summary.json`, always save the measures. Verification
   attempts exist in every run, and the others have a reason. Older files lack `curve_uses` because no run had a curve.
+- Merge queue for batches: leave `merge_queue` out of `integration` in `resolved-scenarios.json` and its log out of a
+  trace when the scenario declares none. In `summary.json`, the measures and settings of queues already exist, so only
+  reason codes are new. The `unit` and `gate` of a run say what an entry is.
 
 The v0.1.1 test in `tests/unit/experiment_test.py` checks this for a run without new
 inputs, and checks that every measurement v0.1.1 saved still has the same value. Its
@@ -310,7 +322,8 @@ the same model, inputs and seed would give any pull request a different history:
 another event, time, reviewer or draw. Do not change it for a new measurement of
 the same history, or for an optional input that reproduces the old history when it
 is absent or neutral. Assumption sets, `effort_multiplier`, `origin_overrides`, a
-merge queue policy, an integration policy, a pipeline and friction are such inputs, so the version stays `fifo-v0.1`. It is set once, as
+merge queue policy, an integration policy, its gate, a pipeline and friction are such inputs, so the version stays
+`fifo-v0.1`. Correcting an optional input that no release has shipped does not change it either. It is set once, as
 `MODEL_VERSION` in `src/merge_carlo/artifacts.py`.
 
 After a change, saved bundles keep the version they were written with and `report`

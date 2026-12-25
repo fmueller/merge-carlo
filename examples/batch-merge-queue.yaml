@@ -1,0 +1,85 @@
+# Every number in this file is invented. Replace the batch limits, the build time, the friction and the duty with your
+# own before you read anything into the results.
+schema_version: 1
+execution:
+  observation_start: "2026-09-07T00:00:00"
+  horizon_days: 7
+  warmup_days: 7
+  root_seed: 42
+  replications: 200
+  calendars:
+    - name: review-duty
+      timezone: Europe/Berlin
+      windows:
+        - {name: monday, weekday: 0, start: "09:00:00", end: "12:00:00"}
+        - {name: tuesday, weekday: 1, start: "09:00:00", end: "12:00:00"}
+        - {name: wednesday, weekday: 2, start: "09:00:00", end: "12:00:00"}
+        - {name: thursday, weekday: 3, start: "09:00:00", end: "12:00:00"}
+        - {name: friday, weekday: 4, start: "09:00:00", end: "12:00:00"}
+  reviewers:
+    - {name: reviewer-a, calendar: review-duty}
+    - {name: reviewer-b, calendar: review-duty}
+scenarios:
+  - name: trunk-direct
+    integration: &trunk
+      policy: direct_to_trunk
+      packaging: &small
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 3
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        basis:
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+      gate: direct_verification
+      review: continuous_post_integration_review
+    # Each kind of friction means the same with both gates.
+    friction: &friction
+      retries:
+        flake_probability: 0.05
+        max_attempts: 3
+        basis: {flake_probability: synthetic, max_attempts: synthetic}
+      conflicts:
+        probability: 0.03
+        delay_seconds: [3600]
+        basis: {probability: synthetic, delay_seconds: synthetic}
+  - name: trunk-queue
+    integration: &trunk-queue {<<: *trunk, gate: merge_queue}
+    merge_queue: &queue
+      build_seconds: [1800]
+      max_group_size: 4
+      max_concurrent_builds: 2
+      isolation: bisect
+      basis:
+        build_seconds: synthetic
+        max_group_size: synthetic
+        max_concurrent_builds: synthetic
+        isolation: synthetic
+    friction: *friction
+  - name: trunk-queue-oracle
+    integration: *trunk-queue
+    merge_queue: {<<: *queue, isolation: oracle_isolation}
+    friction: *friction
+  # Here a blocking review comes before the queue.
+  - name: short-direct
+    integration: &short
+      <<: *trunk
+      policy: short_lived_pull_request
+      review: blocking_review
+    friction: *friction
+  - name: short-queue
+    integration: {<<: *short, gate: merge_queue}
+    merge_queue: *queue
+    friction: *friction
+comparisons:
+  - run: {assumption: base, scenario: trunk-queue}
+    compared_with: {assumption: base, scenario: trunk-direct}
+  - run: {assumption: base, scenario: short-queue}
+    compared_with: {assumption: base, scenario: short-direct}
+  - run: {assumption: base, scenario: trunk-queue}
+    compared_with: {assumption: base, scenario: short-queue}
+  - run: {assumption: base, scenario: trunk-queue}
+    compared_with: {assumption: base, scenario: trunk-queue-oracle}

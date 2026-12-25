@@ -292,6 +292,25 @@ def test_documented_friction_runs_as_shipped(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
+def test_documented_batch_merge_queue_runs_as_shipped(tmp_path: Path) -> None:
+    shipped, summary = run_shipped_example(tmp_path, "## Put batches through a merge queue", "batch-merge-queue")
+    scenarios = {item["name"]: item for item in shipped["scenarios"]}
+    # Every number is invented, so every declared value says so, and every batch meets the same friction.
+    queues = [item["merge_queue"] for item in scenarios.values() if "merge_queue" in item]
+    assert all(queue["basis"] == dict.fromkeys(queue.keys() - {"basis"}, "synthetic") for queue in queues)
+    assert len({json.dumps(item["friction"]) for item in scenarios.values()}) == 1
+    # Each comparison changes the gate, the isolation, or the policy with its review.
+    changed = set()
+    for pair in summary["comparisons"]:
+        run, other = scenarios[pair["scenario"]], scenarios[pair["compared_with"]["scenario"]]
+        parts = [{**item["integration"], **item.get("merge_queue", {})} for item in (run, other)]
+        shared = parts[0].keys() & parts[1].keys()
+        changed.add(tuple(sorted(key for key in shared if parts[0][key] != parts[1][key])))
+        assert pair["other_measures"]["integration.ready_to_integration_median"]["defined"] == 1
+    assert changed == {("gate",), ("isolation",), ("policy", "review")}
+
+
+@pytest.mark.unit
 def test_mutation_discovery_limitations_are_explicit() -> None:
     policy = (ROOT / "docs" / "mutation-policy.md").read_text(encoding="utf-8")
     limitations = (ROOT / "docs" / "limitations.md").read_text(encoding="utf-8")

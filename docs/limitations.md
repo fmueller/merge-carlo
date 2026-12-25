@@ -482,6 +482,9 @@ term refers only to the simulation.
 
 ## Merge queue
 
+This section describes a queue of pull requests. [Merge queue for batches](#merge-queue-for-batches) says what differs
+when the entries are integration batches.
+
 `run_fifo(..., merge_queue=MergeQueuePolicy(build_seconds=(600,), max_group_size=3))`
 puts a merge queue between approval and merge. A scenario file declares the same policy
 under [`merge_queue`](configuration.md#add-a-merge-queue). The policy is a model input, not
@@ -589,7 +592,8 @@ queue exists to prevent. Do not read the added latency or builds as a net loss.
 Each run saves these measures once, as `merge_queue.*`, over all work in the measurement
 window, including pull requests that were already queued when it starts. An entry is one stay
 in the queue. A pull request that returns after an ejection is a new entry, so it can count
-more than once. An event counts in the window if it happens at or after its start and before
+more than once. In a run with an integration policy, read [batch for pull
+request](#queue-and-friction-measures-of-batches). An event counts in the window if it happens at or after its start and before
 its end, which is also the horizon.
 
 | Measure | What it covers | Undefined |
@@ -635,7 +639,8 @@ Read the measures with these limits in mind:
   not runner utilization.
 
 Three compared measures cover the queue: the median enqueue-to-merge time, builds per merge
-and verification attempts per merge. The first two have no value when either run has no queue.
+and verification attempts per merge. The first two have no value when either run has no queue, or when both
+have one and the entries of either are batches.
 
 ## Work increments and batches
 
@@ -703,25 +708,28 @@ that key stays a pull-request run. Integration is neither deployment nor release
 An `IntegrationWorkflow` names an integration policy, a packaging rule, a gate and a review
 policy, and optionally a review bypass, a pipeline and friction. Each is chosen separately:
 
-- **Runs today.** With the `direct_verification` gate, `short_lived_pull_request` and
-  `long_lived_pull_request` run with `blocking_review`, with or without a review bypass, and all
-  three policies run with [`continuous_post_integration_review`](#review-after-integration).
-  `direct_to_trunk` also runs with a [bypass](#review-bypass-for-batches) that removes every review.
-- **Valid, but not yet supported.** The `merge_queue` gate. Scenario files and `run_integration`
-  reject it.
+- **Valid.** `short_lived_pull_request` and `long_lived_pull_request` run with `blocking_review`, with or without a
+  review bypass, and all three policies run with [`continuous_post_integration_review`](#review-after-integration).
+  `direct_to_trunk` also runs with a [bypass](#review-bypass-for-batches) that removes every review. Each of these runs
+  with the gate `direct_verification` and with the gate `merge_queue`, which sends batches through a [merge
+  queue](#merge-queue-for-batches).
 - **Invalid.** `direct_to_trunk` with blocking review, unless a bypass with eligible fraction one
-  and audit fraction zero removes every review; and review bypass with continuous review.
+  and audit fraction zero removes every review; review bypass with continuous review; the gate `merge_queue`
+  without a queue, or a queue with the other gate; and a queue that sets an outcome which batches take from elsewhere.
   A [friction curve](#response-curves) over the age of the branch is invalid with `direct_to_trunk`.
   Creating the workflow fails.
 
 **The two pull-request policies differ only in their name and the packaging you declare for
-them.** With the same packaging, review, bypass, pipeline and friction they give the same result. The model neither checks that a
+them.** With the same packaging, gate, merge queue, review, bypass, pipeline and friction they give the same result. The model neither checks that a
 "short-lived" batch is small nor adds a duration or risk for a long-lived branch.
 `direct_to_trunk` is also only a name for declared choices, except that it has no pull-request
-branch and therefore no branch lifetime. With the same packaging, review, bypass and friction, its work
+branch and therefore no branch lifetime. With the same packaging, gate, merge queue, review, bypass and friction, its work
 integrates at the same times as that of a pull-request policy.
 
 ### What happens to a batch
+
+This section describes the gate `direct_verification`. [Merge queue for batches](#merge-queue-for-batches) says what
+differs with the other gate.
 
 With blocking review, a batch is verified, reviewed and then integrates at once. If verification
 fails, it is verified again after the rework delay (`author_response_seconds`). If a review requests
@@ -770,7 +778,7 @@ was abandoned completely or was censored never changes again.
 ### Review after integration
 
 With `continuous_post_integration_review`, a batch integrates at the moment its verification
-passes. At that moment it creates one review item, which waits for a reviewer. **Nothing that
+passes, or at the moment it merges from the queue. At that moment it creates one review item, which waits for a reviewer. **Nothing that
 happens to the item changes the integration.**
 
 - **Capacity.** Reviewers work as they do before integration: only on duty, never on their own
@@ -813,11 +821,12 @@ batches, before or after integration. It cannot be combined with continuous revi
   operator's label, which `WorkIncrement.from_arrival` keeps. Generated arrivals have no label, so a
   scenario file that leaves out `eligible_fraction` bypasses nothing.
 - **Decision.** A batch bypasses review if every increment is eligible and none is audited. This is
-  decided once, when the batch first passes verification, for the increments it holds then. An
+  decided once, when the batch first passes verification, for the increments it holds then. With a merge queue, no
+  verification comes first, so it is decided when packaging closes the batch. An
   ineligible or audited increment that leaves earlier does not count. One that leaves later, while the
   batch waits, is in review or is in rework, changes nothing: the batch still needs its reviews. Larger
   batches therefore bypass less often at the same fractions.
-- **Result.** A batch that bypasses integrates at the moment its verification passes. It is recorded as
+- **Result.** A batch that bypasses integrates at the moment its verification passes, or merges from the queue. It is recorded as
   `review_bypassed`, with no visit and no review item. It is **neither reviewed nor review debt**.
 - **`direct_to_trunk`** accepts a bypass only with an eligible fraction of one and an audit fraction of
   zero.
@@ -878,8 +887,8 @@ first and draws nothing. A delay that would end at the horizon stays unfinished.
 | Conflict delay, from a list | first conflicting increment of the batch, number of its conflict draw, `conflict-delay` | Only for a conflict with the same first increment and the same number. |
 | Flake | increment that opened the batch, attempts of the batch so far, `verification-flake` | Only for batches that the same increment opened, at the same attempt. An attempt belongs to a whole batch, so batches of other sizes cannot share it. |
 
-The merge queue gate for batches is not supported yet. The conflict draws do not depend on the gate, so that it can
-use the same ones.
+With a [merge queue](#merge-queue-for-batches), failures, conflicts and conflict delays use the same draws. Flakes and
+build times belong to builds, and have keys of their own.
 
 #### Response curves
 
@@ -889,13 +898,21 @@ the declared value. **Outside its points a curve keeps the value of the nearest 
 extrapolated.** The first and last point themselves are inside the range. A curve can rise, fall or do both.
 
 The input is read at the moment the value is needed: for a flake when an attempt ends without a failing increment,
-for a conflict at the check, and for a delay when the conflict occurs.
+for a conflict at the check, and for a delay when the conflict occurs. With a [merge queue](#merge-queue-for-batches),
+these are the end of a build and the start of a group.
 
 | Input | Definition |
 | --- | --- |
 | `branch_age_seconds` | Seconds since the batch opened, when its first increment was ready. A failure, a retry or a rebase does not reset it, and neither does the departure of that increment. It is the branch lifetime so far. |
 | `batch_size` | Increments that the batch holds at that moment. Those that left do not count. |
-| `intervening_integrations` | Batches of the same run, by any author, that integrated after the base of this batch and before the moment of reading. The base is the moment the batch opened or, after a conflict, the end of its latest conflict delay, because the batch is then rebased. Failures and retries do not move it. Integrations at the moment of the base are part of it. Integrations at the moment of reading do not count, so the order of events within one moment never matters. The count includes warm-up. |
+| `intervening_integrations` | Batches of the same run, by any author, that integrated after the base of this batch and before the moment of reading. The base is the moment the batch opened or, after a conflict, the end of its latest conflict delay, because the batch is then rebased. Failures and retries do not move it. Integrations at the moment of the base are part of it. Integrations at the moment of reading do not count, so the order of events within one moment never matters. Two times are one moment if they are saved as the same number. The count includes warm-up. |
+
+**Decimal seconds can still separate one moment into two.** The model adds times exactly, but a decimal such as 600.3
+has no exact binary value, so two paths to the same time on paper can differ in their last digits. For
+`intervening_integrations`, times that round to the same saved number are one moment. If they round to two neighboring
+numbers, such as 0.30000000000000004 for 0.1 + 0.2 and 0.3 for 0.3, the earlier integration counts. Every other rule
+about one moment, such as which batches are waiting when a queue forms a group, uses the exact sums. Use whole seconds if
+that matters.
 
 `direct_to_trunk` has no branch, so a curve over `branch_age_seconds` is rejected there. The count of integrations is a
 count of batches. Under a policy with smaller batches the same work therefore counts more often.
@@ -903,6 +920,58 @@ count of batches. Under a policy with smaller batches the same work therefore co
 A curve is a declared assumption. If its basis is `observed`, `derived` or `proxy`, it claims to come from history, and
 it is rejected as unsupported unless `fit` supplies its evidence and a temporal holdout that it passed. merge-carlo does
 not fit curves and does not check what `fit` says. The report repeats that.
+
+### Merge queue for batches
+
+With `gate: merge_queue`, a batch enters a [merge queue](#merge-queue) instead of being verified on its own. An entry is
+a batch, a revision and an attempt, also for `direct_to_trunk`, which has no pull request. **The builds of the queue are
+the only automated verification of a batch.** With a review of 300 seconds and a build of 600, a batch integrates 900
+seconds after it closes. Groups, builds, slots, both isolation rules and restarts work as they do for pull requests. This
+is what differs:
+
+- **Order.** Blocking review comes first, and the approved batch enters the queue at that moment. With review
+  afterwards or a bypass, the batch enters when packaging closes it. Entries are ordered by enqueue time, batch
+  identifier and attempt.
+- **Failure.** A batch fails its builds if any of its increments fails. The increments draw with the keys of
+  `direct_verification`, from `verification_failure_probability`. A draw is used up only when the batch is ejected as
+  `member_failure`, so no split, retry or restart of a build draws again. Only the increments that failed draw again in
+  the next revision. With the same probability, an increment therefore fails equally often with both gates, in every
+  packaging and under both isolation rules, unless the horizon or an abandonment cuts its work off.
+- **Conflict.** Each increment without a favorable draw draws when the group of its batch starts, once per entry, from
+  `friction.conflicts`. One conflict ejects the batch before the build. If every increment has already passed this
+  check, the batch cannot conflict and no curve is read.
+- **Flake.** A build without a failing batch can flake, from `friction.retries`. With a curve, each batch of the build
+  gives a probability, and **the build takes the highest one**. `max_attempts` counts such builds in a row. The keys are
+  those of the queue: its first entry, how many builds that entry has headed, and `queue-build` or `queue-flake`. An entry
+  is named after its batch, so other packaging mostly draws other values.
+- **After a failure or conflict.** The batch waits for the rework delay, or for the declared conflict delay in its place,
+  and becomes a new revision. Under blocking review it is reviewed again, at the cost of its full effort, before it enters
+  the queue again. Increments that were approved request no more changes. A conflict also gives the batch a new base for
+  `intervening_integrations`.
+- **After `retry_exhausted`.** The batch enters the end of the queue at once, as the same revision with the next
+  attempt. It needs no review, and no increment draws its failure again. Increments that passed the conflict check keep
+  that result too.
+- **An increment that leaves.** While the batch waits in the queue, only its size changes. If the batch is in a running build,
+  that build ends without a result and starts again for the full time as `member_left`, and its flaky builds are counted
+  anew. If the batch has already passed and waits for an earlier entry, or its half has not started, it keeps what it
+  has. In each of these cases after its group started, later groups build again as `earlier_ejection`, because they were
+  built on what left. When the last increment leaves, the entry ends as `abandoned` and the batch closes.
+- **During rework** the delay continues. A review in progress loses the effort of what leaves, as before.
+- **Limits.** `max_queue_attempts` limits how often a batch enters the queue and `max_builds` the builds that include it,
+  over all its revisions. One more entry or build stops the whole replication with `engine_truncated`. Invalidated builds
+  count. `max_review_visits` still applies. `verification_seconds` and `max_verification_attempts` have no effect.
+
+At one time, increments leave first. Then reviews end, packaging closes batches, and rework and conflict delays end. All of
+these batches can join a group that starts at that moment. Then the queue finishes builds, merges and starts builds, as
+[above](#merge-queue). Reviews start last. **Batches whose last build is the same reach trunk together, in queue order.** That order
+changes nothing afterwards: review items and deployment runs take batches of the same moment by identifier, and
+`intervening_integrations` does not count integrations at the moment of reading. A deployment run that starts then
+carries all of them. Nothing happens at the horizon itself: a build, delay or wait that would end there is unfinished,
+and its batch is censored.
+
+`result.merge_queue` lists the entries and builds, with a revision that counts the reworks of a batch from one.
+`verification_count` of a batch is the number of builds with it that passed, failed or flaked. The two gates are not
+models of the same process with and without protection: trunk breakage is modeled with neither.
 
 ### Deployment pipeline
 
@@ -1032,7 +1101,7 @@ integrating or is still open gives no sample.
 | `batch_size_*` | Increments that the batch integrates. Those that left before do not count. | `no_integrated_batches` |
 | `batch_age_*` | Seconds from the opening of the batch, when its first increment is ready, until packaging closes it. | `no_integrated_batches` |
 | `branch_lifetime_*` | Seconds from the opening of the batch until it integrates: its age, plus verification, rework, blocking review and all waiting. | `no_integrated_batches`; with `direct_to_trunk`, always `no_pull_request_branch` |
-| `open_batches_end` | Batches that are still open at the horizon, in packaging, verification, rework or review. | - |
+| `open_batches_end` | Batches that are still open at the horizon, in packaging, verification, rework, review or a merge queue. | - |
 
 If the increment that opened a batch leaves while others remain, age and lifetime still count from
 its readiness. A pull-request run gives the reason `no_integration_policy` for this group, and a
@@ -1098,7 +1167,7 @@ Each run with an integration policy saves these measures once, as `friction.*`, 
 because verification can also fail without it. The window rule is the one [above](#integration-measures). A pull-request
 run gives the reason `no_integration_policy` for all but the first, and a truncated run gives `engine_truncated`. A
 measure of something that the scenario does not declare gives a reason, never a zero. A zero means that it could have
-happened and did not.
+happened and did not. With a merge queue, [some definitions differ](#queue-and-friction-measures-of-batches).
 
 | Measure | What it covers | Undefined |
 | --- | --- | --- |
@@ -1121,6 +1190,26 @@ happened and did not.
 - **The means weigh increments, not batches.** Six increments in one batch that took two attempts give six samples of
   two. The mean is what an increment went through, not the number of checks that ran. For that, read
   `finished_attempts`.
+
+### Queue and friction measures of batches
+
+A run with `gate: merge_queue` saves the [merge queue measures](#merge-queue-measures) and the friction measures above.
+The window rule and the treatment of unfinished work do not change. These definitions do:
+
+| Measure | With this gate | Undefined |
+| --- | --- | --- |
+| `merge_queue.*` | An entry is one stay of a batch, and a merge is its integration. The sample of `enqueue_to_merge_*` and the denominator of `builds_per_merge` are the `integrated_batches`. Entries at the horizon are in `censored_entries`, with no time to merge. | As for pull requests |
+| `merge_queue.member_left_builds`, `earlier_ejection_builds` | They also count builds that start again because one increment left a batch, although no entry left. | - |
+| `merge_queue.flaky_retry_builds`, `retry_exhausted_ejections` | As for pull requests. | `no_flaky_verification`, if the scenario declares no `retries` |
+| `merge_queue.merge_conflict_ejections` | As for pull requests. It equals `friction.conflicts`. | `no_declared_conflicts`, if the scenario declares no `conflicts` |
+| `friction.finished_attempts`, `failed_attempts`, `flaky_retries`, `exhausted_verifications`, `unfinished_attempts_end` | They count attempts of one batch, and a build can hold several. Read the builds and ejections of the queue instead. | `verified_in_merge_queue`, in every run that is not truncated |
+| `friction.attempts_per_integrated_increment` | Mean number of builds with a result that included the batch an increment integrated in, over the `integrated_increments`. Passed, failed and flaked builds count, also those before the window and those that repeat because of another batch. Invalidated builds do not. | `no_integrated_increments` |
+| `friction.conflicts` | Entries that the conflict check ejects in the window. `merge_queue.started_entries` is not the number of checks: it also counts batches that passed the check before and returned, and cannot conflict anymore. Nor are `conflicts` plus `integrated_batches`, because a batch that passed the check can still be open at the horizon or be abandoned. | `no_declared_conflicts` |
+| `friction.conflict_delay_*` | Unchanged. | Unchanged |
+
+What the scenario does not declare has a reason instead of a zero. A zero can also mean that the settings rule an event
+out: `bisect_builds` is always zero with `oracle_isolation`, and `superseded_ejections` in every run. A run without a queue keeps the reason
+`no_merge_queue`.
 
 ### Pipeline measures
 
@@ -1186,7 +1275,10 @@ and an increment is the same unit in every run:
 - **Attempts per integrated increment** (`attempts_per_integrated_increment`). It compares with any other run, also one
   of pull requests or without friction. In a pull-request run with a merge queue, attempts are the checks of a
   pull request outside the queue, including those after an ejection. Group builds and their flaky retries do not count,
-  so the measure leaves out part of the verification of such a run.
+  so the measure leaves out part of the verification of such a run. In a batch run with a merge queue, it counts
+  those builds, because they are the only verification. **The two kinds of run therefore do not compare with each
+  other**, and give `different_units`. A batch run with a queue does compare with batches without one: both sides say how
+  often work was verified until it integrated, but a build can also repeat because of another batch.
 - **Conflict delay per integrated increment** (`conflict_delay_per_integrated_increment`). It compares only two runs that
   declare conflicts. For any other pair, compare the time from ready to integration, which includes the delay.
 
@@ -1197,6 +1289,12 @@ less friction.
 The other pipeline measures have no paired delta. A deployment run can carry any number of increments, so
 `finished_runs`, the failed runs, `run_failure_rate` and `increments_per_successful_run` count different
 units, like batches do. `attempts_per_deployed_increment` counts attempts, which are such units too.
+
+No measure of a [merge queue](#merge-queue-measures) compares if an entry of either run is a batch. The time from enqueue
+to merge has one sample per batch and `builds_per_merge` divides by batches, so larger batches would look slower or
+costlier without being so. If both runs have a queue, the pair gives `different_units`, also with the same packaging. If
+one has none, it gives `no_merge_queue`, or `different_units` for `builds_per_merge` of a batch run and a pull-request
+run. Compare the time from ready to integration instead.
 
 Counts of pull requests and batches are different units. Their differences are undefined with the
 reason `different_units`, which includes merges, arrivals, open pull requests and the merge

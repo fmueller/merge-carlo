@@ -59,3 +59,6 @@ Compare the README, CHANGELOG.md, AGENTS.md, CONTRIBUTING.md, `docs/` and `examp
 - `model-card.json` marks an override field `default` when it takes the shared value, even if the user's file declares that
   shared value under `loops`. The end-to-end check of T-073 read this as a built-in default. Explain it where the
   documentation describes provenance.
+- The review of T-091 found two older sentences in `docs/limitations.md` to correct. "Friction measures" says that a zero means it
+  could have happened, which is false for a declared probability of zero. "Merge queue" says that members that passed in one
+  build merge together, but an earlier ejection can make them build again first.

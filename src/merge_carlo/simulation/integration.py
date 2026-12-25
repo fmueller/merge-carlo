@@ -3,16 +3,16 @@
 This is a workflow model beside run_fifo, which stays the pull-request lifecycle. Times are
 seconds from the run start. At one time: account preceding service, censor at the horizon,
 let abandoned increments leave, finish reviews, start batches that packaging closed, settle
-verification, rework and conflict delays, then start reviews. A conflict is checked when a batch would
-integrate. A batch reviewed after integration integrates and creates its review item when its
-verification is settled.
+verification, rework and conflict delays, settle the merge queue, then start reviews. A conflict is
+checked when a batch would integrate or, with a merge queue, when its group starts. A batch reviewed
+after integration creates its review item when it integrates.
 """
 
 import heapq
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from fractions import Fraction
 from typing import Literal, get_args
@@ -41,11 +41,20 @@ from merge_carlo.simulation.friction import (
     VerificationAttempt,
     measure_friction,
 )
+from merge_carlo.simulation.merge_queue import (
+    ItemOutcomes,
+    MergeQueue,
+    MergeQueueLog,
+    MergeQueuePolicy,
+    QueueOutcome,
+)
 from merge_carlo.simulation.metrics import (
+    MergeQueueMetrics,
     Metric,
     MetricWindow,
     ReviewService,
     median_p95,
+    merge_queue_metrics,
     queue_length,
     review_service,
 )
@@ -63,6 +72,24 @@ from merge_carlo.simulation.randomness import random_stream
 IntegrationPolicy = Literal["direct_to_trunk", "short_lived_pull_request", "long_lived_pull_request"]
 IntegrationGate = Literal["direct_verification", "merge_queue"]
 ReviewPolicy = Literal["blocking_review", "continuous_post_integration_review"]
+
+# Queue parameters that a batch takes from the assumptions of direct verification instead, and where it finds them.
+QUEUE_OUTCOME_SOURCES = {
+    "member_failure_probability": "verification_failure_probability in the assumptions",
+    "merge_conflict_probability": "friction.conflicts.probability",
+    "flake_probability": "friction.retries.flake_probability",
+    "max_build_attempts": "friction.retries.max_attempts",
+}
+
+
+def reject_queue_outcomes(declared: Iterable[str]) -> None:
+    """Raise ValueError for a queue parameter that would give one event of a batch two sources."""
+    for name in declared:
+        if name in QUEUE_OUTCOME_SOURCES:
+            raise ValueError(
+                f"merge_queue cannot set {name} with an integration policy, whose batches use "
+                f"{QUEUE_OUTCOME_SOURCES[name]} with every gate; declare it only there"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +109,8 @@ class IntegrationWorkflow:
     pipeline: PipelinePolicy | None = None
     # None models no flaky verification and no conflicts.
     friction: Friction | None = None
+    # Exactly with the gate of that name.
+    merge_queue: MergeQueuePolicy | None = None
 
     def __post_init__(self) -> None:
         for name, value, allowed in (
@@ -106,12 +135,15 @@ class IntegrationWorkflow:
                         f"{name} is a curve over branch_age_seconds, but direct_to_trunk has no branch; "
                         "use batch_size or intervening_integrations"
                     )
-
-
-def check_supported(workflow: IntegrationWorkflow) -> None:
-    """Raise ValueError for a valid workflow that needs a feature batches do not have yet."""
-    if workflow.gate == "merge_queue":
-        raise ValueError("merge_queue is not yet supported in integration workflows")
+        if self.merge_queue is None:
+            if self.gate == "merge_queue":
+                raise ValueError("the gate merge_queue needs merge_queue, which declares the queue")
+        elif self.gate != "merge_queue":
+            raise ValueError(f"merge_queue cannot be combined with the integration gate {self.gate}")
+        else:
+            reject_queue_outcomes(
+                item.name for item in fields(MergeQueuePolicy) if getattr(self.merge_queue, item.name) != item.default
+            )
 
 
 class BatchState(StrEnum):
@@ -122,6 +154,7 @@ class BatchState(StrEnum):
     REWORK = "rework"
     QUEUED_FOR_REVIEW = "queued_for_review"
     IN_REVIEW = "in_review"
+    IN_MERGE_QUEUE = "in_merge_queue"
     INTEGRATED = "integrated"
     # Every increment was abandoned.
     CLOSED = "closed"
@@ -135,8 +168,8 @@ class BatchResult:
     `increments` are those it still held when it ended, so exactly the integrated ones of an
     integrated batch. `abandoned` are all that left, also while packaging held the batch open.
     `verification_count` counts attempts, flaky retries included. One that restarts without an
-    abandoned increment counts once. In a truncated run,
-    a batch that is still open shows its planned content.
+    abandoned increment counts once. With a merge queue, it counts the builds with the batch that
+    ended with a result. In a truncated run, a batch that is still open shows its planned content.
     """
 
     batch: Batch
@@ -234,6 +267,8 @@ class BatchRunMetrics:
     post_integration_review: PostIntegrationReviewMetrics | None = None
     # None without a pipeline.
     pipeline: PipelineMetrics | None = None
+    # None without a merge queue. An entry is a batch.
+    merge_queue: MergeQueueMetrics | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,8 +288,10 @@ class IntegrationResult:
     review_items: tuple[ReviewItem, ...] | None = None
     # None without a pipeline, and in a run that was truncated before it.
     pipeline: PipelineLog | None = None
-    # None without declared friction.
+    # None without declared friction. Its attempts are empty with a merge queue, whose builds verify the batches.
     friction: FrictionLog | None = None
+    # None without a merge queue. An item is a batch, and a revision counts its reworks from one.
+    merge_queue: MergeQueueLog | None = None
 
 
 @dataclass(slots=True)
@@ -279,6 +316,8 @@ class _BatchRun:
     attempt_started_at: float | None = None
     # The running conflict delay.
     conflict: Conflict | None = None
+    # In the merge queue; every rework makes a new one.
+    revision: int = 1
     # When the batch last took trunk as its base.
     base_at: Fraction = field(default_factory=Fraction)
     queued_at: float = 0
@@ -408,6 +447,19 @@ def _measure_items(
     )
 
 
+def _measure_queue(
+    log: MergeQueueLog, policy: MergeQueuePolicy, friction: Friction | None, window: MetricWindow
+) -> MergeQueueMetrics:
+    """Measure a queue of batches. What its scenario does not declare has a reason instead of a zero."""
+    measured = merge_queue_metrics(log, policy, window)
+    if friction is None or friction.retries is None:
+        undeclared = Metric(None, "no_flaky_verification")
+        measured = replace(measured, flaky_retry_builds=undeclared, retry_exhausted_ejections=undeclared)
+    if friction is None or friction.conflicts is None:
+        measured = replace(measured, merge_conflict_ejections=Metric(None, "no_declared_conflicts"))
+    return measured
+
+
 def run_integration(
     increments: Iterable[WorkIncrement],
     reviewers: Iterable[Reviewer],
@@ -420,17 +472,18 @@ def run_integration(
     replication: int = 0,
     measurement: MetricWindow | None = None,
 ) -> IntegrationResult:
-    """Run batches with direct verification over [0, span.seconds).
+    """Run batches through their gate over [0, span.seconds).
 
     `service_seconds` is the active effort per increment and review visit. In `loops`, the author
     response is the rework delay, and the limits apply per batch. Failures, requested changes,
-    findings, conflicts and a bypass are drawn per increment, so packaging does not change which work they hit.
+    findings, conflicts and a bypass are drawn per increment, so with equal probabilities neither packaging nor the
+    gate changes which work they hit, unless the horizon or a deadline comes first. With a merge queue, its group
+    builds are the only verification: the verification time and its limit of attempts have no effect, and the queue has
+    limits of its own.
     A finding of a review after integration is the first requested change of its increment, and
     has no consequence. A pipeline deploys what has integrated once the integration is complete,
-    and changes nothing about it. The merge queue gate raises ValueError as not yet supported. An increment
-    that is ready at or after the horizon also raises ValueError.
+    and changes nothing about it. An increment that is ready at or after the horizon raises ValueError.
     """
-    check_supported(workflow)
     if measurement is not None and measurement.end != span.seconds:
         raise ValueError("measurement end must equal the simulation horizon")
     loops = RevisionLoops() if loops is None else loops
@@ -481,32 +534,42 @@ def run_integration(
     demanded = 0
     consumed = repeat_visits = Fraction(0)
     settled: set[tuple[str, str]] = set()
+    # How likely the first and each later verification draw of an increment fails.
+    failure = (loops.verification_failure_probability, loops.verification_failure_probability)
 
     # Verifications, rework and conflict delays by the time they end. A restart or closure leaves a stale entry behind.
     pending: dict[Fraction, list[_BatchRun]] = {}
     # When batches reached trunk, in order.
-    trunk: list[Fraction] = []
+    trunk: list[float] = []
     finished_attempts: list[VerificationAttempt] = []
     finished_conflicts: list[Conflict] = []
     curve_values: list[CurveValue] = []
 
-    def unfavorable(run: _BatchRun, purpose: str, first: float, repeat: float) -> tuple[str, ...]:
-        """Draw for each increment without a favorable result, which it keeps; return those that still have none.
+    def undecided(run: _BatchRun, purpose: str) -> list[str]:
+        """Return the increments without a favorable result, which are the ones that draw."""
+        return [i.increment_id for i in run.members if (i.increment_id, purpose) not in settled]
+
+    def next_unfavorable(run: _BatchRun, purpose: str, first: float, repeat: float) -> tuple[str, ...]:
+        """Return the increments whose next draw is unfavorable, without using it up.
 
         `first` is how likely the first draw of an increment is unfavorable, and `repeat` each later one.
         """
         failed = []
-        for increment in run.members:
-            key = (increment.increment_id, purpose)
-            if key in settled:
-                continue
-            draws[key] += 1
-            stream = random_stream(root_seed, replication, increment.increment_id, draws[key], purpose)
-            if stream.random() < (first if draws[key] == 1 else repeat):
-                failed.append(increment.increment_id)
-            else:
-                settled.add(key)
+        for name in undecided(run, purpose):
+            number = draws[name, purpose] + 1
+            stream = random_stream(root_seed, replication, name, number, purpose)
+            if stream.random() < (first if number == 1 else repeat):
+                failed.append(name)
         return tuple(failed)
+
+    def unfavorable(run: _BatchRun, purpose: str, first: float, repeat: float) -> tuple[str, ...]:
+        """Draw for each increment without a favorable result, which it keeps; return those that still have none."""
+        failed = next_unfavorable(run, purpose, first, repeat)
+        for name in undecided(run, purpose):
+            draws[name, purpose] += 1
+            if name not in failed:
+                settled.add((name, purpose))
+        return failed
 
     def resolve(value: float | ResponseCurve, parameter: CurveParameter, run: _BatchRun, at: Fraction) -> float:
         """Return a declared value, or the one that its curve gives this batch now."""
@@ -515,8 +578,11 @@ def run_integration(
         inputs = {
             "branch_age_seconds": at - Fraction(run.batch.opened_at),
             "batch_size": Fraction(len(run.members)),
-            # Strictly between, so that the order within one moment has no effect.
-            "intervening_integrations": Fraction(max(0, bisect_left(trunk, at) - bisect_right(trunk, run.base_at))),
+            # Strictly between, so that the order within one moment has no effect. Saved times decide what one moment
+            # is, because sums of the same decimal seconds can differ in their exact values.
+            "intervening_integrations": Fraction(
+                max(0, bisect_left(trunk, float(at)) - bisect_right(trunk, float(run.base_at)))
+            ),
         }
         read, extrapolated = value.read(inputs[value.input])
         curve_values.append(
@@ -557,9 +623,8 @@ def run_integration(
 
     def settle_attempt(run: _BatchRun, at: Fraction) -> AttemptOutcome:
         """Draw how the attempt that ends now ended; a failing increment comes before a flake."""
-        probability = loops.verification_failure_probability
         outcome = AttemptOutcome.PASSED
-        if unfavorable(run, "verification", probability, probability):
+        if unfavorable(run, "verification", *failure):
             outcome = AttemptOutcome.INCREMENT_FAILURE
         elif retries is not None:
             flakes = resolve(retries.flake_probability, "flake_probability", run, at)
@@ -573,32 +638,123 @@ def run_integration(
         finish_attempt(run, at, outcome)
         return outcome
 
-    def reach_trunk(run: _BatchRun, at: Fraction) -> bool:
-        """Integrate the batch, unless one of its increments conflicts; the batch then waits for the conflict delay."""
-        if conflicts is not None:
-            probability = resolve(conflicts.probability, "conflict_probability", run, at)
-            conflicting = unfavorable(run, "integration-conflict", probability, probability)
-            if conflicting:
-                run.conflict = Conflict(run.batch.batch_id, float(at), conflicting, None)
-                delay = conflicts.delay_seconds
-                if delay is None:
-                    seconds = loops.author_response_seconds
-                elif isinstance(delay, ResponseCurve):
-                    seconds = resolve(delay, "conflict_delay_seconds", run, at)
-                else:
-                    number = draws[conflicting[0], "integration-conflict"]
-                    stream = random_stream(root_seed, replication, conflicting[0], number, "conflict-delay")
-                    seconds = delay[int(stream.integers(len(delay)))]
-                wait(run, BatchState.REWORK, at, seconds)
-                return False
-        trunk.append(at)
-        run.end(BatchState.INTEGRATED, at)
+    def stopped_by_conflict(run: _BatchRun, at: Fraction) -> bool:
+        """Check the batch for conflicts; if one of its increments has one, the batch waits for the conflict delay."""
+        if conflicts is None:
+            return False
+        probability = resolve(conflicts.probability, "conflict_probability", run, at)
+        conflicting = unfavorable(run, "integration-conflict", probability, probability)
+        if not conflicting:
+            return False
+        run.conflict = Conflict(run.batch.batch_id, float(at), conflicting, None)
+        delay = conflicts.delay_seconds
+        if delay is None:
+            seconds = loops.author_response_seconds
+        elif isinstance(delay, ResponseCurve):
+            seconds = resolve(delay, "conflict_delay_seconds", run, at)
+        else:
+            number = draws[conflicting[0], "integration-conflict"]
+            stream = random_stream(root_seed, replication, conflicting[0], number, "conflict-delay")
+            seconds = delay[int(stream.integers(len(delay)))]
+        wait(run, BatchState.REWORK, at, seconds)
         return True
+
+    def integrate(run: _BatchRun, at: Fraction) -> None:
+        trunk.append(float(at))
+        run.end(BatchState.INTEGRATED, at)
+        if workflow.review == "blocking_review":
+            run.review_bypassed = run.review_visit_count == 0
+        else:
+            run.item = _ReviewItem()
+            demand_review(run, at)
 
     def review_effort(run: _BatchRun) -> int:
         return sum(effort[increment.increment_id] for increment in run.members)
 
+    def demand_review(run: _BatchRun, at: Fraction) -> None:
+        nonlocal demanded
+        run.queued_at = float(at)
+        if measurement is not None and run.queued_at >= measurement.start:
+            demanded += review_effort(run)
+
+    def go_on(run: _BatchRun, at: Fraction) -> None:
+        """Take a batch on that is verified or has a merge queue ahead: to a blocking review it needs, or to trunk."""
+        # A batch that was reviewed once needs its later reviews too, whoever left it.
+        exempted = run.review_visit_count == 0 and exempt.issuperset(i.increment_id for i in run.members)
+        if workflow.review == "blocking_review" and not exempted:
+            run.state = BatchState.QUEUED_FOR_REVIEW
+            demand_review(run, at)
+        else:
+            approach_trunk(run, at)
+
+    def approach_trunk(run: _BatchRun, at: Fraction) -> None:
+        if queue is not None:
+            run.state = BatchState.IN_MERGE_QUEUE
+            queue.enqueue(run.batch.batch_id, run.revision, at)
+        elif not stopped_by_conflict(run, at):
+            integrate(run, at)
+
+    def start(run: _BatchRun, at: Fraction) -> bool:
+        """Start a batch after packaging or rework; return False if a limit stops the run."""
+        if queue is None:
+            return attempt(run, at)
+        go_on(run, at)
+        return not queue.limit_reached
+
+    def conflicts_in_queue(batch_id: str, at: Fraction) -> bool:
+        run = runs[batch_id]
+        # An increment that has passed its check keeps that result, so a curve has nothing left to decide.
+        return bool(undecided(run, "integration-conflict")) and stopped_by_conflict(run, at)
+
+    def fails_in_queue(batch_id: str) -> bool:
+        # The draw is used up only when the batch leaves, because several builds can ask for it.
+        return bool(next_unfavorable(runs[batch_id], "verification", *failure))
+
+    def flake_probability_in_queue(batch_ids: tuple[str, ...], at: Fraction) -> float:
+        if retries is None:
+            return 0
+        return max(resolve(retries.flake_probability, "flake_probability", runs[name], at) for name in batch_ids)
+
+    def settle_queue(at: Fraction) -> bool:
+        """Apply what the merge queue decides now; return whether any batch left it."""
+        if queue is None:
+            return False
+        departures = queue.advance(at)
+        for batch_id, outcome in departures:
+            run = runs[batch_id]
+            if outcome is QueueOutcome.MERGED:
+                integrate(run, at)
+            elif outcome is QueueOutcome.RETRY_EXHAUSTED:
+                approach_trunk(run, at)
+            elif outcome is QueueOutcome.MEMBER_FAILURE:
+                unfavorable(run, "verification", *failure)
+                wait(run, BatchState.REWORK, at, loops.author_response_seconds)
+            # The check for conflicts has already sent a batch with one to wait.
+        return bool(departures)
+
+    queue_policy = workflow.merge_queue
+    if queue_policy is not None and retries is not None:
+        queue_policy = replace(queue_policy, max_build_attempts=retries.max_attempts)
+    queue = (
+        None
+        if queue_policy is None
+        else MergeQueue(
+            queue_policy,
+            root_seed=root_seed,
+            replication=replication,
+            outcomes=ItemOutcomes(
+                conflicts=conflicts_in_queue, fails=fails_in_queue, flake_probability=flake_probability_in_queue
+            ),
+        )
+    )
+
     def result(*, truncated: bool) -> IntegrationResult:
+        queue_log = None if queue is None else queue.log()
+        if queue_log is not None:
+            for build in queue_log.builds:
+                if build.outcome not in (None, "invalidated"):
+                    for batch_id, *_ in build.members:
+                        runs[batch_id].verification_count += 1
         batches = tuple(run.result() for run in runs.values())
         items = (
             None
@@ -669,13 +825,18 @@ def run_integration(
                         and result.ended_at >= measurement.start
                     ),
                     measurement,
+                    queued=queue is not None,
                 ),
                 None if items is None else _measure_items(items, batches, measurement),
                 None if policy is None or log is None else measure_pipeline(log, policy, measurement),
+                None
+                if queue_log is None or queue_policy is None
+                else _measure_queue(queue_log, queue_policy, friction, measurement),
             ),
             items,
             log,
             None if friction is None else friction_log,
+            queue_log,
         )
 
     previous = Fraction(0)
@@ -707,6 +868,8 @@ def run_integration(
             run.abandoned.append(increment)
             if not run.members:
                 capacity.withdraw(run.batch.batch_id)
+                if queue is not None:
+                    queue.withdraw(run.batch.batch_id, QueueOutcome.ABANDONED, now)
                 finish_attempt(run, now, None)
                 finish_conflict(run, now)
                 run.end(BatchState.CLOSED, now)
@@ -714,6 +877,8 @@ def run_integration(
                 wait(run, BatchState.VERIFYING, now, loops.verification_seconds)
             elif run.state is BatchState.IN_REVIEW:
                 capacity.change_effort(run.batch.batch_id, review_effort(run))
+            elif queue is not None and run.state is BatchState.IN_MERGE_QUEUE:
+                queue.change(run.batch.batch_id, now)
         for batch_id in capacity.finish():
             run = runs[batch_id]
             changes = unfavorable(
@@ -725,15 +890,15 @@ def run_integration(
             elif changes:
                 wait(run, BatchState.REWORK, now, loops.author_response_seconds)
             else:
-                reach_trunk(run, now)
+                approach_trunk(run, now)
         for run in packaged.pop(now, []):
             if run.members:
-                attempt(run, now)
+                start(run, now)
             else:
                 run.end(BatchState.CLOSED, now)
         # Without delays, a batch can fail and return several times at one moment.
-        while now in pending:
-            for run in pending.pop(now):
+        while now in pending or settle_queue(now):
+            for run in pending.pop(now, []):
                 if run.due_at != now:
                     continue
                 run.due_at = None
@@ -742,26 +907,23 @@ def run_integration(
                         finish_conflict(run, now)
                         run.base_at = now
                     run.attempts = 0
+                    run.revision += 1
                     outcome = None
                 else:
                     outcome = settle_attempt(run, now)
                 if outcome in (None, AttemptOutcome.FLAKY_RETRY):
-                    if not attempt(run, now):
+                    if not start(run, now):
                         return result(truncated=True)
-                elif outcome is not AttemptOutcome.PASSED:
+                elif outcome is AttemptOutcome.PASSED:
+                    go_on(run, now)
+                else:
                     wait(run, BatchState.REWORK, now, loops.author_response_seconds)
-                # A batch that was reviewed once needs its later reviews too, whoever left it.
-                elif run.review_visit_count == 0 and exempt.issuperset(i.increment_id for i in run.members):
-                    run.review_bypassed = reach_trunk(run, now)
-                elif workflow.review == "blocking_review" or reach_trunk(run, now):
-                    run.queued_at = float(now)
-                    if workflow.review == "blocking_review":
-                        run.state = BatchState.QUEUED_FOR_REVIEW
-                    else:
-                        run.item = _ReviewItem()
-                    if measurement is not None and run.queued_at >= measurement.start:
-                        demanded += review_effort(run)
-        queue = sorted(
+        if queue is not None:
+            if queue.limit_reached:
+                return result(truncated=True)
+            if (due := queue.next_event()) is not None:
+                heapq.heappush(events, due)
+        review_queue = sorted(
             (
                 run
                 for run in runs.values()
@@ -769,7 +931,7 @@ def run_integration(
             ),
             key=lambda run: (run.queued_at, run.batch.batch_id),
         )
-        waiting = [WaitingReview(run.batch.batch_id, run.batch.author_id, review_effort(run)) for run in queue]
+        waiting = [WaitingReview(run.batch.batch_id, run.batch.author_id, review_effort(run)) for run in review_queue]
         for batch_id, reviewer_id in capacity.start(now, waiting).items():
             run = runs[batch_id]
             if run.item is not None:

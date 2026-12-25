@@ -44,8 +44,9 @@ from merge_carlo.simulation.integration import (
     IntegrationPolicy,
     IntegrationWorkflow,
     ReviewPolicy,
-    check_supported,
+    reject_queue_outcomes,
 )
+from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.packaging import BoundedPackaging, OneIncrementPerBatch, PackagingBasis
 from merge_carlo.simulation.pipeline import PipelineBasis, PipelinePolicy, PipelineTrigger
 from merge_carlo.simulation.runner import active_service_seconds
@@ -306,8 +307,14 @@ type QueueParameter = Literal[
 ]
 
 
+_ONLY_PULL_REQUESTS = "Rejected with integration, whose batches use verification_failure_probability and friction."
+
+
 class MergeQueueConfig(_ConfigModel):
-    """Queue between approval and merge. It declares the whole policy; nothing is inherited from another scenario."""
+    """Queue before trunk. It declares the whole policy; nothing is inherited from another scenario.
+
+    With an integration policy, an entry is a batch, and its failures, flakes and conflicts are declared elsewhere.
+    """
 
     build_seconds: tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...] = Field(
         min_length=1,
@@ -329,16 +336,26 @@ class MergeQueueConfig(_ConfigModel):
         description="A smaller group starts once its oldest entry has waited this long.",
     )
     max_concurrent_builds: int = Field(default=1, strict=True, ge=1)
-    member_failure_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
-    merge_conflict_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
+    member_failure_probability: float = Field(
+        default=0, strict=True, ge=0, le=1, allow_inf_nan=False, description=_ONLY_PULL_REQUESTS
+    )
+    merge_conflict_probability: float = Field(
+        default=0, strict=True, ge=0, le=1, allow_inf_nan=False, description=_ONLY_PULL_REQUESTS
+    )
     isolation: Literal["oracle_isolation", "bisect"] = Field(
         default="oracle_isolation",
         description="oracle_isolation finds every failing member at once, which is an optimistic bound.",
     )
-    flake_probability: float = Field(default=0, strict=True, ge=0, le=1, allow_inf_nan=False)
-    max_build_attempts: int = Field(default=3, strict=True, ge=1, description="First build and its flaky retries.")
-    max_queue_attempts: int = Field(default=100, strict=True, ge=1, description="Safety limit per pull request.")
-    max_builds: int = Field(default=100, strict=True, ge=1, description="Safety limit per pull request.")
+    flake_probability: float = Field(
+        default=0, strict=True, ge=0, le=1, allow_inf_nan=False, description=_ONLY_PULL_REQUESTS
+    )
+    max_build_attempts: int = Field(
+        default=3, strict=True, ge=1, description=f"First build and its flaky retries. {_ONLY_PULL_REQUESTS}"
+    )
+    max_queue_attempts: int = Field(
+        default=100, strict=True, ge=1, description="Safety limit per pull request or batch."
+    )
+    max_builds: int = Field(default=100, strict=True, ge=1, description="Safety limit per pull request or batch.")
     basis: dict[QueueParameter, Basis] = Field(
         default={}, description="Where the declared values come from. A parameter left out is assumed."
     )
@@ -362,6 +379,9 @@ class MergeQueueConfig(_ConfigModel):
             if name not in self.model_fields_set:
                 raise ValueError(f"basis names {name}, which this merge_queue does not set; its default is assumed")
         return self
+
+    def policy(self) -> MergeQueuePolicy:
+        return MergeQueuePolicy(**self.model_dump(exclude={"basis"}))
 
 
 type PackagingParameter = Literal[
@@ -657,7 +677,9 @@ class ScenarioEntryConfig(_ConfigModel):
     calendars: tuple[CalendarConfig, ...] = Field(default=(), max_length=_MAX_CALENDARS)
     absences: tuple[ReviewerAbsencesConfig, ...] = Field(default=(), max_length=_MAX_REVIEWERS)
     bypass: ReviewBypassConfig | None = None
-    merge_queue: MergeQueueConfig | None = Field(default=None, description="Leave out to merge without a queue.")
+    merge_queue: MergeQueueConfig | None = Field(
+        default=None, description="Leave out to merge without a queue. With integration, it needs gate: merge_queue."
+    )
     integration: IntegrationConfig | None = Field(
         default=None, description="Leave out to simulate every arrival as its own pull request."
     )
@@ -691,17 +713,13 @@ class ScenarioEntryConfig(_ConfigModel):
                 "friction acts on the batches of an integration policy, so this scenario also needs integration; "
                 "one_increment_per_batch packages every pull request on its own"
             )
-        if workflow is not None:
-            if self.merge_queue is not None and workflow.gate != "merge_queue":
-                raise ValueError(f"merge_queue cannot be combined with the integration gate {workflow.gate}")
-            check_supported(workflow)
         return self
 
     def review_bypass(self) -> ReviewBypass | None:
         return None if self.bypass is None else ReviewBypass(self.bypass.eligible_fraction, self.bypass.audit_fraction)
 
     def integration_workflow(self) -> IntegrationWorkflow | None:
-        """Resolve the workflow with this scenario's bypass, pipeline and friction.
+        """Resolve the workflow with this scenario's bypass, pipeline, friction and merge queue.
 
         An invalid combination raises ValueError.
         """
@@ -714,6 +732,9 @@ class ScenarioEntryConfig(_ConfigModel):
             bases = {str(name): basis for name, basis in declared.basis.items()}
             basis = PackagingBasis(**{name: bases.get(name, "assumed") for name in values})
             packaging = BoundedPackaging(**values, basis=basis)
+        if self.merge_queue is not None and self.integration.gate == "merge_queue":
+            # Also a value that repeats the default, which would otherwise be ignored without notice.
+            reject_queue_outcomes(sorted(self.merge_queue.model_fields_set))
         return IntegrationWorkflow(
             self.integration.policy,
             packaging,
@@ -722,6 +743,7 @@ class ScenarioEntryConfig(_ConfigModel):
             self.review_bypass(),
             None if self.pipeline is None else self.pipeline.policy(),
             None if self.friction is None else self.friction.friction(),
+            None if self.merge_queue is None else self.merge_queue.policy(),
         )
 
 
