@@ -630,6 +630,57 @@ Read the measures with these limits in mind:
 Three compared measures cover the queue: the median enqueue-to-merge time, builds per merge
 and verification attempts per merge. The first two have no value when either run has no queue.
 
+## Work increments and batches
+
+`simulation.packaging.package_increments` groups latent work increments into integration
+batches. It is a Python API only. No scenario field, saved file or report uses it yet, and
+nothing simulates the verification, review or integration of a batch. Pull-request runs do
+not change.
+
+`WorkIncrement.from_arrival` turns each pull-request arrival into one increment with the same
+identifier, author, origin, readiness and abandonment deadline. Generated arrivals have no
+deadline, because `run_fifo` draws it when a pull request enters a run. Without deadlines, no
+increment leaves. Every increment ends up in exactly one batch, either in
+`increments` or, if it was abandoned while the batch was open, in `abandoned`. A batch holds
+one author's increments, and each author has at most one open batch. The batch takes the
+identifier of the increment that opened it.
+
+`OneIncrementPerBatch()` closes each batch at once. `BoundedPackaging` closes it at an
+increment count, an age or a cadence boundary, whichever comes first:
+
+- **Count and age.** `batch_sizes` and `batch_age_seconds` are equally weighted samples,
+  and `max_batch_size` and `max_batch_age_seconds` cap the drawn value. Both limits are
+  drawn once per batch, keyed by replication, the increment that opened it, and purpose
+  (`batch-size`, `batch-age`). Scenarios in which the same increment opens a batch share both
+  random draws, and so both limits if their samples and maximums are the same. Age counts
+  from the readiness of that increment. Times are floating-point numbers, so with
+  fractional seconds an increment can miss an age limit that it meets on paper.
+- **Cadence.** Boundaries fall at whole multiples of `cadence_seconds` after the run start,
+  for all authors. The run start itself is no boundary. `None` means no cadence.
+- **Provenance.** `basis` names the basis of every value and never affects packaging. No
+  value has a default. They are declared inputs; the time a batch stays open is a result.
+
+At one time, events apply in this order:
+
+1. Increments whose deadline is due leave their open batch. A batch without increments
+   closes by `abandonment`, with nothing to integrate, even if a limit is due at that
+   moment. The next increment opens a new batch with its own limits, even if it is ready at
+   that same moment.
+2. Ready increments join in identifier order. A batch closes as soon as it reaches its
+   count, and further increments of that author open the next one.
+3. Age and cadence limits close what is still open, including a batch that opened on this
+   cadence boundary. If several limits are reached together, `closed_by` names count before
+   age and age before cadence.
+
+If the increment that opened a batch leaves while others remain, the batch keeps its
+identifier, age and limits. Whether a batch closes never depends on later increments or
+deadlines. An increment in a closed batch can still have a later deadline.
+
+Nothing happens at the horizon itself. A batch that is open there, or due exactly then,
+keeps its increments and has no closing time. An increment that is ready at or after the
+horizon raises `ValueError`, so that no work disappears unnoticed. `run_fifo` leaves out such
+arrivals instead.
+
 ## Validation
 
 Implementation verification, historical descriptive validation, and intervention

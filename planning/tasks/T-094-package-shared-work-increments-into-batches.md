@@ -1,11 +1,11 @@
 ---
 id: T-094-package-shared-work-increments-into-batches
 title: Package shared work increments into batches
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#work-and-integration-units
 dependencies: []
-updated_at: "2026-12-23T20:29:44Z"
+updated_at: "2026-12-25T00:15:27Z"
 ---
 
 # T-094-package-shared-work-increments-into-batches Package shared work increments into batches
@@ -38,3 +38,26 @@ A new module under `src/merge_carlo/simulation/`.
 - Batch age counts from its first increment, and cadence from the run start. An increment ready exactly on a boundary joins the closing batch.
 
 ## Implementation Notes
+
+- `simulation/packaging.py` holds `WorkIncrement`, the two rules and `package_increments`, which returns `Batch` records.
+  It is a Python API only, and no other module imports it. `docs/limitations.md#work-increments-and-batches` holds the
+  rules, the draw keys and the order of simultaneous events.
+- Readings the spec leaves open:
+  - At one time, abandoned increments leave first, then ready increments join in identifier order, then age and cadence
+    limits apply. An increment ready when the last member leaves therefore opens a new batch.
+  - A batch closes as soon as it reaches its count. Further increments of that author at the same moment open the next.
+  - When limits fall together, the recorded reason is count before age and age before cadence.
+  - The run start is no cadence boundary. A batch that opens on a later boundary closes at once.
+  - The size limit is drawn like the age limit: once per batch, keyed by its first increment, with its own purpose.
+  - A drawn value above its maximum is capped, not rejected.
+  - A batch that empties is returned as closed by `abandonment`, even if a limit is due at that moment.
+  - Nothing happens at the horizon: a batch due exactly then stays open. Work that is ready at or after it is an error.
+- `PackagingBasis` reuses `ProvenanceBasis` from `attribution.py` and requires a basis for every value, also for an unused
+  cadence. Packaging never reads it.
+- The age limit is a sum of floats. Decimal fractions of a second can miss an exact tie by one rounding step; exact
+  arithmetic on the same floats would miss more of them.
+- Three second-by-second models, two of them written by reviewers, agreed with the code on 40,000, 12,000 and 60,162
+  random workloads. They share the readings above, so they do not confirm those choices.
+- Differential mutation score: `packaging` 297/314. Of the 17 survivors, ten change only message texts, five change
+  nothing observable, and two reject a horizon or a maximum age of at most one second.
+- 2026-12-25T00:15:27Z: verification pass

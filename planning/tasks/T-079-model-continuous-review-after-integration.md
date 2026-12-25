@@ -40,3 +40,7 @@ Add `continuous_post_integration_review`, where a verified batch integrates firs
 The integration model from T-078 and the review-capacity code in `src/merge_carlo/simulation/engine.py` and `capacity.py`. The policy is selectable in saved scenario files and visible in the saved report.
 
 ## Implementation Notes
+
+- `WorkIncrement.from_arrival` does not carry `bypass_eligible` or `bypass_audited`. Only operator-supplied eligibility
+  labels come from the arrival, whose identifier the increment keeps. Draw fractional eligibility and every audit flag
+  with the keys `run_fifo` uses (`bypass-eligibility`, `bypass-audit`); generated arrivals have both flags unset.

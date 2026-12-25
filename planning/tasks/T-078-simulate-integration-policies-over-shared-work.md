@@ -47,3 +47,11 @@ A new module under `src/merge_carlo/simulation/`, reusing `randomness.py`, `cale
 - Conservation tests also assert exact integrated counts, because a model that censors everything conserves increments too.
 
 ## Implementation Notes
+
+- T-094 added `simulation/packaging.py`; `docs/limitations.md#work-increments-and-batches` holds its rules and tie order.
+- Generated arrivals have no abandonment deadline, because `run_fifo` draws it at entry. Draw the deadlines before
+  packaging, with the same keys, or no increment leaves an open batch.
+- `Batch.increments` are the members when packaging closed the batch; those with a later deadline can still leave.
+  `closed_at` is `None` for a batch that is still open at the horizon, which is censored. A batch with
+  `closed_by="abandonment"` has no increments and is never verified. "Closed" in this task is a different state.
+- Two policies can use the same batch identifier for different members. Key shared draws by increment, never by batch.
