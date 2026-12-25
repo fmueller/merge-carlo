@@ -105,8 +105,9 @@ assumptions:
       - {origin: ai, repeat_change_probability: 0.4, effort_factor: 1.5}
 ```
 
-To compare the sets with each other at one demand, [declare the
-comparisons](#compare-chosen-runs) in the scenario file:
+To compare the sets with each other at one demand, copy
+[`examples/scenarios.yaml`](../examples/scenarios.yaml) and [declare the
+comparisons](#compare-chosen-runs) in the copy:
 
 ```yaml
 comparisons:
@@ -117,6 +118,23 @@ comparisons:
   - run: {assumption: combined, scenario: additive-ai}
     compared_with: {assumption: neutral, scenario: additive-ai}
 ```
+
+Save the sets as `configs/origin-sets.yaml` and the scenarios as
+`configs/origin-scenarios.yaml`. You also need a `model.json`; [these
+steps](calibration.md#from-a-collected-dataset-to-a-report) produce one from a collected
+dataset. Then run:
+
+```bash
+merge-carlo simulate --model models/repository/model.json \
+  --scenarios configs/origin-scenarios.yaml --assumptions configs/origin-sets.yaml \
+  --out out/origin-overrides
+```
+
+**Extra review rounds can show a median change of zero here.** The shipped example measures
+one week and has one duty day a week. Only a few repeat visits happen in it, and the
+override changes only those of `ai` pull requests. More duty days alone may not change
+the zero, and more added demand alone can leave even less time for repeat visits. A longer
+`horizon_days`, or more demand together with more duty days, gives more of them.
 
 The report names each set whose values differ from the shared ones, with the origin
 and those values. It leaves out a neutral override.
@@ -249,6 +267,21 @@ comparisons:
   - run: {assumption: current-effort, scenario: replacement-ai}
     compared_with: {assumption: current-effort, scenario: baseline}
 ```
+
+Save the sets as `configs/effort-sets.yaml` and the scenarios as
+`configs/effort-scenarios.yaml`. With a `model.json` from [these
+steps](calibration.md#from-a-collected-dataset-to-a-report), run:
+
+```bash
+merge-carlo simulate --model models/repository/model.json \
+  --scenarios configs/effort-scenarios.yaml --assumptions configs/effort-sets.yaml \
+  --out out/demand-and-effort
+```
+
+These sets declare no requested changes, so there are no repeat visits. If you add them,
+only a few happen in the shipped example, which measures one week and has one duty day a
+week. Extra review rounds [can then show a median change of
+zero](#override-assumptions-by-declared-origin).
 
 The report shows the [work balance, reviewer service and merge difference per added
 arrival](limitations.md#work-balance-and-reviewer-service). That last value exists

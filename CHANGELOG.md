@@ -94,6 +94,13 @@ Notable user-facing changes are recorded here using
   replaces an existing bundle only with `--overwrite`. Coverage, active review
   effort and human reviewers stay explicit inputs. See
   [calibration](docs/calibration.md#calibrate-from-the-command-line).
+- Get from a collected dataset to a report by following the
+  [calibration guide](docs/calibration.md#from-a-collected-dataset-to-a-report). It has
+  an example of every input file, says where each value comes from and how to find a
+  reviewer's pseudonym, and says which model to simulate for a report with validation.
+- See the dataset content hash that a coverage record needs: `inspect` prints it and
+  saves it in both of its files. For a dataset with several extractions, select one with
+  `inspect --extraction`; the error lists their IDs.
 - Prepare held-out validation from a collected dataset with
   `merge-carlo prepare-validation`. It splits at an explicit cutoff, calibrates
   only on history dated before it, and writes evidence for `validate`. Pull
@@ -110,9 +117,13 @@ Notable user-facing changes are recorded here using
 
 - `simulate` refuses a run before it starts when its saved summary could become too
   large to read. The limit is about 180 pairs of assumption set and scenario with
-  short names, down from 1,001. Each run and comparison now saves more measures, and the
-  check assumes the longest possible values, so it also refuses some runs that would
-  have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).
+  10-character names, down from 1,001. Each run and comparison now saves more measures,
+  and the check assumes the longest possible values, so it also refuses some runs that
+  would have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).
+- The scenario `extended-duty` in `examples/scenarios.yaml` is now `short-duty`,
+  because it shortens duty. Its results are the same. Your own copy keeps working. If you
+  use the new file with a `comparisons` list that names `extended-duty`, change the name
+  there. The demo's `extended-duty` does extend duty and keeps its name and output.
 - An invalid scenario or assumption file now names the file and its first
   problem, instead of only "invalid configuration". Assumption numbers must be
   numbers, as the exported schema already required: quoted numbers, `yes`

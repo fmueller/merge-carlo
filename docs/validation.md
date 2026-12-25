@@ -22,15 +22,16 @@ used for the collection.
 uv run merge-carlo prepare-validation \
   --dataset data/cohort/dataset.sqlite --workspace /private/path/merge-carlo-key \
   --cutoff 2026-07-01T00:00:00Z --timezone Europe/Berlin \
-  --human-reviewers inputs/human-reviewers.json \
-  --assumptions inputs/assumptions.json --scenarios configs/scenarios.yaml \
+  --human-reviewers configs/human-reviewers.json \
+  --assumptions configs/calibration-assumptions.json --scenarios configs/scenarios.yaml \
   --out out/prepared
 uv run merge-carlo validate --input out/prepared/replay-evidence.json \
   --out out/validation --strict
 ```
 
-The reviewer file is a JSON array of dataset pseudonyms that you declare human.
-The assumptions file holds the [active review effort](calibration.md) for every
+The reviewer file is a JSON array of [dataset pseudonyms](calibration.md#human-reviewers)
+that you declare human.
+The assumptions file holds the [active review effort](calibration.md#active-review-effort) for every
 work origin; the command never derives it from elapsed review delay. As in
 `simulate`, only the `human` effort drives the replay, sampled once per pull
 request and replication from the whole declared distribution. Reviewer duty, seed

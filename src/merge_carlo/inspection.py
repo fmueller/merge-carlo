@@ -11,7 +11,18 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from merge_carlo.store import Count, DismissedState, Identifier, Kind, Manifest, Reason, Sha, Status
+from merge_carlo.store import (
+    Count,
+    DismissedState,
+    Identifier,
+    Kind,
+    Manifest,
+    Reason,
+    Sha,
+    Status,
+    dataset_content_hash,
+    export_extraction,
+)
 
 
 class InspectionError(ValueError):
@@ -179,10 +190,11 @@ def _fraction(count: int, total: int) -> float | None:
     return count / total if total else None
 
 
-def read_dataset(path: Path, extraction: UUID | None = None) -> dict[str, object]:
+def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bool = False) -> dict[str, object]:
     """Read one extraction without requiring the private pseudonymization key.
 
-    A dataset with several extractions needs an explicit one.
+    A dataset with several extractions needs an explicit one. The content hash
+    takes a second copy of the rows, so it is added only on request.
     """
     try:
         total_bytes = sum(
@@ -257,6 +269,9 @@ def read_dataset(path: Path, extraction: UUID | None = None) -> dict[str, object
                 ).model_dump(mode="json")
                 for kind, parent, status, reason in status_rows
             ]
+            if content_hash:
+                # From the stored rows: validation adds the optional fields that the hash leaves out.
+                result["dataset_content_hash"] = dataset_content_hash(export_extraction(db, extraction))
             db.execute("COMMIT")
             return result
         finally:
@@ -285,9 +300,9 @@ def _distribution(rows: list[dict[str, object]], field: str) -> dict[str, object
     }
 
 
-def inspect_dataset(path: Path) -> dict[str, object]:
+def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, object]:
     """Build a deterministic, de-identified summary from one projected extraction."""
-    data = read_dataset(path)
+    data = read_dataset(path, extraction, content_hash=True)
     manifest = cast(dict[str, object], data["manifest"])
     pulls = _records(data, "pull_requests")
     features = _records(data, "derived_features")
@@ -348,6 +363,7 @@ def inspect_dataset(path: Path) -> dict[str, object]:
 
     return {
         "schema_version": 1,
+        "dataset_content_hash": data["dataset_content_hash"],
         "dataset": {
             name: manifest[name]
             for name in ("repository_id", "api_version", "analysis_start", "analysis_end", "retrieved_at")
@@ -387,6 +403,7 @@ def render_inspection(report: dict[str, object]) -> str:
         f"- Analysis interval: `{dataset['analysis_start']}` (inclusive) to `{dataset['analysis_end']}` (exclusive)",
         f"- Retrieved at: `{dataset['retrieved_at']}`",
         f"- API version: `{dataset['api_version']}`",
+        f"- Dataset content hash: `{report['dataset_content_hash']}`",
         "",
         "## Counts",
         "",
@@ -474,11 +491,11 @@ def render_inspection(report: dict[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_inspection(dataset: Path, out: Path) -> None:
-    """Stage both report forms and publish them together into an empty destination."""
+def write_inspection(dataset: Path, out: Path, extraction: UUID | None = None) -> dict[str, object]:
+    """Stage both report forms, publish them together into an empty destination and return the machine report."""
     if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
         raise InspectionError("output must be an empty directory or absent")
-    report = inspect_dataset(dataset)
+    report = inspect_dataset(dataset, extraction)
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
     try:
@@ -489,6 +506,7 @@ def write_inspection(dataset: Path, out: Path) -> None:
         if out.exists():
             out.rmdir()
         stage.rename(out)
+        return report
     finally:
         if stage.exists():
             shutil.rmtree(stage)

@@ -249,14 +249,21 @@ def inspect(
     ctx: typer.Context,
     dataset: Annotated[Path, typer.Option(help="Projected SQLite dataset from collect.")],
     out: Annotated[Path, typer.Option(help="Empty or absent directory for inspection reports.")],
+    extraction: Annotated[
+        UUID | None, typer.Option(help="Extraction ID; required when the dataset holds several.")
+    ] = None,
 ) -> None:
-    """Report dataset coverage and quality without the private workspace key."""
+    """Report dataset coverage, quality and content hash without the private workspace key."""
     try:
-        write_inspection(dataset, out)
+        inspected = write_inspection(dataset, out, extraction)
+    except ExtractionError as exc:
+        _emit(ctx, f"Cannot inspect: {exc}.", 2)
+        raise typer.Exit(code=2) from None
     except (InspectionError, OSError):
         _emit(ctx, "Cannot inspect: invalid or inaccessible dataset/output.", 2)
         raise typer.Exit(code=2) from None
     _emit(ctx, f"Dataset inspection: {out / 'report.md'}")
+    _emit(ctx, f"Dataset content hash: {inspected['dataset_content_hash']}")
 
 
 @app.command()

@@ -5,6 +5,7 @@
 - Analysis interval: `2026-01-01T00:00:00Z` (inclusive) to `2026-02-01T00:00:00Z` (exclusive)
 - Retrieved at: `2026-03-01T00:00:00Z`
 - API version: `2022-11-28`
+- Dataset content hash: `CONTENT_HASH`
 
 ## Counts
 
