@@ -50,3 +50,7 @@ The queue module from T-075, the integration model from T-078, `src/merge_carlo/
 - `merge_queue.builds_per_merge` is a `count` in `COMPARED_MEASURES`, and only a difference in `unit` makes a count
   undefined. Two batch runs share the unit `batch`, so with this gate the saved delta would compare builds per batch
   between batches of different sizes. Leave it undefined for batch runs, or compare builds per increment.
+- T-090 checks conflicts per increment when a batch would integrate, in `reach_trunk` in `simulation/integration.py`, with the
+  key increment, number of its conflict draw and `integration-conflict`. The flake key holds the batch and its attempt, which
+  a queue group does not have. `friction.attempts_per_integrated_increment` leaves out group builds, so say what an attempt
+  is with this gate before batches of both gates are compared.

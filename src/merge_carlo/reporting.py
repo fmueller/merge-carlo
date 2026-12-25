@@ -18,10 +18,12 @@ ONLY_DECLARED_COMPARISONS = "only_declared_comparisons"
 TRUNK_BREAKAGE_NOT_MODELED = "trunk_breakage_not_modeled"
 REMEDIATION_NOT_MODELED = "post_integration_remediation_not_modeled"
 DEPLOYMENT_LIMITS_NOT_MODELED = "rollback_runner_capacity_and_activation_not_modeled"
+FRICTION_CURVE_EXTRAPOLATED = "friction_curve_extrapolated"
 MERGES_PER_ADDED_ARRIVAL = "merges_per_added_arrival"
 # Measures compared besides merges, and what a difference is in. Counts need the same work unit on both sides.
 # Increments do not: they are the same unit in every run, because a pull request is one increment.
-COMPARED_MEASURES: dict[str, Literal["count", "increments", "seconds", "share"]] = {
+# The two means per increment have such a unit too: attempts and seconds that one increment goes through.
+COMPARED_MEASURES: dict[str, Literal["count", "increments", "seconds", "share", "attempts"]] = {
     "all_work.arrivals": "count",
     "all_work.wip_end": "count",
     "all_work.queue_time_average": "count",
@@ -37,6 +39,8 @@ COMPARED_MEASURES: dict[str, Literal["count", "increments", "seconds", "share"]]
     "integration.open_increments_end": "increments",
     "integration.ready_to_integration_median": "seconds",
     "integration.branch_lifetime_median": "seconds",
+    "friction.attempts_per_integrated_increment": "attempts",
+    "friction.conflict_delay_per_integrated_increment": "seconds",
     "pipeline.deployed_increments": "increments",
     "pipeline.undeployed_increments_end": "increments",
     "pipeline.ready_to_deployment_median": "seconds",
@@ -53,6 +57,8 @@ BATCH_MEASURES = (
     "review_service.demanded_seconds",
     "review_service.consumed_seconds",
 )
+# Compared measures that the report shows when one of the runs declares friction.
+FRICTION_MEASURES = tuple(name for name in COMPARED_MEASURES if name.startswith("friction."))
 # Compared measures that have a value for a run with a pipeline.
 PIPELINE_MEASURES = tuple(name for name in COMPARED_MEASURES if name.startswith("pipeline."))
 
@@ -309,6 +315,74 @@ class PipelineSettings(Contract):
         return self
 
 
+class FrictionValue(Contract):
+    """The smallest and largest declared value; a curve also has its input and the range of its points."""
+
+    smallest: float = Field(ge=0, allow_inf_nan=False)
+    largest: float = Field(ge=0, allow_inf_nan=False)
+    curve_input: Literal["branch_age_seconds", "batch_size", "intervening_integrations"] | None = None
+    curve_start: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    curve_end: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    # Fitted elsewhere, with evidence and a holdout that merge-carlo did not check.
+    fitted: bool = False
+
+    @model_validator(mode="after")
+    def check_curve(self) -> Self:
+        if self.smallest > self.largest:
+            raise ValueError("friction values must be ordered")
+        if self.curve_input is None:
+            if self.curve_start is not None or self.curve_end is not None or self.fitted:
+                raise ValueError("only a curve has a range or a fit")
+        elif self.curve_start is None or self.curve_end is None or self.curve_start >= self.curve_end:
+            raise ValueError("a curve needs an increasing range")
+        return self
+
+
+class FrictionSettings(Contract):
+    # None means that flaky verification is not modeled.
+    flake_probability: FrictionValue | None
+    max_attempts: int | None = Field(ge=1, strict=True)
+    # None means that conflicts are not modeled.
+    conflict_probability: FrictionValue | None
+    # None beside a conflict probability means the rework delay.
+    conflict_delay_seconds: FrictionValue | None
+
+    @property
+    def values(self) -> list[FrictionValue]:
+        declared = (self.flake_probability, self.conflict_probability, self.conflict_delay_seconds)
+        return [value for value in declared if value is not None]
+
+    @model_validator(mode="after")
+    def check_parts(self) -> Self:
+        if (self.flake_probability is None) != (self.max_attempts is None):
+            raise ValueError("flaky verification needs a probability and a limit")
+        if self.conflict_probability is None and (
+            self.flake_probability is None or self.conflict_delay_seconds is not None
+        ):
+            raise ValueError("friction needs flaky verification or conflicts, and a conflict delay needs conflicts")
+        return self
+
+
+class CurveUse(Contract):
+    """Values that all usable replications of one run read from its response curves, warm-up included."""
+
+    assumption: str
+    scenario: str
+    values: int = Field(ge=0, strict=True)
+    # Those with an input outside the range of their curve.
+    extrapolated: int = Field(ge=0, strict=True)
+    # Replications with at least one extrapolated value.
+    extrapolated_replications: int = Field(ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def check_counts(self) -> Self:
+        if not self.extrapolated_replications <= self.extrapolated <= self.values:
+            raise ValueError("extrapolated values must be part of all values")
+        if self.extrapolated and not self.extrapolated_replications:
+            raise ValueError("extrapolated values need a replication")
+        return self
+
+
 class IntegrationSettings(Contract):
     """What the report says about one scenario's integration; resolved-scenarios.json holds the whole workflow."""
 
@@ -322,6 +396,8 @@ class IntegrationSettings(Contract):
     bypass: ReviewBypassSettings | None = None
     # None means no pipeline, also in older files, whose runs could not have one.
     pipeline: PipelineSettings | None = None
+    # None means no friction, also in older files, whose runs could not have any.
+    friction: FrictionSettings | None = None
 
 
 class Summary(Contract):
@@ -338,6 +414,8 @@ class Summary(Contract):
     merge_queues: list[MergeQueueSettings] = []
     # Empty in older files, whose runs had no integration policy.
     integration_policies: list[IntegrationSettings] = []
+    # Empty in older files, whose runs had no response curves.
+    curve_uses: list[CurveUse] = []
 
     @model_validator(mode="after")
     def check_replication_counts(self) -> Self:
@@ -377,6 +455,16 @@ class Summary(Contract):
             or batched - {scenario for _, scenario in units}
         ):
             raise ValueError("integration settings need one entry per scenario that counts batches")
+        curved = {
+            item.scenario
+            for item in self.integration_policies
+            if item.friction is not None and any(value.curve_input is not None for value in item.friction.values)
+        }
+        used = [(item.assumption, item.scenario) for item in self.curve_uses]
+        if len(set(used)) != len(used) or set(used) != {key for key in usable if key[1] in curved}:
+            raise ValueError("curve uses need one entry per run with a response curve")
+        if any(item.extrapolated_replications > usable[item.assumption, item.scenario] for item in self.curve_uses):
+            raise ValueError("extrapolated replications exceed usable replications")
         for pair in self.comparisons:
             first, second = pair.sides
             counted = [stats for name, stats in pair.other_measures.items() if COMPARED_MEASURES[name] == "count"]
@@ -731,11 +819,16 @@ def _merge_queue(summary: Summary) -> str:
     )
 
 
-# The limitation that belongs beside every measure of an integration policy.
-_BATCH_TRUNK_BREAKAGE = (
-    "Trunk breakage is not modeled: a batch that was verified against an older trunk always integrates cleanly. "
-    "These results do not show that risk, and do not mean that it is absent.\n\n"
-)
+def _batch_trunk_breakage(summary: Summary) -> str:
+    """Return the limitation that belongs beside every measure of an integration policy."""
+    conflicts = any(item.friction and item.friction.conflict_probability for item in summary.integration_policies)
+    return (
+        "Trunk breakage is not modeled: a batch that was verified against an older trunk always integrates cleanly"
+        + (", unless a declared conflict stops it before it integrates" if conflicts else "")
+        + ". These results do not show that risk, and do not mean that it is absent.\n\n"
+    )
+
+
 _ACROSS_ASSUMPTION_SETS = (
     "A comparison between assumption sets shows how much the result depends on the assumptions, not the effect of a "
     "change. If the scenarios differ too, it mixes both."
@@ -782,6 +875,10 @@ def _deploying(summary: Summary) -> set[str]:
     return {item.scenario for item in summary.integration_policies if item.pipeline is not None}
 
 
+def _frictional(summary: Summary) -> set[str]:
+    return {item.scenario for item in summary.integration_policies if item.friction is not None}
+
+
 def _integration(summary: Summary) -> str:
     """Show the measures of runs with an integration policy; empty when none has one."""
     if not summary.integration_policies:
@@ -796,7 +893,7 @@ def _integration(summary: Summary) -> str:
     return (
         "\n\n### Integration policies\n\n"
         + _trunk_breakage(summary)
-        + _BATCH_TRUNK_BREAKAGE
+        + _batch_trunk_breakage(summary)
         + "These runs package the arriving work into batches. A work increment is one arrival, which is one pull "
         "request in a run without an integration policy. Integration is the moment a batch reaches trunk in the "
         "model. It is neither a deployment nor a release.\n\n"
@@ -1020,6 +1117,129 @@ def _pipeline(summary: Summary) -> str:
     )
 
 
+def _friction_settings(item: FrictionSettings) -> str:
+    def shown(value: FrictionValue | None, missing: str) -> str:
+        if value is None:
+            return missing
+        smallest, largest = _exact(value.smallest), _exact(value.largest)
+        declared = smallest if smallest == largest else f"{smallest} to {largest}"
+        if value.curve_input is None or value.curve_start is None or value.curve_end is None:
+            return declared
+        fitted = "; fitted, as declared" if value.fitted else ""
+        return (
+            f"{declared}, curve over {markdown(value.curve_input)} from {_exact(value.curve_start)} to "
+            f"{_exact(value.curve_end)}{fitted}"
+        )
+
+    modeled = item.conflict_probability is not None
+    return " | ".join(
+        (
+            shown(item.flake_probability, "not modeled"),
+            "not modeled" if item.max_attempts is None else str(item.max_attempts),
+            shown(item.conflict_probability, "not modeled"),
+            shown(item.conflict_delay_seconds, "the rework delay" if modeled else "not modeled"),
+        )
+    )
+
+
+def _friction(summary: Summary) -> str:
+    """Show the verification attempts and conflicts of batches; empty when no scenario declares friction."""
+    scenarios = _frictional(summary)
+    if not scenarios:
+        return ""
+    rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    batched = _batched(summary)
+    runs = list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario in batched))
+
+    def table(*columns: tuple[str, str]) -> str:
+        return _run_table(runs, columns, lambda key: _reasoned_cell(rows, key))
+
+    declared = [(item.scenario, item.friction) for item in summary.integration_policies if item.friction is not None]
+    fitted = any(value.fitted for _, item in declared for value in item.values)
+    return (
+        "\n\n### Verification retries and conflicts\n\n"
+        + _batch_trunk_breakage(summary)
+        + "**A verification failure, a flake or a conflict is a workflow event, not evidence of a defect or a measure "
+        "of developer productivity.** An attempt without a failing increment can flake. It is then repeated at once, "
+        "up to the declared number of attempts. If the last one flakes, the batch returns after the rework delay. A "
+        "conflict is checked when a batch would integrate. The batch then waits for the conflict delay, which replaces "
+        "the rework delay, and is verified again. With blocking review it is also reviewed again.\n\n"
+        "All values in this table are declared inputs, with their source in model-card&#46;json. merge-carlo assumes "
+        "no values and no relationship of its own. Delays are elapsed seconds. They are not active effort for "
+        "verification or for solving a conflict, and use no reviewer time. A curve is a straight line between its "
+        "points and keeps the nearest value outside them.\n\n"
+        "| Scenario | Flake probability per attempt | Attempts per verification, at most | "
+        "Conflict probability per increment | Conflict delay |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        + "\n".join(f"| {markdown(scenario)} | {_friction_settings(item)} |" for scenario, item in declared)
+        + (
+            "\n\nA fitted curve comes with evidence and a passed temporal holdout, as the operator declared them. "
+            "merge-carlo did not check either; resolved-scenarios&#46;json has them."
+            if fitted
+            else ""
+        )
+        + _curve_uses(summary)
+        + "\n\nAttempts finished are those that end in the window with a result. Those with a failing increment, those "
+        "that flaked and were retried, and those that flaked as the last allowed attempt are part of them; the others "
+        "passed. Attempts in progress at the end have no result, neither passed nor failed. Attempts per integrated "
+        "increment is the mean number of attempts that an increment went through until it integrated, also before "
+        "the window. An attempt covers a whole batch, so this is not the number of attempts that ran. The cells give "
+        "the median [5%, 95%] over the runs where a value is defined. A run that does not declare flaky "
+        "verification or conflicts has no value for them, which is not a zero.\n\n"
+        + table(
+            ("Attempts finished", "friction.finished_attempts"),
+            ("With a failing increment", "friction.failed_attempts"),
+            ("Flaked and retried", "friction.flaky_retries"),
+            ("Flaked with retries exhausted", "friction.exhausted_verifications"),
+            ("Attempts in progress at the end", "friction.unfinished_attempts_end"),
+            ("Attempts per integrated increment, mean", "friction.attempts_per_integrated_increment"),
+        )
+        + "\n\nEvery conflict check in the window ends in a conflict or in an integrated batch. Conflict delay adds up "
+        "the seconds of the window that batches spend in a delay, also batches that never integrate. The mean per "
+        "integrated increment covers the whole delay of its batch, also before the window. Work that is still open is "
+        "missing from both means, so high friction can show low ones.\n\n"
+        + table(
+            ("Conflicts", "friction.conflicts"),
+            ("Integrated batches", "integration.integrated_batches"),
+            ("Conflict delay, all batches", "friction.conflict_delay_seconds"),
+            ("Conflict delay per integrated increment, mean", "friction.conflict_delay_per_integrated_increment"),
+            ("Batches in a conflict delay at the end", "friction.conflict_delays_unfinished_end"),
+        )
+    )
+
+
+def _curve_uses(summary: Summary) -> str:
+    if not summary.curve_uses:
+        return ""
+    return (
+        "\n\nThe next table adds up the values that all usable replications read from curves, warm-up included. **An "
+        "extrapolated value has an input outside the range of its curve**, where the declared points say nothing.\n\n"
+        "| Assumption | Scenario | Values read | Extrapolated | Replications with an extrapolated value |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            f"| {markdown(item.assumption)} | {markdown(item.scenario)} | {item.values} | "
+            f"{f'**{item.extrapolated}**' if item.extrapolated else 0} | {item.extrapolated_replications} |"
+            for item in summary.curve_uses
+        )
+    )
+
+
+def _extrapolated(summary: Summary, compared: Iterable[tuple[str, str]]) -> str:
+    """Name the compared runs that used values outside the range of a curve."""
+    runs = set(compared)
+    named = [
+        f"{markdown(item.assumption)} / {markdown(item.scenario)} ({item.extrapolated} of {item.values} values)"
+        for item in summary.curve_uses
+        if item.extrapolated and (item.assumption, item.scenario) in runs
+    ]
+    if not named:
+        return ""
+    return (
+        " **Some of these results are extrapolated.** These runs read values outside the declared range of a "
+        f"friction curve: {', '.join(named)}."
+    )
+
+
 def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
     """Show the integrated work without a completed review beside the comparisons that involve such runs."""
     compared = set(runs)
@@ -1060,10 +1280,11 @@ def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
 
 
 def _integration_comparisons(summary: Summary) -> str:
-    batched, deploying = _batched(summary), _deploying(summary)
+    batched, deploying, frictional = _batched(summary), _deploying(summary), _frictional(summary)
     pairs = [pair for pair in summary.comparisons if batched & {scenario for _, scenario in pair.sides}]
     if not pairs:
         return ""
+    compared = {scenario for pair in pairs for _, scenario in pair.sides}
 
     def row(pair: Comparison, measure: str, stats: MetricSummary) -> str:
         (assumption, scenario), (other_assumption, other) = pair.sides
@@ -1076,7 +1297,7 @@ def _integration_comparisons(summary: Summary) -> str:
     return (
         "\n\n### Comparisons with an integration policy\n\n"
         + _trunk_breakage(summary)
-        + _BATCH_TRUNK_BREAKAGE
+        + _batch_trunk_breakage(summary)
         + "Each delta is the named run minus the run it is compared with, in the same replication and with shared "
         "random draws. Merges are not compared here, because a batch is not a pull request and batches of another "
         "size are another unit. Increments and the time to integrate them do compare, also with a run of pull "
@@ -1089,9 +1310,24 @@ def _integration_comparisons(summary: Summary) -> str:
             "compare if both runs have a pipeline. Counts of runs, the run failure rate and the averages per run or "
             "attempt do not, because runs carry different numbers of increments. Runs that package or start "
             "differently mostly draw other durations and flakes, so compare them over many replications."
-            if deploying & {scenario for pair in pairs for _, scenario in pair.sides}
+            if deploying & compared
             else ""
         )
+        + (
+            " Attempts per integrated increment compare because an increment is the same unit in every run. Conflict "
+            "delay per integrated increment compares only if both runs declare conflicts. Counts of attempts and "
+            "conflicts do not, because each belongs to a batch and batches differ in size. A verification failure or "
+            "conflict is a workflow event, not evidence of a defect or a measure of developer productivity."
+            + (
+                " In a run with a merge queue, attempts are the checks of a pull request outside the queue, including "
+                "those after an ejection. Group builds and their flaky retries are not among them."
+                if compared & {item.scenario for item in summary.merge_queues}
+                else ""
+            )
+            if frictional & compared
+            else ""
+        )
+        + _extrapolated(summary, (side for pair in pairs for side in pair.sides))
         + (f" {_ACROSS_ASSUMPTION_SETS}" if any(pair.sides[0][0] != pair.sides[1][0] for pair in pairs) else "")
         + "\n\n"
         "| Assumption | Scenario | Compared with | Measure | Paired delta | Undefined pairs |\n"
@@ -1101,6 +1337,7 @@ def _integration_comparisons(summary: Summary) -> str:
             for pair in pairs
             for measure in (
                 *BATCH_MEASURES,
+                *(FRICTION_MEASURES if frictional & {scenario for _, scenario in pair.sides} else ()),
                 *(PIPELINE_MEASURES if deploying & {scenario for _, scenario in pair.sides} else ()),
             )
             if measure in pair.other_measures
@@ -1191,7 +1428,7 @@ def _comparisons(summary: Summary) -> str:
             f"{_undefined(pair, measure, stats.excluded)} |"
             for pair in pairs
             for measure, stats in pair.other_measures.items()
-            if not measure.startswith(("integration.", "pipeline."))
+            if not measure.startswith(("integration.", "friction.", "pipeline."))
             and (summary.merge_queues or not measure.startswith("merge_queue."))
         )
     )
@@ -1374,7 +1611,7 @@ def render_report(
             for row in summary.rows
             if row.metric.split(".", 1)[-1] not in clocked
             and not row.metric.startswith(
-                ("review_service.", "merge_queue.", "integration.", "post_integration_", "pipeline.")
+                ("review_service.", "merge_queue.", "integration.", "friction.", "post_integration_", "pipeline.")
             )
             and row.scenario not in batched
         )
@@ -1382,6 +1619,7 @@ def render_report(
         + _workload(summary)
         + _merge_queue(summary)
         + _integration(summary)
+        + _friction(summary)
         + _post_integration_review(summary)
         + _pipeline(summary),
         f"## Uncertainty and robustness — {label}\n\n"
@@ -1431,6 +1669,12 @@ def render_report(
             "With a review bypass, a batch gets no human review if every increment in it is eligible and none is "
             "audited. "
             if _bypassing(summary)
+            else ""
+        )
+        + (
+            "Declared friction adds flaky attempts, conflicts or both. Neither is evidence of a defect or a measure of "
+            "developer productivity, and their delays are not active effort. "
+            if _frictional(summary)
             else ""
         )
         + (

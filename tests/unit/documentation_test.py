@@ -27,6 +27,7 @@ from merge_carlo.configuration import (
 )
 from merge_carlo.experiment import ModelSource, build_experiment
 from merge_carlo.simulation.domain import WorkOrigin
+from merge_carlo.simulation.friction import CurveInput
 from merge_carlo.simulation.integration import IntegrationPolicy
 from merge_carlo.simulation.runner import Experiment, PairedRuns, RunName
 from merge_carlo.store import Batch, Manifest, ProjectedStore, WorkspaceKey
@@ -258,6 +259,35 @@ def test_documented_pipelines_run_as_shipped(tmp_path: Path) -> None:
     schedule = yaml.safe_load(section.split("```yaml")[2].split("```")[0])
     pipeline = scenarios["small-each"]["pipeline"] | schedule
     entry = scenarios["small-each"] | {"pipeline": pipeline}
+    ScenarioConfig.model_validate({"schema_version": 1, "scenarios": [entry]})
+
+
+@pytest.mark.unit
+def test_documented_friction_runs_as_shipped(tmp_path: Path) -> None:
+    heading = "## Add verification retries and conflicts"
+    shipped, summary = run_shipped_example(tmp_path, heading, "verification-friction")
+    scenarios = {item["name"]: item for item in shipped["scenarios"]}
+    # Every number is invented, so every declared value says so.
+    parts = [part for item in scenarios.values() for part in item.get("friction", {}).values()]
+    assert all(part["basis"] == dict.fromkeys(part.keys() - {"basis"}, "synthetic") for part in parts)
+    # Each comparison changes either the integration or the friction.
+    changed = {
+        tuple(key for key in ("integration", "friction") if run.get(key) != other.get(key))
+        for run, other in (
+            (scenarios[pair["scenario"]], scenarios[pair["compared_with"]["scenario"]])
+            for pair in summary["comparisons"]
+        )
+    }
+    assert changed == {("integration",), ("friction",)}
+    inputs = {part[key]["input"] for part in parts for key in part if isinstance(part[key], dict) and key != "basis"}
+    assert inputs == set(get_args(CurveInput))
+    # The section says that the branches of one scenario outgrow the curve over their age.
+    extrapolated = {item["scenario"]: item["extrapolated"] for item in summary["curve_uses"]}
+    assert extrapolated["large-by-age"] > 0 == extrapolated["small-by-age"]
+    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split(heading)[1]
+    fitted = yaml.safe_load(section.split("```yaml")[2].split("```")[0])
+    conflicts = {"probability": fitted, "basis": {"probability": "derived"}}
+    entry = scenarios["small-by-age"] | {"friction": {"conflicts": conflicts}}
     ScenarioConfig.model_validate({"schema_version": 1, "scenarios": [entry]})
 
 

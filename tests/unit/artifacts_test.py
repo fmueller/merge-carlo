@@ -14,7 +14,15 @@ import pytest
 from pydantic import ValidationError
 
 from merge_carlo.artifacts import Evidence, spreadsheet, write_experiment
-from merge_carlo.reporting import BATCH_MEASURES, PIPELINE_MEASURES, Comparison, Summary, render_report, wilson
+from merge_carlo.reporting import (
+    BATCH_MEASURES,
+    FRICTION_MEASURES,
+    PIPELINE_MEASURES,
+    Comparison,
+    Summary,
+    render_report,
+    wilson,
+)
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateArrival, WeekTemplate
 from merge_carlo.simulation.calendars import (
     DutyCalendar,
@@ -26,6 +34,15 @@ from merge_carlo.simulation.calendars import (
 )
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import OriginOverride, ReviewBypass, RevisionLoops
+from merge_carlo.simulation.friction import (
+    Conflicts,
+    ConflictsBasis,
+    CurvePoint,
+    FlakyVerification,
+    Friction,
+    ResponseCurve,
+    RetriesBasis,
+)
 from merge_carlo.simulation.integration import IntegrationWorkflow
 from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.packaging import BoundedPackaging, OneIncrementPerBatch, PackagingBasis
@@ -240,9 +257,15 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     sets = (AssumptionSet("\u00fc\U0001f600" * 20, 10, looping), AssumptionSet("slow", 10000))
     queued = Scenario("queue\U0001f600" * 20, merge_queue=MergeQueuePolicy((700, 900), max_group_size=10**40))
     basis = PackagingBasis("assumed", "assumed", "assumed", "assumed", "assumed")
+    curve = ResponseCurve("intervening_integrations", (CurvePoint(1 / 3, 1 / 7), CurvePoint(1e300 / 3, 1 / 3)))
+    friction = Friction(
+        FlakyVerification(curve, 10**40, RetriesBasis("assumed", "assumed")),
+        Conflicts(curve, curve, ConflictsBasis("assumed", "assumed")),
+    )
     limits = BoundedPackaging((1, 10**40), 10**41, (1 / 3, 1e300 / 3), 1e301 / 3, 10**40, basis)
     batched = Scenario(
-        "batches\U0001f600" * 20, integration=replace(SINGLE, packaging=limits, bypass=ReviewBypass(1 / 3, 1 / 7))
+        "batches\U0001f600" * 20,
+        integration=replace(SINGLE, packaging=limits, bypass=ReviewBypass(1 / 3, 1 / 7), friction=friction),
     )
     direct = replace(SINGLE, policy="direct_to_trunk", review="continuous_post_integration_review")
     calendar = WeeklySchedule("America/Argentina/Buenos_Aires", (WeeklyTime(0, time(0)),))
@@ -505,8 +528,13 @@ def test_effort_too_large_to_compare_still_runs_as_in_released_versions(tmp_path
 
 
 def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
+    conflicts = Friction(conflicts=Conflicts(0, None, ConflictsBasis("assumed", "assumed")))
     config = replace(
         experiment(),
+        scenarios=(
+            Scenario("plain", integration=SINGLE),
+            Scenario("conflicts", integration=replace(SINGLE, friction=conflicts)),
+        ),
         assumptions=(
             *experiment().assumptions,
             AssumptionSet("truncated", 10, RevisionLoops(max_review_visits=1, first_change_probability=1)),
@@ -515,12 +543,13 @@ def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
             PairedRuns(RunName("truncated", "baseline"), RunName("fast", "baseline")),
             PairedRuns(RunName("slow", "baseline"), RunName("truncated", "baseline")),
             PairedRuns(RunName("fast", "baseline"), RunName("slow", "baseline")),
+            PairedRuns(RunName("slow", "conflicts"), RunName("slow", "plain")),
         ),
     )
     write_experiment(config, evidence(), tmp_path / "out")
     summary = Summary.model_validate_json((tmp_path / "out" / "summary.json").read_bytes())
-    slow, *truncated = summary.comparisons
-    for pair in truncated:
+    slow, first, batches, second = summary.comparisons
+    for pair in (first, second):
         assert pair.absolute.defined == 0
         assert {stats.defined for stats in pair.other_measures.values()} == {0}
         assert set(pair.undefined_reasons) == {"all_work.merges", "merges_per_added_arrival", *pair.other_measures}
@@ -535,9 +564,15 @@ def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
         "merge_queue.builds_per_merge": {"no_merge_queue": 2},
         "integration.ready_to_integration_median": {"no_integrated_increments": 2},
         "integration.branch_lifetime_median": {"no_integration_policy": 2},
+        "friction.attempts_per_integrated_increment": {"no_integrated_increments": 2},
+        "friction.conflict_delay_per_integrated_increment": {"no_integration_policy": 2},
         **dict.fromkeys(PIPELINE_MEASURES, {"no_pipeline": 2}),
         "merges_per_added_arrival": {"no_added_arrivals": 2},
     }
+    # Neither run integrates anything, but what one of them does not model comes first.
+    attempts, delay = FRICTION_MEASURES
+    assert batches.undefined_reasons[attempts] == {"no_integrated_increments": 2}
+    assert batches.undefined_reasons[delay] == {"no_declared_conflicts": 2}
     report = (tmp_path / "out" / "report.md").read_text()
     assert "0/2 defined | no&#95;merges: 2 |" in report
     assert "| relative delta: zero&#95;baseline: 2 |" in report
@@ -561,7 +596,7 @@ def test_runs_that_count_different_units_are_never_subtracted(tmp_path: Path) ->
     assert batches["absolute"]["defined"] == batches["relative"]["defined"] == batches["more_merges"]["trials"] == 0
     # One increment per batch behaves like the baseline, so whatever does compare shows no difference.
     alike = {name: stats["median"]["value"] for name, stats in batches["other_measures"].items() if stats["defined"]}
-    assert alike == dict.fromkeys(BATCH_MEASURES[:3] + BATCH_MEASURES[4:], 0)
+    assert alike == dict.fromkeys((*BATCH_MEASURES[:3], *BATCH_MEASURES[4:], FRICTION_MEASURES[0]), 0)
     assert load["absolute"]["defined"] == 2
 
     # The reader refuses a count difference between units, whoever wrote it.

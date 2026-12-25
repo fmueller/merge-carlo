@@ -47,3 +47,7 @@ updated_at: "2026-12-24T14:15:28Z"
   assumption sets: 180 to 195 and 179 to 180. The new rows are saved in every run, also without a pipeline.
 - The end-to-end check of T-080 measured 195 pairs with pipelines, 10-character names and one set, and 188 with 30. With 12
   scenarios and many sets, long names allowed only 169 or 182, so state the final limit for several sets too.
+- After T-090 the cap allows about 180 pairs with 10-character names and about 165 with 30. Measured with 1 to 20
+  assumption sets: 180 to 182 and 160 to 168. The new rows are saved in every run, also without friction.
+- Since T-090 a summary also holds `curve_uses`, one entry per run with a response curve, and the friction settings. The
+  bound covers both, so the inflated summary of the acceptance test needs a scenario with curves.

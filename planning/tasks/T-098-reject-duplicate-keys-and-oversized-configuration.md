@@ -56,3 +56,6 @@ Make scenario and assumption files fail early when they would lose data or hang 
   one set silently drops the first, so cover repeated keys inside a set and inside an override.
 - PyYAML 6.0.4 causes the wrong order after `<<`: `flatten_mapping` compares the identity of key strings, not their text,
   so only one-character keys work. The end-to-end check of T-089 found it.
+- Found in the T-090 review: `start` and `end` of a duty absence take a number, also a quoted one, as seconds since 1970,
+  although the exported schema rejects the unquoted number and declares `date-time` for strings. `start: 1700000000` loads
+  as 2023-11-14 in UTC. The dates of a curve's `fit` reject numbers since T-090, with `_dated` in `configuration.py`.

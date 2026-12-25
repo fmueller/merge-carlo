@@ -701,7 +701,7 @@ that key stays a pull-request run. Integration is neither deployment nor release
 [pipeline](#deployment-pipeline) deploys what has integrated.
 
 An `IntegrationWorkflow` names an integration policy, a packaging rule, a gate and a review
-policy, and optionally a review bypass and a pipeline. Each is chosen separately:
+policy, and optionally a review bypass, a pipeline and friction. Each is chosen separately:
 
 - **Runs today.** With the `direct_verification` gate, `short_lived_pull_request` and
   `long_lived_pull_request` run with `blocking_review`, with or without a review bypass, and all
@@ -711,13 +711,14 @@ policy, and optionally a review bypass and a pipeline. Each is chosen separately
   reject it.
 - **Invalid.** `direct_to_trunk` with blocking review, unless a bypass with eligible fraction one
   and audit fraction zero removes every review; and review bypass with continuous review.
+  A [friction curve](#response-curves) over the age of the branch is invalid with `direct_to_trunk`.
   Creating the workflow fails.
 
 **The two pull-request policies differ only in their name and the packaging you declare for
-them.** With the same packaging, review, bypass and pipeline they give the same result. The model neither checks that a
+them.** With the same packaging, review, bypass, pipeline and friction they give the same result. The model neither checks that a
 "short-lived" batch is small nor adds a duration or risk for a long-lived branch.
 `direct_to_trunk` is also only a name for declared choices, except that it has no pull-request
-branch and therefore no branch lifetime. With the same packaging, review and bypass, its work
+branch and therefore no branch lifetime. With the same packaging, review, bypass and friction, its work
 integrates at the same times as that of a pull-request policy.
 
 ### What happens to a batch
@@ -730,9 +731,10 @@ work the same way with the other review policies.
 - **Verification.** Each increment draws whether it fails, and one failure fails the batch.
   Only the increments that failed draw again. The others keep their result, also after requested
   changes, when verification takes its time again but cannot fail.
-  **One verification takes the same time for one increment as for ten**, and so does one
+  **One verification attempt takes the same time for one increment as for ten**, and so does one
   rework. Real checks can take longer for larger batches, so this can favor them. Larger
-  batches do fail more often, because one failing increment is enough.
+  batches do fail more often, because one failing increment is enough. Declared
+  [friction](#verification-retries-and-conflicts) can add flakes and conflicts that depend on size.
 - **Review.** Active effort is the sum over the increments, each rounded up to whole seconds, at
   every visit. A review requests changes if any increment draws them. Only those increments
   draw again, with the repeat probability. The author of a batch never reviews it. Batches are
@@ -741,7 +743,8 @@ work the same way with the other review policies.
 - **Random draws.** Keys hold the increment, the number of its draw and the purpose
   (`verification`, `requested-change`), never the batch or the policy. The first draw of an
   increment therefore has the same result in every packaging, and so has each later one.
-- **Limits.** `max_verification_attempts` and `max_review_visits` apply per batch. A batch that
+- **Limits.** `max_verification_attempts`, which also counts [flaky
+  retries](#verification-retries-and-conflicts), and `max_review_visits` apply per batch. A batch that
   would exceed one sets `engine_truncated`, and the whole run has no usable outcome, including
   batches that integrated before. If the horizon comes first, the batch is censored instead.
 
@@ -818,6 +821,88 @@ batches, before or after integration. It cannot be combined with continuous revi
   `review_bypassed`, with no visit and no review item. It is **neither reviewed nor review debt**.
 - **`direct_to_trunk`** accepts a bypass only with an eligible fraction of one and an audit fraction of
   zero.
+
+### Verification retries and conflicts
+
+A scenario with an integration policy can declare [friction](configuration.md#add-verification-retries-and-conflicts):
+flaky verification with bounded retries, conflicts with a delay, or both. merge-carlo has no default value for
+either and assumes no relationship between them and the size or age of a batch. Without the key, a run has no
+flakes and no conflicts, and all its events, draws and results stay as they are. **A verification failure, a flake
+or a conflict is a workflow event. It is not evidence of a defect or a measure of developer productivity.**
+
+A *verification* starts when packaging closes a batch and again after each rework or conflict delay. With flakes,
+it can take several *attempts*.
+
+- **Failure and flake.** When an attempt ends, the increments without a passed verification draw first. If any
+  fails, the attempt fails and the batch goes to rework, whether or not the attempt would also have flaked. Only an
+  attempt without a failing increment can flake. No retry hides a failing increment.
+- **Retry.** After a flake, the next attempt starts at once and takes the full verification time again. No
+  increment draws its failure again, because each has already passed.
+- **Exhausted retries.** `max_attempts` counts the first attempt of a verification and its retries. If the last
+  one flakes, the batch returns after the rework delay (`author_response_seconds`) and starts a new verification
+  with a full number of attempts. No increment draws its failure again.
+- **When a conflict is checked.** At the moment a batch would otherwise integrate: with blocking review when the
+  review approves it, and with review afterwards or a bypass when its verification passes. Each increment draws
+  whether it conflicts, and one conflict stops the batch. If none conflicts, the batch integrates at that moment.
+  A declared probability applies to every batch, even if nothing else has integrated since it opened.
+- **Conflict delay.** After a conflict, the batch waits once, however many of its increments conflict.
+  `delay_seconds` is the time from the conflict until the rebased batch can be verified. **It takes the place of the
+  rework delay and is not added to it.** Without `delay_seconds`, the wait is the rework delay.
+- **After a conflict.** The rebased batch is verified again for the full time. An increment that has passed cannot
+  fail, but the attempt can flake. With blocking review, the batch is then reviewed again. That review costs the
+  effort of all its increments and cannot request changes from an increment that was already approved. A batch that
+  bypassed review still does. With review after integration, the one review item is created when the batch finally
+  integrates. Only the increments that conflicted draw a conflict again.
+- **Which reworks need another blocking review.** Requested changes and conflicts, because both follow a review.
+  A failed attempt and exhausted retries come before the review of that revision, so they add none.
+- **Limits.** `max_verification_attempts` counts every attempt of a batch, flaky retries included, over all its
+  verifications. An attempt beyond it sets `engine_truncated`. It therefore also bounds how often a batch can
+  conflict. The reviews after conflicts count towards `max_review_visits`.
+- **Abandonment.** An increment that leaves during a retry restarts that retry without it, for the full time. The
+  restart is neither a new attempt nor a new retry. During a conflict delay, the delay continues, and the batch
+  is then verified again even if the increment that conflicted has left. If the last increment leaves, the batch
+  closes and its attempt or delay ends there without a result.
+- **Time.** All durations are elapsed time. They use no review capacity, and none of them is active effort for
+  verification or for solving a conflict. Never declare an observed branch, CI or pull-request duration as effort.
+
+Simultaneous events keep the [order above](#what-happens-to-a-batch). A flake, a conflict and the wait that follows
+belong to the moment in which the attempt or the review ends. An increment whose deadline is that moment leaves
+first and draws nothing. A delay that would end at the horizon stays unfinished.
+
+**Random draws.** No key holds a scenario, a policy or a curve:
+
+| Draw | Key, after the seed and the replication | Shared by paired scenarios |
+| --- | --- | --- |
+| Verification failure | increment, number of its draw, `verification` | Always, as without friction. Flakes and conflicts never advance it. |
+| Conflict | increment, number of its conflict draw, `integration-conflict` | Always. The number grows only when that increment conflicts. With the same probability, an increment conflicts equally often in every packaging. A higher probability keeps every conflict of a lower one and can add more. |
+| Conflict delay, from a list | first conflicting increment of the batch, number of its conflict draw, `conflict-delay` | Only for a conflict with the same first increment and the same number. |
+| Flake | increment that opened the batch, attempts of the batch so far, `verification-flake` | Only for batches that the same increment opened, at the same attempt. An attempt belongs to a whole batch, so batches of other sizes cannot share it. |
+
+The merge queue gate for batches is not supported yet. The conflict draws do not depend on the gate, so that it can
+use the same ones.
+
+#### Response curves
+
+`flake_probability`, `probability` and `delay_seconds` can each be a curve over one input instead of a fixed value.
+A curve is a list of at least two points. Between two points it is a straight line, and at a point it has exactly
+the declared value. **Outside its points a curve keeps the value of the nearest one, and that value counts as
+extrapolated.** The first and last point themselves are inside the range. A curve can rise, fall or do both.
+
+The input is read at the moment the value is needed: for a flake when an attempt ends without a failing increment,
+for a conflict at the check, and for a delay when the conflict occurs.
+
+| Input | Definition |
+| --- | --- |
+| `branch_age_seconds` | Seconds since the batch opened, when its first increment was ready. A failure, a retry or a rebase does not reset it, and neither does the departure of that increment. It is the branch lifetime so far. |
+| `batch_size` | Increments that the batch holds at that moment. Those that left do not count. |
+| `intervening_integrations` | Batches of the same run, by any author, that integrated after the base of this batch and before the moment of reading. The base is the moment the batch opened or, after a conflict, the end of its latest conflict delay, because the batch is then rebased. Failures and retries do not move it. Integrations at the moment of the base are part of it. Integrations at the moment of reading do not count, so the order of events within one moment never matters. The count includes warm-up. |
+
+`direct_to_trunk` has no branch, so a curve over `branch_age_seconds` is rejected there. The count of integrations is a
+count of batches. Under a policy with smaller batches the same work therefore counts more often.
+
+A curve is a declared assumption. If its basis is `observed`, `derived` or `proxy`, it claims to come from history, and
+it is rejected as unsupported unless `fit` supplies its evidence and a temporal holdout that it passed. merge-carlo does
+not fit curves and does not check what `fit` says. The report repeats that.
 
 ### Deployment pipeline
 
@@ -907,7 +992,8 @@ With blocking review, with or without a bypass, a batch of one increment behaves
 `no_eligible_reviewer` names each increment that nobody but its author could review after it was
 ready, by the same rule as for pull requests. It leaves out increments that are eligible for a bypass
 and not audited, even if another increment makes their batch need a review. Trunk breakage is not modeled: a batch verified
-against an old base always integrates cleanly.
+against an old base always integrates cleanly, unless a declared [conflict](#verification-retries-and-conflicts) stops it
+before it integrates.
 
 ### Integration measures
 
@@ -966,8 +1052,8 @@ Read the measures with these limits in mind:
   a short window, can therefore show short times. Read them beside `open_increments_end`.
 - The time from ready to integration weighs every increment equally, and branch lifetime every
   batch. Of these two, use the first to compare policies.
-- Lifetime ends at integration. It says nothing about deployment, release or conflicts, which
-  are not part of it. [Pipeline measures](#pipeline-measures) cover the time after it.
+- Lifetime ends at integration. It includes conflict delays before it, if the scenario declares
+  [conflicts](#verification-retries-and-conflicts), and says nothing about deployment or release. [Pipeline measures](#pipeline-measures) cover the time after it.
 
 ### Measures of review after integration
 
@@ -1005,6 +1091,36 @@ demands its effort when it is created.
 - **`waiting_items_*` count items after integration.** They are not a queue of batches that wait for a
   blocking review, nor one of pull requests, and are never compared with either.
 - The measures do not show that unreviewed work is safe, or that a finding is a defect.
+
+### Friction measures
+
+Each run with an integration policy saves these measures once, as `friction.*`, with or without declared friction,
+because verification can also fail without it. The window rule is the one [above](#integration-measures). A pull-request
+run gives the reason `no_integration_policy` for all but the first, and a truncated run gives `engine_truncated`. A
+measure of something that the scenario does not declare gives a reason, never a zero. A zero means that it could have
+happened and did not.
+
+| Measure | What it covers | Undefined |
+| --- | --- | --- |
+| `attempts_per_integrated_increment` | Mean number of verification attempts of the batch that an increment integrated in, over the `integrated_increments`. All attempts of that batch count, with retries and also before the window. Work that has not integrated gives no sample. For a pull-request run it is `verification_attempts_per_merge`. | `no_integrated_increments` |
+| `finished_attempts` | Attempts that end in the window with a result, whenever they started: passed, failed or flaked. It is the denominator of the next three. An attempt whose batch closed has no result. A restart after an increment left is the same attempt. | - |
+| `failed_attempts` | Those of the `finished_attempts` with at least one failing increment. | - |
+| `flaky_retries` | Those of the `finished_attempts` that flaked and were retried. Each retry starts in the same moment. | `no_flaky_verification`, if the scenario declares no `retries` |
+| `exhausted_verifications` | Those of the `finished_attempts` that flaked as the last allowed attempt of a verification. | `no_flaky_verification` |
+| `unfinished_attempts_end` | Attempts in progress at the horizon. They have no result, neither passed nor failed. | - |
+| `conflicts` | Conflict checks in the window that stop a batch. All checks in the window are these plus the `integrated_batches`, which is the denominator of a conflict rate. | `no_declared_conflicts`, if the scenario declares no `conflicts` |
+| `conflict_delay_seconds` | Seconds of the window that batches spend in a conflict delay, added up over all batches, also those that never integrate. A delay that crosses an edge of the window counts with its part inside. | `no_declared_conflicts` |
+| `conflict_delay_per_integrated_increment` | Mean seconds of conflict delay of the batch that an increment integrated in, over the `integrated_increments`. All delays of that batch count in full, also before the window. An increment without any counts as zero. | `no_declared_conflicts`, `no_integrated_increments` |
+| `conflict_delays_unfinished_end` | Batches in a conflict delay at the horizon. | `no_declared_conflicts` |
+| `curve_values` | Values read from response curves in the whole run. Unlike the other measures, this and the next one include warm-up, because what happens there shapes the window too. | `no_response_curve`, if the scenario declares no curve |
+| `extrapolated_values` | Those of the `curve_values` whose input was outside the range of the curve. | `no_response_curve` |
+
+- **Read the two means beside the open work.** They cover only work that integrated. A batch that keeps failing or
+  conflicting is not in them, so high friction can show low means. `unfinished_attempts_end`,
+  `conflict_delays_unfinished_end` and `integration.open_increments_end` show what is missing.
+- **The means weigh increments, not batches.** Six increments in one batch that took two attempts give six samples of
+  two. The mean is what an increment went through, not the number of checks that ran. For that, read
+  `finished_attempts`.
 
 ### Pipeline measures
 
@@ -1063,6 +1179,20 @@ is undefined with the reason `no_pipeline`:
   (`ready_to_deployment_median`, `integration_to_deployment_median`). Each increment is the same unit in
   every run. A run that deploys less has a smaller sample of times, so read both together.
 - **Blocked time** (`blocked_seconds`). Every run has one pipeline and the same window.
+
+Two of the [friction measures](#friction-measures) compare, because both have one sample per integrated increment,
+and an increment is the same unit in every run:
+
+- **Attempts per integrated increment** (`attempts_per_integrated_increment`). It compares with any other run, also one
+  of pull requests or without friction. In a pull-request run with a merge queue, attempts are the checks of a
+  pull request outside the queue, including those after an ejection. Group builds and their flaky retries do not count,
+  so the measure leaves out part of the verification of such a run.
+- **Conflict delay per integrated increment** (`conflict_delay_per_integrated_increment`). It compares only two runs that
+  declare conflicts. For any other pair, compare the time from ready to integration, which includes the delay.
+
+The other friction measures have no paired delta. An attempt, a conflict and a second of conflict delay belong to a whole
+batch, so with batches of different size they are different units. Fewer attempts with larger batches do not mean
+less friction.
 
 The other pipeline measures have no paired delta. A deployment run can carry any number of increments, so
 `finished_runs`, the failed runs, `run_failure_rate` and `increments_per_successful_run` count different

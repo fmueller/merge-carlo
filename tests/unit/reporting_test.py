@@ -502,6 +502,15 @@ PIPELINE = {
 }
 
 
+AGE_CURVE = {"curve_input": "branch_age_seconds", "curve_start": 0.5, "curve_end": 7654321}
+FRICTION = {
+    **{"flake_probability": {"smallest": 0.1234567, "largest": 0.1234567}, "max_attempts": 3},
+    "conflict_probability": {"smallest": 0, "largest": 0.7654321, **AGE_CURVE, "fitted": True},
+    "conflict_delay_seconds": {"smallest": 60, "largest": 7654322},
+}
+CURVE_USE = {"assumption": "low", "scenario": "load", "values": 9, "extrapolated": 4, "extrapolated_replications": 2}
+
+
 INTEGRATION_COLUMNS = {
     "Open at the start": "integration.open_increments_start",
     "Ready in the window": "integration.ready_increments",
@@ -629,6 +638,24 @@ def batched(*policies: Mapping[str, object]) -> dict[str, Any]:
             },
             id="deployment pipeline",
         ),
+        pytest.param(
+            "Verification retries and conflicts",
+            batched(POLICY | {"friction": FRICTION | {"conflict_probability": {"smallest": 0, "largest": 0}}}),
+            {
+                "Attempts finished": "friction.finished_attempts",
+                "With a failing increment": "friction.failed_attempts",
+                "Flaked and retried": "friction.flaky_retries",
+                "Flaked with retries exhausted": "friction.exhausted_verifications",
+                "Attempts in progress at the end": "friction.unfinished_attempts_end",
+                "Attempts per integrated increment, mean": "friction.attempts_per_integrated_increment",
+                "Conflicts": "friction.conflicts",
+                "Integrated batches": "integration.integrated_batches",
+                "Conflict delay, all batches": "friction.conflict_delay_seconds",
+                "Conflict delay per integrated increment, mean": "friction.conflict_delay_per_integrated_increment",
+                "Batches in a conflict delay at the end": "friction.conflict_delays_unfinished_end",
+            },
+            id="friction",
+        ),
     ],
 )
 def test_report_shows_each_measure_under_its_label(
@@ -676,6 +703,28 @@ def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
     ):
         (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY | {"pipeline": PIPELINE | changes})))
         assert f"| load | {shown}| 0.1234567 | 0.7654321 | 3 | 7654322 |" in render_report(tmp_path)
+    data = batched(POLICY | {"friction": FRICTION}) | {"curve_uses": [CURVE_USE]}
+    (tmp_path / "summary.json").write_text(json.dumps(data))
+    report = render_report(tmp_path)
+    fitted = "0 to 0.7654321, curve over branch&#95;age&#95;seconds from 0.5 to 7654321; fitted, as declared"
+    assert f"| load | 0.1234567 | 3 | {fitted} | 60 to 7654322 |" in report
+    assert "merge-carlo did not check either" in report
+    unless = "always integrates cleanly, unless a declared conflict stops it before it integrates. These"
+    assert unless in report
+    assert "| low | load | 9 | **4** | 2 |" in report
+    only_conflicts = {
+        **{"flake_probability": None, "max_attempts": None, "conflict_delay_seconds": None},
+        "conflict_probability": {"smallest": 0.5, "largest": 0.5},
+    }
+    (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY | {"friction": only_conflicts})))
+    report = render_report(tmp_path)
+    assert "| load | not modeled | not modeled | 0.5 | the rework delay |" in report
+    assert "did not check either" not in report and "extrapolated" not in report
+    only_retries = FRICTION | {"conflict_probability": None, "conflict_delay_seconds": None}
+    (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY | {"friction": only_retries})))
+    report = render_report(tmp_path)
+    assert "| load | 0.1234567 | 3 | not modeled | not modeled |" in report
+    assert "always integrates cleanly. These" in report and unless not in report
 
 
 @pytest.mark.parametrize(
@@ -691,6 +740,18 @@ def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
         ([POLICY | {"pipeline": PIPELINE | {"cadence_seconds": None}}], "needs one schedule"),
         ([POLICY | {"pipeline": PIPELINE | {"timezone": "UTC"}}], "needs one schedule"),
         ([POLICY | {"pipeline": PIPELINE | {"longest_attempt_seconds": 0}}], "durations must be ordered"),
+        ([POLICY | {"friction": FRICTION | {"max_attempts": None}}], "needs a probability and a limit"),
+        ([POLICY | {"friction": FRICTION | {"conflict_probability": None}}], "a conflict delay needs conflicts"),
+        (
+            [POLICY | {"friction": FRICTION | {"flake_probability": AGE_CURVE | {"smallest": 1, "largest": 0}}}],
+            "ordered",
+        ),
+        (
+            [POLICY | {"friction": FRICTION | {"flake_probability": {"smallest": 0, "largest": 1, "fitted": True}}}],
+            "only a curve has a range or a fit",
+        ),
+        # The fixture has no counts of what this curve read.
+        ([POLICY | {"friction": FRICTION}], "one entry per run with a response curve"),
     ],
 )
 def test_reject_integration_settings_that_do_not_match_the_runs(
@@ -698,3 +759,19 @@ def test_reject_integration_settings_that_do_not_match_the_runs(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         Summary.model_validate(batched(*policies))
+
+
+@pytest.mark.parametrize(
+    "changes,message",
+    [
+        ({"extrapolated": 10}, "must be part of all values"),
+        ({"extrapolated_replications": 0}, "need a replication"),
+        ({"extrapolated": 9, "extrapolated_replications": 9}, "exceed usable replications"),
+        ({"scenario": "baseline"}, "one entry per run with a response curve"),
+    ],
+)
+def test_reject_curve_uses_that_do_not_match_the_runs(changes: dict[str, object], message: str) -> None:
+    data = batched(POLICY | {"friction": FRICTION})
+    Summary.model_validate(data | {"curve_uses": [CURVE_USE]})
+    with pytest.raises(ValidationError, match=message):
+        Summary.model_validate(data | {"curve_uses": [CURVE_USE | changes]})
