@@ -40,6 +40,15 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 - Tests fail when the note on extrapolated values names only the first run of a comparison, when friction deltas are shown
   only if the named run declares friction, when `friction.*` rows appear in the pull-request comparison table, and when
   `friction: null` is saved in `resolved-scenarios.json`.
+- Where attempts per integrated increment compare a queued batch run with one under `direct_verification`, the report and
+  docs say that the latter verifies again after every requested change, while with a queue the later build does that. Fewer
+  attempts with a queue therefore do not mean fewer failures.
+- In reports with queued batches, three general sentences are limited to the runs they fit: that attempts are the checks of
+  a pull request outside the queue, that batches go through the same checks, and that a batch returns after the rework delay
+  when its last allowed attempt flakes.
+- Tests fail when a report whose only queues hold batches shows `merge_queue` rows in the pull-request comparison table, the
+  sentence on checks of pull requests, the merge-queue sentence under the review clocks, or "A batch integrates earlier than
+  with blocking review".
 - Reports without an integration policy do not change, and older bundles still render.
 
 ## Verification Notes
@@ -60,3 +69,6 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
   `trunk-each` shared the draw of 519 of 525 attempts with `small-each`. Under heavy load, 119 of 605 were shared. The
   saved numbers are correct, and so is the current code at each named test gap.
 - The end-to-end check of T-090 added the friction points. The current code is correct at each named test gap.
+- The end-to-end check of T-091 added the queue points. In `examples/batch-merge-queue.yaml`, `short-queue` has a median of
+  0.25 fewer attempts than `short-direct`. Without requested changes, the mean difference shrinks from -0.28 to -0.04. The
+  saved numbers are correct, and so is the current code at each named test gap.
