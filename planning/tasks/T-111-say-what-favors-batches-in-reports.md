@@ -1,0 +1,38 @@
+---
+id: T-111-say-what-favors-batches-in-reports
+title: Say what favors batches in the integration report
+status: todo
+priority: medium
+spec_ref: specs/v0.2.0.md#integration-policies
+dependencies:
+    - T-089-run-integration-policies-from-saved-scenario-files
+updated_at: "2026-12-25T07:11:50Z"
+---
+
+# T-111-say-what-favors-batches-in-reports Say what favors batches in the integration report
+
+## Description
+
+The end-to-end check of T-089 found every saved number correct, but `report.md` leaves out facts that a reader needs to compare batches with single pull requests fairly. Two model rules favor batches, and three places drop runs with an integration policy without saying so. Change what the report and docs say, not the measures or their values.
+
+## Acceptance
+
+- Wherever a batch run is compared with a pull-request run, the report says that a batch keeps its passed verification after requested changes, while a pull request draws it again and can fail. The Interpretation section no longer says that batches go through the same checks.
+- The integration section says that one verification takes the same time for a batch of any size, which can favor large batches. If T-090 has landed, the text matches the friction the scenario declares.
+- The paired merge tables, the backlog list and "Merge difference per added arrival" each say that runs with an integration policy are left out and where they are. "Only the declared comparisons are shown" no longer implies that all of them are in that table.
+- `docs/limitations.md` lists every measure that gives `different_units`, including checks per merge, builds per merge and average queue length. Its note on rounded deadlines also covers verification, which changes demanded service.
+- Tests fail when a pull-request run compared with a batch run appears in the merge tables, when the note that the first tables cover pull requests is missing, when `trunk_breakage_not_modeled` is missing for a bundle with batches and no merge queue, when utilization without any duty is saved as zero, and when an unused `bypass` is saved in `resolved-scenarios.json`.
+- Reports without an integration policy do not change, and older bundles still render.
+
+## Verification Notes
+
+- One increment per batch against the baseline, with verification failure and change probabilities of 0.3, 100 replications and 14 days: the p95 from ready to integration was 60,300 s against 77,467 s. With only one of the two probabilities set, the difference was zero.
+- Read the rendered report of `examples/integration-policies.yaml`.
+
+## Main code
+
+`src/merge_carlo/reporting.py`, `artifacts.py` and `docs/limitations.md`.
+
+## Implementation Notes
+
+- The check put faults into a scratch copy, and the tests missed each one named in the acceptance.
