@@ -20,7 +20,7 @@ A scenario that sets `bypass` without `eligible_fraction` bypasses nothing. The 
 - A run whose bypass has no eligible work says so in the command output or the report, and names `eligible_fraction` as the missing setting.
 - The message does not appear when `eligible_fraction` is set, including when a small fraction happens to select nothing in one replication, or when the workload carries its own labels.
 - `docs/configuration.md` and `docs/limitations.md`, which already state the rule, describe the new message.
-- Results, draws and saved values of existing scenarios do not change. If the owner prefers to reject such a file instead, the change follows "When a file version changes".
+- Results, draws and saved values of existing scenarios do not change. The file stays valid: version 0.1.1 accepted it, and "When a file version changes" does not allow a stricter check here.
 
 ## Verification Notes
 

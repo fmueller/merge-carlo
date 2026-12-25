@@ -23,6 +23,9 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 - `docs/limitations.md` lists every measure that gives `different_units`, including checks per merge, builds per merge and average queue length. Its note on rounded deadlines also covers verification, which changes demanded service.
 - Tests fail when a pull-request run compared with a batch run appears in the merge tables, when the note that the first tables cover pull requests is missing, when `trunk_breakage_not_modeled` is missing for a bundle with batches and no merge queue, when utilization without any duty is saved as zero, and when an unused `bypass` is saved in `resolved-scenarios.json`.
 - When a batch run with blocking review and no bypass is compared with a pull-request run that has a review bypass, the comparison section points to the unreviewed merges. T-079 added this pointer only for comparisons that include a batch run with a bypass or with review after integration.
+- "Review after integration" says that a batch integrates earlier than with blocking review only for the same batch and packaging, states trunk breakage in its own section, and does not read as if utilization were in seconds.
+- A value that is undefined in every run for one reason shows as plain words, such as "none", with the reason, instead of `null [null, null]`.
+- Tests fail when `post_integration_remediation_not_modeled` marks a bundle whose batches all have blocking review, when `integration_policies` in `summary.json` is not sorted by scenario name, and when the report reader accepts a bypass fraction above one.
 - Reports without an integration policy do not change, and older bundles still render.
 
 ## Verification Notes
@@ -37,3 +40,5 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 ## Implementation Notes
 
 - The check put faults into a scratch copy, and the tests missed each one named in the acceptance.
+- The end-to-end check of T-079 added the points about review after integration and the last test gaps. The current code is
+  correct in each of those places.
