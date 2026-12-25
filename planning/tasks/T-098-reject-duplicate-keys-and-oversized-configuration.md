@@ -1,12 +1,12 @@
 ---
 id: T-098-reject-duplicate-keys-and-oversized-configuration
 title: Reject duplicate keys and oversized values in configuration files
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#review-workload-sensitivity
 dependencies:
     - T-086-simulate-several-assumption-sets-from-saved
-updated_at: "2026-12-24T00:17:06Z"
+updated_at: "2026-12-25T23:35:40Z"
 ---
 
 # T-098-reject-duplicate-keys-and-oversized-configuration Reject duplicate keys and oversized values in configuration files
@@ -65,3 +65,24 @@ Make scenario and assumption files fail early when they would lose data or hang 
 - Found in the T-090 review: `start` and `end` of a duty absence take a number, also a quoted one, as seconds since 1970,
   although the exported schema rejects the unquoted number and declares `date-time` for strings. `start: 1700000000` loads
   as 2023-11-14 in UTC. The dates of a curve's `fit` reject numbers since T-090, with `_dated` in `configuration.py`.
+- Decisions of T-098 that the owner can veto:
+  - The five named limits and `max_deployment_attempts` allow at most 10,000. `friction.retries.max_attempts` and
+    `max_run_attempts` stay unbounded, because the bounded limits also stop them.
+  - Aliases and merges may expand a file to 3,000,000 keys, values and entries. A block has at most 100 keys, except a
+    `!!set`, and a base-60 number at most 10,000 characters.
+  - Several mappings after `<<` that set one key are rejected unless a key beside `<<` replaces it, or both give the same
+    single value or come from the same alias. Point 4 of the version rule does not clearly cover this.
+  - An empty `pipeline`, `friction`, `retries` or `conflicts` is rejected like `merge_queue` and `integration`. An empty
+    `demand` or `bypass` stays valid, because v0.1.1 accepted it.
+- Not done: duty windows still accept, and shorten, more than six decimals. v0.1.1 and its schema accept such a time, so
+  version 1 may not reject it. Pipeline times are new and reject it.
+- `Experiment.check_duty` is called by `simulate`, not on construction, because `prepare-validation` builds an experiment
+  that it does not run. T-115 covers the pipeline calendar and dated absences there.
+- Evidence: 72 bundles, 12 from the shipped examples and 60 generated, are byte-identical to those of `75528b4`. Of 4,000
+  small generated files, none loads with another value. One replication reaches 10,000 zero-time attempts in 0.4 to 4.3 s.
+- The independent review found that `prepare-validation` refused files it accepted before, and that building an error could
+  still take 1.9 GiB. Both are fixed.
+- Differential mutation, about 57 minutes: `configuration` 563 of 629 killed before the last tests, and 17 import-time mutants
+  without a test; `experiment` 825 of 903, `capacity` 43 of 46, `runner` 471 of 506 with 157 not run, `calendars` 213 of 224
+  with 124 not run. `calibration` and `integration` did not run.
+- 2026-12-25T23:35:40Z: verification pass

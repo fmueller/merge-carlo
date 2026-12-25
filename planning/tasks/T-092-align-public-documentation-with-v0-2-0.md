@@ -34,6 +34,7 @@ dependencies:
     - T-112-say-when-a-bypass-has-no-eligible-work
     - T-113-keep-integration-results-at-the-deployment-limit
     - T-114-warn-about-reviewers-missing-from-dataset
+    - T-115-ignore-pipeline-times-in-held-out-validation
 updated_at: "2026-12-23T20:29:44Z"
 ---
 

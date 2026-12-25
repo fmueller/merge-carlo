@@ -88,7 +88,8 @@ def reject_queue_outcomes(declared: Iterable[str]) -> None:
         if name in QUEUE_OUTCOME_SOURCES:
             raise ValueError(
                 f"merge_queue cannot set {name} with an integration policy, whose batches use "
-                f"{QUEUE_OUTCOME_SOURCES[name]} with every gate; declare it only there"
+                f"{QUEUE_OUTCOME_SOURCES[name]} with every gate; declare it only there. "
+                "If << copies it, copy from a queue without it, because null does not remove it"
             )
 
 

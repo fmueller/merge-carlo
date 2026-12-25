@@ -34,6 +34,10 @@ def materialize_reviewers(
     reviewers = []
     for reviewer_id, calendar_name in sorted(reviewer_calendars.items()):
         calendar = resolved[calendar_name]
-        calendar = replace(calendar, absences=calendar.absences + absences.get(reviewer_id, ()))
-        reviewers.append(Reviewer(reviewer_id, calendar.materialize(span)))
+        try:
+            calendar = replace(calendar, absences=calendar.absences + absences.get(reviewer_id, ()))
+            duty = calendar.materialize(span)
+        except ValueError as exc:
+            raise ValueError(f"duty calendar {calendar_name!r} of reviewer {reviewer_id!r}: {exc}") from None
+        reviewers.append(Reviewer(reviewer_id, duty))
     return tuple(reviewers)

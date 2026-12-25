@@ -20,6 +20,7 @@ from merge_carlo.simulation.engine import (
     FIFOResult,
     OriginOverride,
     ReviewBypass,
+    Reviewer,
     RevisionLoops,
     run_fifo,
 )
@@ -277,11 +278,39 @@ class Experiment:
         if estimated_work > _MAX_SIMULATION_WORK:
             raise ValueError("estimated simulation work exceeds the resource limit")
 
+    def check_duty(self) -> None:
+        """Reject a duty time that does not exist or is ambiguous before anything runs.
+
+        It is not part of construction, because held-out validation reads only the duty outside this run.
+        """
+        span = UTCInterval(self.bounds.warmup_start, self.bounds.observation.end)
+        self.reviewers(Scenario("baseline"), span)
+        for scenario in self.scenarios:
+            if scenario.calendars or scenario.absences:
+                try:
+                    self.reviewers(scenario, span)
+                except ValueError as exc:
+                    raise ValueError(f"scenario {scenario.name!r}: {exc}") from None
+
+    def reviewers(self, scenario: Scenario, span: UTCInterval) -> tuple[Reviewer, ...]:
+        return materialize_reviewers(
+            dict(self.calendars),
+            dict(self.reviewer_calendars),
+            span=span,
+            overrides=dict(scenario.calendars),
+            absences=dict(scenario.absences),
+        )
+
     def _check_integration(self, scenario: Scenario, workflow: IntegrationWorkflow) -> None:
         """Reject what batches do not model, because ignoring it would change the question without notice."""
         if workflow.pipeline is not None and workflow.pipeline.calendar is not None:
             # A calendar time that does not exist or is ambiguous must fail before anything runs.
-            workflow.pipeline.calendar.materialize(UTCInterval(self.bounds.warmup_start, self.bounds.observation.end))
+            try:
+                workflow.pipeline.calendar.materialize(
+                    UTCInterval(self.bounds.warmup_start, self.bounds.observation.end)
+                )
+            except ValueError as exc:
+                raise ValueError(f"pipeline calendar of scenario {scenario.name!r}: {exc}") from None
         if scenario.bypass is not None or scenario.merge_queue is not None:
             raise ValueError(
                 f"scenario {scenario.name!r} declares a bypass or merge queue outside its integration workflow"
@@ -420,13 +449,7 @@ class ExperimentRun(Iterator[PairedRow]):
                 replication=replication,
                 scenario=scenario.demand,
             )
-            reviewers = materialize_reviewers(
-                dict(experiment.calendars),
-                dict(experiment.reviewer_calendars),
-                span=span,
-                overrides=dict(scenario.calendars),
-                absences=dict(scenario.absences),
-            )
+            reviewers = experiment.reviewers(scenario, span)
             multiplier = 1 if assumption.effort_multiplier is None else assumption.effort_multiplier
             overrides = {override.origin: override for override in assumption.origin_overrides or ()}
             factors = {origin: override.effort_factor for origin, override in overrides.items()}
@@ -434,16 +457,17 @@ class ExperimentRun(Iterator[PairedRow]):
                 "constant", (assumption.service_seconds,)
             )
             try:
-                service = {
-                    proposal.pr_id: distribution.sample(
-                        experiment.root_seed,
-                        replication,
-                        proposal.pr_id,
-                        effort_multiplier=multiplier,
-                        origin_factor=factors.get(proposal.origin, 1),
-                    )
-                    for proposal in schedule.proposals
-                }
+                service = {}
+                for proposal in schedule.proposals:
+                    draw = (experiment.root_seed, replication, proposal.pr_id)
+                    try:
+                        service[proposal.pr_id] = distribution.sample(
+                            *draw, effort_multiplier=multiplier, origin_factor=factors.get(proposal.origin, 1)
+                        )
+                    except ValueError as exc:
+                        # raises without the factor too, unless the factor is the cause
+                        distribution.sample(*draw, effort_multiplier=multiplier)
+                        raise ValueError(f"effort_factor of origin {proposal.origin}: {exc}") from None
                 if scenario.integration is not None:
                     if scenario.demand not in drawn:
                         drawn[scenario.demand] = draw_increments(

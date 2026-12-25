@@ -1325,6 +1325,28 @@ def test_assumption_sets_share_draws_and_their_order_changes_nothing(tmp_path: P
         ("effort_multiplier: 2", '"\\e[2J": 2', "assumptions.0.\\x1b[2J: Extra inputs"),
         ("effort_multiplier: 2", "effort_multiplier: !!bool maybe", "not valid YAML"),
         ("effort_multiplier: 2", "effort: 2", "assumptions.0.effort: Extra inputs are not permitted"),
+        ("effort_multiplier: 2", "effort_multiplier: 1e2", "effort_multiplier: write 100.0 without quotes; YAML reads"),
+        ("effort_multiplier: 2", "effort_multiplier: 1e20", "effort_multiplier: write 1.0e+20 without quotes"),
+        ("effort_multiplier: 2", "effort_multiplier: 1e999", "effort_multiplier: Input should be a valid number"),
+        ("effort_multiplier: 2", "loops: {max_review_visits: '5'}", "max_review_visits: write 5 without quotes"),
+        # A float would round it, and the advice would change the value.
+        ("effort_multiplier: 2", "loops: {max_review_visits: '9007199254740993'}", "write 9007199254740993 without"),
+        ("effort_multiplier: 2", "loops: {max_review_visits: '9007199254740993.0'}", "Input should be a valid integer"),
+        ("effort_multiplier: 2", "loops: {max_review_visits: 2e2}", "max_review_visits: write 200 without quotes"),
+        ("effort_multiplier: 2", "loops: {max_review_visits: 1e23}", "max_review_visits: Input should be a valid int"),
+        ("effort_multiplier: 2", "loops: {max_review_visits: 5e-1}", "max_review_visits: Input should be a valid int"),
+        ("effort_multiplier: 2", "loops: {max_review_visits: 10001}", "Input should be less than or equal to 10000"),
+        ("effort_multiplier: 2", "loops: {max_verification_attempts: 10001}", "less than or equal to 10000"),
+        (
+            "assumptions:",
+            "assumptions: []\nassumptions:",
+            "the key assumptions is set on line 2 and again on line 3; join them or delete one",
+        ),
+        (
+            "effort_multiplier: 2",
+            "origin_overrides: [{origin: ai, effort_factor: 2, effort_factor: 3}]",
+            "the key effort_factor is set on line 5 and again on line 5",
+        ),
         (
             "effort_multiplier: 2",
             "origin_overrides: [{origin: ai, effort_factor: 2}, {origin: ai, first_change_probability: 1}]",
@@ -1363,7 +1385,7 @@ def test_assumption_sets_share_draws_and_their_order_changes_nothing(tmp_path: P
         (
             "effort_multiplier: 2",
             "origin_overrides: [{origin: ai}, {origin: unknown, effort_factor: 1.0e+308}]",
-            "assumptions.0: Value error, active service",
+            "assumptions.0: Value error, effort_factor of origin unknown: active service",
         ),
         ("name: high", "name: low", "assumption names must be unique"),
         ("schema_version: 1", "schema_version: 2", "schema_version must be 1"),
@@ -1447,6 +1469,16 @@ def test_artifacts_written_by_v0_1_1_still_load(tmp_path: Path) -> None:
             "active_service: {kind: constant, seconds: 9}\n"
             "    abandonment: {probability: 1, elapsed_seconds: [5.0e-324]}",
             "abandonment_deadline must be after readiness",
+        ),
+        (
+            "active_service: {kind: lognormal, median_seconds: 1, sigma: 1}\n"
+            "    origin_overrides: [{origin: human, effort_factor: 1.7e+308}]",
+            "effort_factor of origin human: active service",
+        ),
+        # The multiplier is the cause here, so no origin is named.
+        (
+            "active_service: {kind: lognormal, median_seconds: 1, sigma: 1}\n    effort_multiplier: 1.7e+308",
+            "active service",
         ),
     ],
 )
@@ -1823,10 +1855,18 @@ comparisons:
         ("{build_seconds: [1], max_concurrent_builds: yes}", "max_concurrent_builds: Input should be a valid integer"),
         ("{build_seconds: [1], flake_probability: 1.1}", "flake_probability: Input should be less than or equal to 1"),
         ("{build_seconds: [1], max_builds: 0}", "max_builds: Input should be greater"),
+        *(
+            (
+                f"{{build_seconds: [1], {name}: 10001}}",
+                f"merge_queue.{name}: Input should be less than or equal to 10000",
+            )
+            for name in ("max_build_attempts", "max_queue_attempts", "max_builds")
+        ),
+        ("", "merge_queue: Value error, is empty; declare the merge queue, or leave the key merge_queue out"),
         ("{build_seconds: [1], isolation: guess}", "isolation: Input should be 'oracle_isolation' or 'bisect'"),
         (
             "{build_seconds: [1], basis: {builds: proxy}}",
-            "merge_queue.basis.builds.[key]: Input should be 'build_seconds'",
+            "merge_queue.basis.builds: Input should be 'build_seconds'",
         ),
         (
             "{build_seconds: [1], basis: {max_group_size: observed}}",
@@ -2613,11 +2653,25 @@ CURVE = "{input: branch_age_seconds, points: [{at: 1000, value: 1}, {at: 1001, v
             "    friction: {conflicts: {probability: 0.5}}\n",
             "friction acts on the batches of an integration policy, so this scenario also needs integration",
         ),
+        ("2026-09-08", "    integration:\n", "scenarios.0.integration: Value error, is empty; declare the integration"),
+        (
+            "2026-03-30",  # the time falls in the warm-up
+            "    calendars: [{name: duty, timezone: Europe/Berlin, "
+            'windows: [{name: early, weekday: 6, start: "02:30:00", end: "05:00:00"}]}]\n',
+            "scenario 'deployed': duty calendar 'duty' of reviewer 'reviewer': nonexistent local boundary "
+            "2026-03-29T02:30:00 in Europe/Berlin; a time change skips it",
+        ),
+        (
+            "2026-09-08",  # dated absences are checked in every run
+            "    calendars: [{name: duty, timezone: Europe/Berlin, windows: [], "
+            "absences: [{start: 2026-10-25T02:30:00, end: 2026-10-26T00:00:00}]}]\n",
+            "duty calendar 'duty': ambiguous local boundary 2026-10-25T02:30:00 in Europe/Berlin; a time change",
+        ),
         (
             "2026-03-30",  # the time falls in the warm-up
             f"    integration:{SINGLE}    pipeline: {{<<: {{{DEPLOY}}}, trigger: scheduled, "
             'calendar: {timezone: Europe/Berlin, times: [{weekday: 6, at: "02:30:00"}]}}\n',
-            "nonexistent local boundary 2026-03-29T02:30:00 in Europe/Berlin",
+            "pipeline calendar of scenario 'deployed': nonexistent local boundary 2026-03-29T02:30:00 in Europe/Berlin",
         ),
     ],
 )
@@ -2648,7 +2702,8 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
             (
                 f"gate: merge_queue}}, merge_queue: {{build_seconds: [1], {name}: {value}",
                 "",
-                f"merge_queue cannot set {name} with an integration policy, whose batches use {source} with every gate",
+                f"merge_queue cannot set {name} with an integration policy, whose batches use {source} with "
+                "every gate; declare it only there. If << copies it, copy from a queue without it",
             )
             # A value that repeats the default is not ignored either.
             for name, value, source in (
@@ -2659,12 +2714,28 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
             )
         ),
         ("gate: none", "", "integration.gate: Input should be 'direct_verification' or 'merge_queue'"),
-        ("packaging: {rule: bounded}", "", "packaging.bounded.batch_sizes: Field required"),
+        ("packaging: {rule: bounded}", "", "scenarios.0.integration.packaging.batch_sizes: Field required"),
+        (
+            "packaging: {batch_sizes: [3]}",
+            "",
+            "packaging: Value error, needs rule: one_increment_per_batch, or rule: bo",
+        ),
+        (
+            "gate: merge_queue}, merge_queue: {build_seconds: [1], build_seconds: [1]",
+            "",
+            "the key build_seconds is set",
+        ),
+        ("<<: {gate: merge_queue}", "", "the key << is set on line 22 and again on line 22; write one list"),
+        (
+            "packaging: {<<: [{rule: bounded}, {rule: one_increment_per_batch}]}",
+            "",
+            "line 22: more than one mapping after << sets the key rule; set it beside << to choose its value",
+        ),
         (
             "packaging: {rule: bounded, batch_sizes: 3, max_batch_size: 3, batch_age_seconds: [1], "
             "max_batch_age_seconds: 1}",
             "",
-            "packaging.bounded.batch_sizes: Value error, must be a list",
+            "packaging.batch_sizes: Value error, must be a list of whole numbers, such as [3]",
         ),
         (
             "packaging: {rule: bounded, batch_sizes: [3], max_batch_size: 3, batch_age_seconds: [1], "
@@ -2687,15 +2758,20 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
         ("", "origin_overrides: [{origin: ai, effort_factor: 2}]", "assumption set 'base' uses origin_overrides"),
         ("", "origin_overrides: [{origin: ai, repeat_change_probability: 1}]", "'base' uses origin_overrides"),
         ("", "origin_overrides: [{origin: ai, repeat_change_probability: 0}]", None),
+        *(
+            ("", f"\n  - {{name: later, active_service: {{kind: constant, seconds: 1}}, {fields}}}", "set 'later' uses")
+            for fields in ("coordination_seconds: 1", "origin_overrides: [{origin: ai, effort_factor: 2}]")
+        ),
         (f"}}, pipeline: {{{DEPLOY}", "", None),
         ("}, friction: {conflicts: {probability: 0.5}", "", None),
         ("}, friction: {", "", "friction needs retries, conflicts or both"),
+        ("}, friction: {retries: , conflicts: {probability: 0}", "", "friction.retries: Value error, is empty"),
         ("}, friction: {retries: {flake_probability: 0.5}", "", "friction.retries.max_attempts: Field required"),
-        ("}, friction: {conflicts: {probability: 2}", "", "friction.conflicts.probability.value: Input should be less"),
+        ("}, friction: {conflicts: {probability: 2}", "", "friction.conflicts.probability: Input should be less"),
         (
             "}, friction: {conflicts: {probability: 1, delay_seconds: 9}",
             "",
-            "delay_seconds.value: Value error, must be a",
+            "delay_seconds: Value error, must be a list of seconds, such as [600]",
         ),
         (
             "}, friction: {conflicts: {probability: 1, basis: {delay_seconds: proxy}}",
@@ -2710,14 +2786,14 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
         (
             f"}}, friction: {{conflicts: {{probability: {CURVE.replace('1001', '1000')}}}",
             "",
-            "friction.conflicts.probability.curve: Value error, a curve needs at least two points in increasing order",
+            "friction.conflicts.probability: Value error, a curve needs at least two points in increasing order",
         ),
         *(
             (
                 f"}}, friction: {{conflicts: {{probability: {CURVE[:-1]}, fit: {{evidence: study, "
                 f"holdout_status: pass, {dates}}}}}}}",
                 "",
-                f"probability.curve.fit.{wrong}: Value error, must be a date and time",
+                f"probability.fit.{wrong}: Value error, must be a date and time",
             )
             for wrong, dates in (
                 ("training_cutoff", "training_cutoff: 1700000000, holdout_end: 2026-02-01T00:00:00Z"),
@@ -2731,7 +2807,11 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
             "",
             "conflict_probability is a curve over branch_age_seconds, but direct_to_trunk has no branch",
         ),
-        (f"}}, pipeline: {{{DEPLOY}, fix_forward_seconds: null", "", "pipeline.fix_forward_seconds: Input should be"),
+        (
+            f"}}, pipeline: {{<<: {{{DEPLOY}}}, fix_forward_seconds: null",
+            "",
+            "pipeline.fix_forward_seconds: Input should be",
+        ),
         ("}, pipeline: {trigger: per_integration", "", "pipeline.duration_seconds: Field required"),
         (
             f"}}, pipeline: {{{DEPLOY}, cadence_seconds: 60",
@@ -2746,11 +2826,19 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
             )
             for name in ("max_deployment_attempts", "calendar")
         ),
+        *(
+            (
+                f"}}, pipeline: {{<<: {{{DEPLOY}}}, trigger: scheduled, calendar: {{timezone: UTC, "
+                f"times: [{{weekday: 0, at: {at}}}]}}",
+                "",
+                "pipeline.calendar.times.0.at: Value error, write a local time in quotes",
+            )
+            for at in ("15:00", '"15:00:00,5"', '"15:00:00.1234567"')
+        ),
         (
-            f"}}, pipeline: {{<<: {{{DEPLOY}}}, trigger: scheduled, calendar: {{timezone: UTC, "
-            "times: [{weekday: 0, at: 15:00}]}",
+            f"}}, pipeline: {{{DEPLOY}, max_deployment_attempts: 10001",
             "",
-            "pipeline.calendar.times.0.at: Value error, write a local time in quotes",
+            "Input should be less than or equal to 10000",
         ),
     ],
 )

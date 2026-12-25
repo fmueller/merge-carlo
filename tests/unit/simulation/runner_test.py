@@ -284,25 +284,30 @@ def test_stream_memory_is_bounded_by_pair_not_replication_count() -> None:
         ("replications", 0),
         ("replications", -1),
         ("replications", True),
+        ("replications", 10_001),
         ("root_seed", -1),
         ("root_seed", True),
         ("fixed_horizon_seconds", True),
         ("assumptions", ()),
         ("assumptions", (AssumptionSet("a", 1), AssumptionSet("a", 2))),
+        ("assumptions", tuple(AssumptionSet(str(index), 1) for index in range(1_001))),
         ("scenarios", (Scenario("baseline"),)),
         ("scenarios", (Scenario(""),)),
         ("trace_replications", (-1,)),
         ("trace_replications", (2,)),
         ("trace_replications", (True,)),
+        ("trace_replications", (0,) * 1_001),
         ("calendars", (("x", DutyCalendar("UTC", ())), ("x", DutyCalendar("UTC", ())))),
         ("reviewer_calendars", (("r", "duty"), ("r", "duty"))),
+        ("reviewer_calendars", tuple((str(index), "duty") for index in range(10_001))),
         ("scenarios", (Scenario("x", calendars=(("d", DutyCalendar("UTC", ())), ("d", DutyCalendar("UTC", ())))),)),
         ("scenarios", (Scenario("x", absences=(("r", ()), ("r", ()))),)),
     ],
 )
 def test_invalid_experiment(field: str, value: object) -> None:
+    # Without arrivals, no value is rejected only because it would make too much work.
     with pytest.raises(ValueError):
-        replace(experiment(), **{field: value})  # type: ignore[arg-type]
+        replace(replace(experiment(), templates=()), **{field: value})  # type: ignore[arg-type]
 
 
 def test_experiment_accepts_a_zero_root_seed() -> None:
@@ -313,6 +318,11 @@ def test_experiment_bounds_direct_resource_inputs() -> None:
     base = experiment()
     with pytest.raises(ValueError, match="resource limit"):
         replace(base, templates=(WeekTemplate(date(2026, 9, 7), ()),) * 1_001)
+    arrivals = (TemplateArrival(timedelta(0), "a", WorkOrigin.HUMAN),)
+    week = replace(base, assumptions=base.assumptions[:1], scenarios=(), replications=1)
+    replace(week, templates=(WeekTemplate(date(2026, 9, 7), arrivals * 1_000_000),))
+    with pytest.raises(ValueError, match="experiment inputs exceed the resource limit"):
+        replace(week, templates=(WeekTemplate(date(2026, 9, 7), arrivals * 1_000_001),))
     calendars = tuple((str(index), DutyCalendar("UTC", ())) for index in range(1_001))
     with pytest.raises(ValueError, match="scenario inputs exceed the resource limit"):
         replace(base, scenarios=(Scenario("many", calendars=calendars),))

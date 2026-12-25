@@ -49,7 +49,9 @@ class LognormalDuration(_InputModel):
 
 class EmpiricalDuration(_InputModel):
     kind: Literal["empirical"]
-    seconds: tuple[Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)], ...] = Field(min_length=1)
+    seconds: tuple[Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)], ...] = Field(
+        fail_fast=True, min_length=1
+    )
 
 
 type DurationDistribution = Annotated[

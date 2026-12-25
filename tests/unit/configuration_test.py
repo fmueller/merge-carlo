@@ -2,14 +2,21 @@
 
 import hashlib
 import json
+import re
+from datetime import datetime, time
 from pathlib import Path
 
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
+from pydantic import ValidationError
 
+from merge_carlo.calibration import EmpiricalDuration
 from merge_carlo.configuration import (
+    AssumptionConfig,
+    MergeQueueConfig,
+    ScenarioConfig,
     export_schemas,
     load_assumption_config,
     load_scenario_config,
@@ -51,8 +58,8 @@ def test_export_is_deterministic_and_documents_effort_composition(tmp_path: Path
 
     assert (first / "assumptions.schema.json").read_bytes() == (second / "assumptions.schema.json").read_bytes()
     assert {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in first.iterdir()} == {
-        "assumptions.schema.json": "3c3df4bf97052fb303cd05fb2d54c1ef3969ec1b14a3813429afdb2975e7824a",
-        "scenarios.schema.json": "d4b2dd9bb354ab944e51f52eaea360aca1ffb57205e86a3161b219dc247c7b86",
+        "assumptions.schema.json": "4f3e00cd4332dc32a9004914529d866f4394198187f05c494a90406dbd494337",
+        "scenarios.schema.json": "f8c967f25e59e282e475e89f3f24f2c4bba23644e286910f1df990feab6e49ea",
     }
     scenarios = json.loads((first / "scenarios.schema.json").read_text(encoding="utf-8"))
     assert "default" not in scenarios["properties"]["comparisons"]  # an empty list is rejected
@@ -89,6 +96,90 @@ def test_configuration_rejects_unknown_keys_and_unsafe_yaml(loader: object, tmp_
     assert not marker.exists()
 
 
+def test_merges_keep_every_value_and_reject_unclear_ones(tmp_path: Path) -> None:
+    path = tmp_path / "scenarios.yaml"
+
+    def queue(text: str) -> MergeQueueConfig | None:
+        path.write_text(
+            "schema_version: 1\nscenarios:\n"
+            "  - {name: a, merge_queue: &a {build_seconds: [1], max_builds: 5}}\n"
+            "  - {name: b, merge_queue: &b {<<: *a, max_group_size: 2}}\n"
+            f"  - {{name: c, merge_queue: {{{text}}}}}\n",
+            encoding="utf-8",
+        )
+        return load_scenario_config(path).scenarios[2].merge_queue
+
+    assert queue("<<: *b, max_builds: 7") == MergeQueueConfig(build_seconds=(1,), max_builds=7, max_group_size=2)
+    # Both mappings hold the same entries of a, so there is nothing to choose between.
+    assert queue("<<: [*a, *b]") == MergeQueueConfig(build_seconds=(1,), max_builds=5, max_group_size=2)
+    assert queue("<<: [*a, {max_builds: 5}]") == MergeQueueConfig(build_seconds=(1,), max_builds=5)
+    assert queue("max_builds: 7, <<: [*a, {max_builds: 6}]") == MergeQueueConfig(build_seconds=(1,), max_builds=7)
+    for text, message in (
+        ("<<: [*a, {max_builds: 6}]", "line 5: more than one mapping after << sets the key max_builds"),
+        ("<<: 3", "line 5: << needs a mapping or a list of mappings"),
+        ("<<: [*a, 3]", "line 5: << needs a mapping or a list of mappings"),
+        ("? [1] : 2", "line 5: a key must be a single value"),
+        ("on: 1", "line 5: the key on is not text, and every known key is; remove it"),
+        ("build_seconds: [1], '[key]': 1", "scenarios.2.merge_queue.[key]: Extra inputs"),
+        ("build_seconds: [1], basis: {'[key]': proxy}", "scenarios.2.merge_queue.basis.[key]: Input should be"),
+        ("build_seconds: [1], =: 1", "scenarios.2.merge_queue.=: Extra inputs"),
+        (f"{'k' * 600}: 1, {'k' * 600}: 2", "is set on line 5 and again on line 5; join them or delete one"),
+        (", ".join(f"k{i}: 1" for i in range(101)), "the block on line 5 has more than 100 keys"),
+        ("max_builds: " + ":".join(["1"] * 6_000), "line 5: the number is too long; write it without colons"),
+        ("<<: *a, basis: &self {max_builds: *self}", "the block on line 5 contains an alias of itself"),
+    ):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            queue(text)
+
+
+def test_a_set_of_many_numbers_still_loads(tmp_path: Path) -> None:
+    # v0.1.1 accepts a set as a list of numbers.
+    path = tmp_path / "assumptions.yaml"
+    numbers = ", ".join(f"{index}.5" for index in range(101))
+    path.write_text(
+        "schema_version: 1\nassumptions:\n"
+        f"  - {{name: a, active_service: {{kind: empirical, seconds: !!set {{{numbers}}}}}}}\n",
+        encoding="utf-8",
+    )
+    service = load_assumption_config(path).assumptions[0].active_service
+    assert isinstance(service, EmpiricalDuration)
+    assert sorted(service.seconds) == [index + 0.5 for index in range(101)]
+
+
+def test_aliases_cannot_multiply_a_small_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "scenarios.yaml"
+    lists = "".join(f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]\n" for i in range(1, 8))
+    path.write_text("schema_version: 1\na0: &a0 [1]\n" + lists, encoding="utf-8")
+    with pytest.raises(ValueError, match="aliases expand the file to more than 3000000 keys and values"):
+        load_scenario_config(path)
+
+    path.write_text(
+        "schema_version: 1\nscenarios:\n"  # 5: a mapping, its two keys, 1 and a list
+        "  - {name: c, merge_queue: &q {build_seconds: [1, 1]}}\n"  # 9, of which 5 are in the queue
+        "  - {name: d, merge_queue: *q}\n"  # 9
+        "  - {name: e, merge_queue: {<<: *q, max_builds: 2}}\n",  # 11
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 34)
+    load_scenario_config(path)
+    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 33)
+    with pytest.raises(ValueError, match="more than 33 keys and values; repeat shorter blocks, or split the file"):
+        load_scenario_config(path)
+
+
+def test_an_invalid_list_that_aliases_repeat_is_reported_once() -> None:
+    service = {"kind": "empirical", "seconds": ["x"] * 3}
+    sets = [{"name": str(index), "active_service": service} for index in range(3)]
+    absences = [{"reviewer": str(index), "absences": [{"start": "x", "end": "y"}] * 3} for index in range(3)]
+    for model, document in (
+        (AssumptionConfig, {"schema_version": 1, "assumptions": sets}),
+        (ScenarioConfig, {"schema_version": 1, "scenarios": [{"name": str(i), "absences": absences} for i in "ab"]}),
+    ):
+        with pytest.raises(ValidationError) as caught:
+            model.model_validate(document)
+        assert caught.value.error_count() == 3  # of the first entry, and that each list it is in is then too short
+
+
 def test_scenario_rejects_unbounded_additive_demand(tmp_path: Path) -> None:
     path = tmp_path / "scenarios.yaml"
     path.write_text(
@@ -123,11 +214,17 @@ scenarios:
 """,
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="invalid configuration"):
+    with pytest.raises(ValueError, match=r"calendars\.0\.windows\.0\.start: Value error, write a local time in quotes"):
         load_scenario_config(path)
+    text = path.read_text(encoding="utf-8").replace("12:00:00", '"12:00:00"')
+    path.write_text(text.replace("09:00:00+02:00", '"09:00:00,5"'), encoding="utf-8")
+    with pytest.raises(ValueError, match="without an offset"):
+        load_scenario_config(path)
+    # v0.1.1 and its schema accept this window, so version 1 keeps accepting it.
+    path.write_text(text.replace("09:00:00+02:00", '"09:00:00.1234567"'), encoding="utf-8")
+    assert load_scenario_config(path).scenarios[0].calendars[0].windows[0].start == time(9, 0, 0, 123456)
 
-    path.write_text(
-        """schema_version: 1
+    text = """schema_version: 1
 scenarios:
   - name: absent
     absences:
@@ -135,12 +232,17 @@ scenarios:
         absences:
           - start: 2026-01-01T09:00:00+02:00
             end: 2026-01-01T10:00:00+02:00
-""",
-        encoding="utf-8",
-    )
+"""
+    path.write_text(text, encoding="utf-8")
     interval = load_scenario_config(path).scenarios[0].absences[0].absences[0]
 
     LocalAbsence(interval.start, interval.end)
+    for number in ("1700000000", "'1700000000'", "'1.5'"):
+        path.write_text(text.replace("2026-01-01T09:00:00+02:00", number), encoding="utf-8")
+        with pytest.raises(ValueError, match=r"absences\.0\.start: Value error, must be a date and time, such as 2026"):
+            load_scenario_config(path)
+    path.write_text(text.replace("T09:00:00+02:00", "").replace("T10:00:00+02:00", "T10:00:00"), encoding="utf-8")
+    assert load_scenario_config(path).scenarios[0].absences[0].absences[0].start == datetime(2026, 1, 1)
 
 
 def test_export_refuses_nonempty_output_without_changing_it(tmp_path: Path) -> None:
