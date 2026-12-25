@@ -195,7 +195,8 @@ of paired rows. Each row identifies assumption set, replication, and scenario,
 with its matching baseline and measurement-window merge delta. Named assumption
 sets declare assumed effort and an optional effort multiplier, revision loops, overrides by origin,
 abandonment and coordination;
-scenario fields declare demand transforms, calendars, absences and bypass.
+scenario fields declare demand transforms, calendars, absences, bypass, a merge queue and
+an integration policy.
 Baseline is implicit. Immutable tuple inputs and stable IDs preserve common
 random draws; draws are generated on demand rather than stored in a global RNG.
 Warm-up and measurement run continuously from empty over the materialized UTC
@@ -213,6 +214,9 @@ for replication zero, including final PR states and event-boundary accounting.
 These diagnostics are not a full per-transition event log. The runner retains
 only bounded current-run state and count summaries, unless the consumer chooses
 to accumulate rows. Measurement dictionaries are included on each valid row.
+A run with an [integration policy](#integration-measures) differs: it has `batch_metrics`
+instead of `metrics`, no merges and so no merge delta or total, and its diagnostics are an
+`IntegrationResult`.
 The [artifact API](artifacts.md) streams rows and sampled diagnostics, retains
 only scalar values for exact summary quantiles, and renders saved summaries
 without simulation or network access. The persisted report command uses the same
@@ -231,7 +235,8 @@ not learned service targets or safe thresholds.
 `result.metrics` and each runner side's `.metrics` contain `all_work` and
 `new_ready` dictionaries, and [`review_service`](#work-balance-and-reviewer-service).
 A truncated run has none of them (`None`, explained by `engine_truncated`), even if it
-merged earlier work. No full transition trace is needed. Definitions are:
+merged earlier work. A run with an integration policy has `None` in `.metrics` too, and
+`batch_metrics` instead. No full transition trace is needed. Definitions are:
 
 - All-work covers carry-in plus arrivals in `[start, end)`; work resolved
   before start is excluded. New-ready covers only arrivals in that window.
@@ -346,7 +351,8 @@ the window, or when added work delays other pull requests until they are abandon
 is not a probability that an added pull request merges, and not a count of
 issues resolved. It has no value, with one of these reasons:
 
-- `engine_truncated` or `different_units`, when the merge difference has none.
+- `engine_truncated`, `different_units` or `not_a_pull_request_run`, when the merge difference has
+  none.
 - `no_added_arrivals`, when the named run has no more arrivals in the window than the
   run it is compared with, whatever else differs.
 - `unmatched_runs`, when the runs differ in more than additive demand: another
@@ -367,8 +373,9 @@ exceedance and paired runs with more merges. Zero observed events do not imply
 certainty. Paired artifact deltas cover all-work merges, arrivals, open work at the
 end of the window, queue length,
 median first-review and ready-to-merge time, utilization, demanded and consumed
-review service, verification attempts per merge, and two [merge queue
-measures](#merge-queue-measures). A difference between
+review service, verification attempts per merge, two [merge queue
+measures](#merge-queue-measures) and four [integration
+measures](#what-compares-with-a-pull-request-run). A difference between
 two run medians is not the change for any one pull request.
 
 Three kinds of uncertainty stay separate: random workflow variation under fixed
@@ -633,7 +640,8 @@ and verification attempts per merge. The first two have no value when either run
 ## Work increments and batches
 
 `simulation.packaging.package_increments` groups latent work increments into integration
-batches. It is a Python API only. No scenario field, saved file or report uses it yet.
+batches. A scenario declares the rule in its [`integration`
+key](configuration.md#compare-integration-policies).
 [Integration policies](#integration-policies) simulate what happens to a batch after it closes.
 Pull-request runs do not change.
 
@@ -650,7 +658,8 @@ identifier of the increment that opened it.
 increment count, an age or a cadence boundary, whichever comes first:
 
 - **Count and age.** `batch_sizes` and `batch_age_seconds` are equally weighted samples,
-  and `max_batch_size` and `max_batch_age_seconds` cap the drawn value. Both limits are
+  and `max_batch_size` and `max_batch_age_seconds` cap the drawn value. A maximum below every
+  sample therefore makes that limit constant. Both limits are
   drawn once per batch, keyed by replication, the increment that opened it, and purpose
   (`batch-size`, `batch-age`). Scenarios in which the same increment opens a batch share both
   random draws, and so both limits if their samples and maximums are the same. Age counts
@@ -658,8 +667,9 @@ increment count, an age or a cadence boundary, whichever comes first:
   fractional seconds an increment can miss an age limit that it meets on paper.
 - **Cadence.** Boundaries fall at whole multiples of `cadence_seconds` after the run start,
   for all authors. The run start itself is no boundary. `None` means no cadence.
-- **Provenance.** `basis` names the basis of every value and never affects packaging. No
-  value has a default. They are declared inputs; the time a batch stays open is a result.
+- **Provenance.** `basis` names the basis of every value and never affects packaging. In
+  Python no value has a default; a scenario file defaults to no cadence and the basis `assumed`. The values are
+  declared inputs; the time a batch stays open is a result.
 
 At one time, events apply in this order:
 
@@ -685,8 +695,9 @@ arrivals instead.
 ## Integration policies
 
 `simulation.integration.run_integration` takes packaged batches through verification, human
-review and integration into trunk. It is a Python API only, a separate model beside `run_fifo`.
-Integration is neither deployment nor release.
+review and integration into trunk. It is a separate model beside `run_fifo`. Scenario files
+[choose it with `integration`](configuration.md#compare-integration-policies), and a run without
+that key stays a pull-request run. Integration is neither deployment nor release.
 
 An `IntegrationWorkflow` names an integration policy, a packaging rule, a gate and a review
 policy, and optionally a review bypass. Each is chosen separately:
@@ -694,7 +705,8 @@ policy, and optionally a review bypass. Each is chosen separately:
 - **Runs today.** `short_lived_pull_request` and `long_lived_pull_request`, each with
   `direct_verification` and `blocking_review`.
 - **Valid, but not yet supported.** The `merge_queue` gate, `continuous_post_integration_review`
-  and review bypass. `direct_to_trunk` needs one of the last two. `run_integration` rejects these.
+  and review bypass. `direct_to_trunk` needs one of the last two. Scenario files and
+  `run_integration` reject these.
 - **Invalid.** `direct_to_trunk` with blocking review, unless a bypass with eligible fraction one
   and audit fraction zero removes every review; and review bypass with continuous review.
   Creating the workflow fails.
@@ -752,8 +764,10 @@ A batch of one increment behaves like a pull request in `run_fifo` with the same
 
 - After requested changes, a pull request draws its verification again and can fail. A batch
   cannot. Results differ only if both failures and requested changes occur.
-- There is no coordination delay between approval and integration.
-- Probabilities and effort factors for a declared origin do not apply.
+- There is no coordination delay between approval and integration. An experiment rejects an
+  assumption set that declares one together with an integration policy.
+- Probabilities and effort factors for a declared origin do not apply, because a batch can mix
+  origins. An experiment rejects sets that use them, unless they repeat the shared values.
 - An increment stores its deadline as a rounded floating-point number, while `run_fifo` compares
   exact sums. With fractional seconds, when a review or rework ends at almost the same moment as
   the deadline, either model can count the deadline first. One can then integrate or reach a
@@ -761,10 +775,91 @@ A batch of one increment behaves like a pull request in `run_fifo` with the same
 - A pull request that arrives with a revision above one uses that number in its verification
   draws. An increment always starts with its first draw. Generated arrivals have revision one.
 - An arrival at or after the horizon raises `ValueError` instead of being left out.
-- The result has no metrics and does not name work that nobody can review
-  (`no_eligible_reviewer`). Such a batch is only censored.
+- The measures are those [below](#integration-measures), not the dictionaries of a pull-request
+  run.
 
-Trunk breakage is not modeled: a batch verified against an old base always integrates cleanly.
+`no_eligible_reviewer` names each increment that nobody but its author could review after it was
+ready, by the same rule as for pull requests. Trunk breakage is not modeled: a batch verified
+against an old base always integrates cleanly.
+
+### Integration measures
+
+Each run saves these measures once, as `integration.*`, over all work in the measurement window,
+including work that was ready before it starts. An event counts in the window if it happens at or
+after its start and before its end, which is also the horizon.
+
+The first group accounts for every work increment. A pull-request run has these measures too,
+because each pull request is one increment and its merge is its integration.
+
+| Measure | What it covers | Undefined |
+| --- | --- | --- |
+| `open_increments_start` | Increments that were ready before the window and had neither integrated nor been abandoned before it. An increment that integrates exactly when the window starts is still open here. | - |
+| `ready_increments` | Increments that become ready in the window. | - |
+| `integrated_increments` | Increments whose batch integrates in the window, whenever they were ready. | - |
+| `abandoned_increments` | Increments that leave in the window without integrating, before or after their batch closes. | - |
+| `open_increments_end` | Increments that are still open at the horizon, also in a batch that packaging holds open. They are unfinished, neither integrated nor failed. | - |
+| `ready_to_integration_*` | Seconds from the readiness of an increment to the integration of its batch, for each of the `integrated_increments`. It includes the wait until the batch closes. | `no_integrated_increments` |
+
+In every run, `open_increments_start` + `ready_increments` = `integrated_increments` +
+`abandoned_increments` + `open_increments_end`. `replications.jsonl` has the five numbers of every
+run that was not truncated, so you can check this: in `batch_metrics.integration`, or for a
+pull-request run in `metrics.all_work` as `wip_start`, `arrivals`, `merges`, `abandonments` and
+`wip_end`. Runs with the same demand and replication have the same `ready_increments`. A trace lists
+each batch with its increments.
+
+The second group exists only with an integration policy. Its sample is the
+`integrated_batches`: the batches that integrate in the window. Each counts with its whole
+history, also the part before the window. A batch that integrated before the window, closed without
+integrating or is still open gives no sample.
+
+| Measure | What it covers | Undefined |
+| --- | --- | --- |
+| `integrated_batches` | The sample size of this group. | - |
+| `batch_size_*` | Increments that the batch integrates. Those that left before do not count. | `no_integrated_batches` |
+| `batch_age_*` | Seconds from the opening of the batch, when its first increment is ready, until packaging closes it. | `no_integrated_batches` |
+| `branch_lifetime_*` | Seconds from the opening of the batch until it integrates: its age, plus verification, rework, review and all waiting. | `no_integrated_batches` |
+| `open_batches_end` | Batches that are still open at the horizon, in packaging, verification, rework or review. | - |
+
+If the increment that opened a batch leaves while others remain, age and lifetime still count from
+its readiness. A pull-request run gives the reason `no_integration_policy` for this group, and a
+truncated run gives `engine_truncated` for every measure. A count of zero means that
+nothing of that kind happened in the window. A time of zero is a measured value, such as the age of a
+batch that closes with its first increment.
+
+`review_service` and `all_work.review_utilization` have the [same definitions as for pull
+requests](#work-balance-and-reviewer-service). A visit of a batch demands the effort of the
+increments it has when it enters the review queue, also if one leaves later. The other measures of
+`all_work` and `new_ready` describe single pull requests. A run with an integration policy does
+not have them, and gives the reason `not_a_pull_request_run`.
+
+Read the measures with these limits in mind:
+
+- Unfinished work has no time to integration and no lifetime. A growing backlog, or long batches in
+  a short window, can therefore show short times. Read them beside `open_increments_end`.
+- The time from ready to integration weighs every increment equally, and branch lifetime every
+  batch. Of these two, use the first to compare policies.
+- Lifetime ends at integration. It says nothing about deployment, release or conflicts, which
+  are not part of it.
+
+### What compares with a pull-request run
+
+Each comparison saves paired deltas. A run with an integration policy, on either side, has these:
+
+- **Increments** (`integrated_increments`, `open_increments_end`). They compare with any other run,
+  because every run starts from increments and none is dropped or split.
+- **Time from ready to integration** (`ready_to_integration_median`). It compares with any other
+  run, because both sides have one sample per increment. For a pull request it is the
+  ready-to-merge time.
+- **Reviewer time** (`all_work.review_utilization`, and demanded and consumed `review_service`). It
+  compares with any other run, because it describes the reviewers and not the items they review.
+- **Branch lifetime** (`branch_lifetime_median`). It compares only two runs with an integration
+  policy. A pull-request run does not have it.
+
+Counts of pull requests and batches are different units. Their differences are undefined with the
+reason `different_units`, which includes merges, arrivals, open pull requests and the merge
+difference per added arrival. Two runs with an integration policy have no merges to compare
+either, and give `not_a_pull_request_run`. Batch counts are not compared at all: batches of
+different size are different units, and smaller batches would look like more output.
 
 ## Validation
 

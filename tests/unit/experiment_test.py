@@ -1845,3 +1845,313 @@ def test_invalid_queue_values_name_their_field_and_what_is_allowed(tmp_path: Pat
     assert "invalid configuration scenarios.yaml: scenarios.0.merge_queue" in result.output
     assert message in result.output
     assert not (tmp_path / "out").exists()
+
+
+BATCH_SETS = """schema_version: 1
+assumptions:
+  - name: base
+    active_service: {kind: constant, seconds: 300}
+    loops: {verification_seconds: 600}
+"""
+SINGLE = """
+      policy: short_lived_pull_request
+      packaging: {rule: one_increment_per_batch}
+      gate: direct_verification
+      review: blocking_review
+"""
+BATCHES = f"""  - name: short
+    integration: &short{SINGLE}
+  - name: capped
+    integration:
+      <<: *short
+      packaging: {{rule: bounded, batch_sizes: [5, 9], max_batch_size: 1, batch_age_seconds: [90, 100],
+        max_batch_age_seconds: 80}}
+  - name: long
+    integration: &long
+      <<: *short
+      policy: long_lived_pull_request
+      packaging: &packaging
+        rule: bounded
+        batch_sizes: [3]
+        max_batch_size: 4
+        batch_age_seconds: [10000]
+        max_batch_age_seconds: 20000
+        cadence_seconds: 100000000
+        basis: {{batch_sizes: proxy}}
+"""
+
+
+def batch_args(
+    tmp_path: Path, out: Path, scenarios: str, assumptions: str = BATCH_SETS, seconds: tuple[int, ...] = ()
+) -> list[str]:
+    """Return simulate arguments with work ready at these seconds of the run, whose window starts at 86400."""
+    args = simulate_args(tmp_path, out, assumptions)
+    (week,) = model().arrival_templates
+    arrivals = tuple(replace(week.arrivals[0], offset=timedelta(seconds=at)) for at in seconds or (90_000,))
+    write_model(tmp_path / "model.json", replace(model(), arrival_templates=(replace(week, arrivals=arrivals),)))
+    path = tmp_path / "scenarios.yaml"
+    all_day = '{name: monday, weekday: 0, start: "00:00:00", end: "23:59:59"}'
+    path.write_text(
+        path.read_text()
+        .split("scenarios:")[0]
+        .replace('end: "02:00:00"', 'end: "23:59:59"')
+        .replace("      windows:\n", f"      windows:\n        - {all_day}\n")
+        .replace("replications: 2", "replications: 2\n  trace_replications: [1]")
+        + "scenarios:\n"
+        + scenarios
+    )
+    return args
+
+
+def test_integration_policies_save_and_report_the_same_work_in_different_batches(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    declared = """comparisons:
+  - {run: {assumption: base, scenario: long}, compared_with: {assumption: base, scenario: short}}
+  - {run: {assumption: base, scenario: long}, compared_with: {assumption: base, scenario: baseline}}
+"""
+    # Alone, each increment integrates after 900 seconds. The first two do so before the window starts at 86400.
+    ready = (83_400, 85_400, 87_400, 88_400, 172_300)
+    result = CliRunner().invoke(app, batch_args(tmp_path, out, BATCHES + declared, seconds=ready))
+    assert result.exit_code == 0, result.output
+    summary = json.loads((out / "summary.json").read_text())
+    rows = {(row["scenario"], row["metric"]): row for row in summary["rows"]}
+
+    def medians(scenario: str, *names: str) -> list[float | None]:
+        return [rows[scenario, f"integration.{name}"]["summary"]["median"]["value"] for name in names]
+
+    balance = (
+        *("open_increments_start", "ready_increments", "integrated_increments", "abandoned_increments"),
+        *("open_increments_end", "ready_to_integration_median", "ready_to_integration_p95"),
+    )
+    batches = (
+        *("integrated_batches", "batch_size_median", "batch_age_median", "branch_lifetime_median"),
+        "open_batches_end",
+    )
+    # A sampled size or age above its maximum is lowered, so `capped` holds one increment per batch.
+    for scenario in ("baseline", "short", "capped"):
+        assert medians(scenario, *balance) == [0, 3, 2, 0, 1, 900, 900], scenario
+    for scenario in ("short", "capped"):
+        assert medians(scenario, *batches) == [2, 1, 0, 900, 1], scenario
+    # The first batch closes with its third increment at 87400 and integrates at 88900. The next one closes at its
+    # age of 10000 seconds with one increment and integrates at 99300. The last one is still open at the end.
+    # Ready to integration takes 5500, 3500, 1500 and 10900 seconds.
+    assert medians("long", *balance) == [2, 3, 4, 0, 1, 4500, pytest.approx(10_090)]
+    assert medians("long", *batches) == [2, 2, 7000, 8200, 1]
+    assert medians("long", "batch_size_p95", "batch_age_p95", "branch_lifetime_p95") == pytest.approx(
+        [2.9, 9700, 10_630]
+    )
+    # A measure that a run does not have says why, and is never a zero.
+    assert rows["baseline", "integration.branch_lifetime_median"]["undefined_reasons"] == {"no_integration_policy": 2}
+    for metric in ("all_work.merges", "new_ready.arrivals", "all_work.backlog_exceeded", "all_work.merged.total"):
+        assert rows["long", metric]["undefined_reasons"] == {"not_a_pull_request_run": 2}
+    assert rows["long", "merge_queue.builds"]["undefined_reasons"] == {"no_merge_queue": 2}
+    # Review service in the window: 300 seconds for each of four increments.
+    assert rows["long", "review_service.consumed_seconds"]["summary"]["median"]["value"] == 1200
+    assert rows["long", "all_work.review_utilization"]["summary"]["median"]["value"] == 1200 / 86_399
+    assert {count["scenario"]: count["unit"] for count in summary["replication_counts"]} == {
+        "baseline": "pull_request",
+        **dict.fromkeys(("short", "capped", "long"), "batch"),
+    }
+
+    against_pulls, against_short = summary["comparisons"]
+    assert against_pulls["compared_with"]["scenario"] == "baseline"
+    for pair, reason in ((against_pulls, "different_units"), (against_short, "not_a_pull_request_run")):
+        assert pair["absolute"]["defined"] == pair["more_merges"]["trials"] == 0
+        assert pair["undefined_reasons"]["all_work.merges"] == {reason: 2}
+        deltas = {name: stats["median"]["value"] for name, stats in pair["other_measures"].items()}
+        assert deltas["integration.integrated_increments"] == 2
+        assert deltas["integration.open_increments_end"] == 0
+        assert deltas["integration.ready_to_integration_median"] == 3600
+        assert deltas["review_service.consumed_seconds"] == 600
+    assert against_short["other_measures"]["integration.branch_lifetime_median"]["median"]["value"] == 7300
+    assert against_pulls["undefined_reasons"]["integration.branch_lifetime_median"] == {"no_integration_policy": 2}
+
+    resolved = json.loads((out / "resolved-scenarios.json").read_text())["experiment"]["scenarios"]
+    assert resolved[0]["integration"]["packaging"] == {"rule": "one_increment_per_batch"}
+    assert resolved[2]["integration"]["packaging"] == {
+        "rule": "bounded",
+        "batch_sizes": [3],
+        "max_batch_size": 4,
+        "batch_age_seconds": [10_000],
+        "max_batch_age_seconds": 20_000,
+        "cadence_seconds": 100_000_000,
+        "basis": dict.fromkeys(
+            ("max_batch_size", "batch_age_seconds", "max_batch_age_seconds", "cadence_seconds"), "assumed"
+        )
+        | {"batch_sizes": "proxy"},
+    }
+    card = json.loads((out / "model-card.json").read_text())["packaging_provenance"]
+    assert set(card) == {"capped", "long"} and "cadence_seconds" not in card["capped"]
+    assert card["long"] == resolved[2]["integration"]["packaging"]["basis"]
+
+    (tmp_path / "validation.json").write_text(validation("c" * 64).model_dump_json(), encoding="utf-8")
+    # The report needs nothing but the summary and the manifest.
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    for name in ("summary.json", "manifest.json"):
+        (saved / name).write_bytes((out / name).read_bytes())
+    reported = CliRunner().invoke(
+        app,
+        ["report", "--results", str(saved), "--validation", str(tmp_path / "validation.json")]
+        + ["--out", str(tmp_path / "report.md")],
+    )
+    assert reported.exit_code == 0, reported.output
+    report = html.unescape((tmp_path / "report.md").read_text())
+    assert "names for the packaging declared here, and differ in nothing else." in report
+    assert (
+        "| long | long_lived_pull_request | direct_verification | blocking_review | bounded | 3 (maximum 4) | "
+        "10000 (maximum 20000) | 100000000 |"
+    ) in report
+    assert "| capped | short_lived_pull_request | direct_verification | blocking_review | bounded | 1 (maximum 1) | "
+    assert "80 (maximum 80) | none |" in report
+    assert "| short | short_lived_pull_request | direct_verification | blocking_review | one increment per batch |" in (
+        report
+    )
+    assert "| base | long | 2 [2, 2] | 3 [3, 3] | 4 [4, 4] | 0 [0, 0] | 1 [1, 1] | 4500 [4500, 4500] |" in report
+    assert "| base | baseline | 0 [0, 0] | 3 [3, 3] | 2 [2, 2] | 0 [0, 0] | 1 [1, 1] | 900 [900, 900] |" in report
+    assert "| base | long | short | " not in report
+    assert "(increments) | 2 [2, 2]; 2/2 defined | - |" in report
+    assert "It is neither a deployment nor a release." in report
+    assert not re.search(r"deploys|deployed|released", report)
+    # Before every table of these runs, the report says that trunk breakage is missing.
+    assert report.count("Trunk breakage is not modeled: a batch") == 2
+    # Tables of pull requests leave these runs out instead of filling them with nulls.
+    assert "| base | long | all_work" not in report and "not_a_pull_request_run" not in report
+
+
+def test_comparing_a_batch_with_a_merge_queue_shows_both_limitations(tmp_path: Path) -> None:
+    text = f"""  - name: queue
+    merge_queue: {{build_seconds: [600]}}
+  - name: short
+    integration:{SINGLE}comparisons:
+  - {{run: {{assumption: base, scenario: short}}, compared_with: {{assumption: base, scenario: queue}}}}
+"""
+    result = CliRunner().invoke(app, batch_args(tmp_path, tmp_path / "out", text))
+    assert result.exit_code == 0, result.output
+    report = html.unescape((tmp_path / "out" / "report.md").read_text())
+    for heading in ("Integration policies", "Comparisons with an integration policy"):
+        section = report.split(f"### {heading}\n")[1].split("\n#")[0]
+        assert "Trunk breakage is not modeled, with or without a merge queue." in section
+        assert "Trunk breakage is not modeled: a batch" in section
+    assert "| base | short |" not in report.split("### Merge queue\n")[1].split("\n#")[0]
+    # The queue delays the merge by 600 seconds, and the batch has no queue.
+    assert "| base | short | base / queue | integration.ready_to_integration_median (seconds) | -600 " in report
+    assert "No comparison has pull requests on both sides." in report
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "",
+        "    demand: {kind: additive_ai, fraction: 1.5}\n",
+        "    demand: {kind: replacement_ai, fraction: 0.5}\n",
+        "    absences: [{reviewer: reviewer, absences: [{start: 2026-09-07T00:00:00, end: 2026-09-09T00:00:00}]}]\n",
+        "    calendars: [{name: duty, timezone: UTC, windows: "
+        '[{name: tuesday, weekday: 1, start: "00:20:00", end: "00:30:00"}]}]\n',
+    ],
+)
+def test_every_policy_accounts_for_the_same_increments(tmp_path: Path, change: str) -> None:
+    sets = BATCH_SETS.replace(
+        "verification_seconds: 600", "verification_seconds: 600, first_change_probability: 0.5"
+    ) + ("    abandonment: {probability: 0.5, elapsed_seconds: [500, 5000, 50000]}\n")
+    text = (
+        f"  - name: pulls\n{change}  - name: short\n{change}    integration: &short{SINGLE}  - name: long\n{change}"
+        "    integration: {<<: *short, policy: long_lived_pull_request, packaging: {rule: bounded, "
+        "batch_sizes: [2, 3], max_batch_size: 3, batch_age_seconds: [7000], max_batch_age_seconds: 7000}}\n"
+    )
+    out = tmp_path / "out"
+    ready = tuple(80_000 + 700 * index for index in range(18))
+    result = CliRunner().invoke(app, batch_args(tmp_path, out, text, sets, ready))
+    assert result.exit_code == 0, result.output
+    runs, arrivals = {}, {}
+    for row in map(json.loads, (out / "replications.jsonl").open()):
+        counts = row["result"]
+        if counts["batch_metrics"] is None:
+            work = counts["metrics"]["all_work"]
+            balance = [work[key] for key in ("wip_start", "arrivals", "merges", "abandonments", "wip_end")]
+            service = counts["metrics"]["review_service"]
+        else:
+            assert counts["metrics"] is counts["merges"] is None
+            service = counts["batch_metrics"]["review_service"]
+            work = counts["batch_metrics"]["integration"]
+            names = ("open_increments_start", "ready_increments", "integrated_increments", "abandoned_increments")
+            balance = [work[key] for key in (*names, "open_increments_end")]
+        start, arrived, done, left, end = balance
+        assert start + arrived == done + left + end
+        runs[row["scenario"], row["replication"]] = (balance, service, sorted(row["limitations"]))
+        arrivals[row["scenario"], row["replication"]] = arrived
+    for replication in range(2):
+        # One increment per batch behaves like a pull request, so duty, draws and demand must all reach the run.
+        assert runs["short", replication] == runs["pulls", replication]
+        assert arrivals["long", replication] == arrivals["pulls", replication]
+
+    # The trace has the same increments in both policies, and the pull requests with the same deadlines.
+    held = {}
+    for row in map(json.loads, (out / "traces.jsonl").open()):
+        side = row["diagnostics"][1]
+        if "batches" in side:
+            items = [item for batch in side["batches"] for item in batch["increments"] + batch["abandoned"]]
+            held[row["scenario"]] = sorted((i["increment_id"], i["origin"], i["abandonment_deadline"]) for i in items)
+        else:
+            pulls = side["pull_requests"]
+    expected = sorted((p["pr_id"], p["origin"], p["abandonment_deadline"]) for p in pulls)
+    assert held["short"] == held["long"] == expected
+    assert len({deadline for _, _, deadline in expected}) > 2
+
+
+@pytest.mark.parametrize(
+    ("scenario", "assumption", "message"),
+    [
+        ("policy: direct_to_trunk", "", "direct_to_trunk cannot be combined with blocking_review"),
+        (
+            "policy: direct_to_trunk, review: continuous_post_integration_review",
+            "",
+            "continuous_post_integration_review is not yet supported",
+        ),
+        ("gate: merge_queue", "", "merge_queue is not yet supported"),
+        ("gate: none", "", "integration.gate: Input should be 'direct_verification' or 'merge_queue'"),
+        ("packaging: {rule: bounded}", "", "packaging.bounded.batch_sizes: Field required"),
+        (
+            "packaging: {rule: bounded, batch_sizes: 3, max_batch_size: 3, batch_age_seconds: [1], "
+            "max_batch_age_seconds: 1}",
+            "",
+            "packaging.bounded.batch_sizes: Value error, must be a list",
+        ),
+        (
+            "packaging: {rule: bounded, batch_sizes: [3], max_batch_size: 3, batch_age_seconds: [1], "
+            "max_batch_age_seconds: 1, basis: {cadence_seconds: proxy}}",
+            "",
+            "basis names cadence_seconds, which this packaging does not set",
+        ),
+        ("packaging: {rule: weekly}", "", "scenarios.0.integration.packaging: Input tag 'weekly'"),
+        ("}, bypass: {eligible_fraction: 0.5, audit_fraction: 0", "", "review bypass for batches is not yet supported"),
+        (
+            "review: continuous_post_integration_review}, bypass: {eligible_fraction: 1, audit_fraction: 0",
+            "",
+            "review bypass cannot be combined with continuous_post_integration_review",
+        ),
+        (
+            "}, merge_queue: {build_seconds: [1]",
+            "",
+            "merge_queue cannot be combined with the integration gate direct_verification",
+        ),
+        ("", "coordination_seconds: 1", "assumption set 'base' uses coordination_seconds, which is not supported"),
+        ("", "origin_overrides: [{origin: ai, effort_factor: 2}]", "assumption set 'base' uses origin_overrides"),
+        ("", "origin_overrides: [{origin: ai, repeat_change_probability: 1}]", "'base' uses origin_overrides"),
+        ("", "origin_overrides: [{origin: ai, repeat_change_probability: 0}]", None),
+    ],
+)
+def test_unsupported_and_invalid_integration_choices_are_never_ignored(
+    tmp_path: Path, scenario: str, assumption: str, message: str | None
+) -> None:
+    values = "policy: short_lived_pull_request, packaging: {rule: one_increment_per_batch}, gate: direct_verification"
+    text = f"  - {{name: batches, integration: {{<<: {{{values}, review: blocking_review}}, {scenario}}}}}\n"
+    text = text.replace(", }", "}")
+    args = batch_args(tmp_path, tmp_path / "new" / "out", text, BATCH_SETS + f"    {assumption}\n")
+    result = CliRunner().invoke(app, args)
+    if message is None:  # An override that changes nothing is no override.
+        assert result.exit_code == 0, result.output
+        return
+    assert result.exit_code == 2, result.output
+    assert message in result.output
+    assert not (tmp_path / "new").exists()

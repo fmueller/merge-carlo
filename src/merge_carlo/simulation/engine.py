@@ -241,6 +241,24 @@ class ReviewCapacity:
             for reviewer_id, intervals in self.duty.items()
         )
 
+    def duty_within(self, window: MetricWindow) -> Fraction:
+        """Add up the declared duty of all reviewers in the window."""
+        return sum(
+            (
+                max(Fraction(0), min(end, Fraction(window.end)) - max(start, Fraction(window.start)))
+                for intervals in self.duty.values()
+                for start, end in intervals
+            ),
+            Fraction(0),
+        )
+
+    def has_reviewer(self, author_id: str, ready_at: float) -> bool:
+        """Whether anyone but the author has duty after the work is ready."""
+        return any(
+            reviewer_id != author_id and any(end > ready_at for _, end in intervals)
+            for reviewer_id, intervals in self.duty.items()
+        )
+
     def _duty_end(self, reviewer_id: str, at: Fraction) -> Fraction | None:
         return next((end for start, end in self.duty[reviewer_id] if start <= at < end), None)
 
@@ -551,22 +569,13 @@ def run_fifo(
             f"no_eligible_reviewer:{p.pr_id}"
             for p in sorted(states.values(), key=lambda p: p.pr_id)
             if not (bypass is not None and p.bypass_eligible and not p.bypass_audited)
-            and not any(
-                reviewer_id != p.author_id and any(end > p.ready_at for _, end in intervals)
-                for reviewer_id, intervals in capacity.duty.items()
-            )
+            and not capacity.has_reviewer(p.author_id, p.ready_at)
         ),
         engine_truncated,
         float(avoided_seconds),
         meter.finish(
             tuple(states.values()),
-            float(
-                sum(
-                    max(Fraction(0), min(end, Fraction(meter.window.end)) - max(start, Fraction(meter.window.start)))
-                    for intervals in capacity.duty.values()
-                    for start, end in intervals
-                )
-            ),
+            capacity.duty_within(meter.window),
             merge_queue_metrics(queue_log, merge_queue, meter.window)
             if merge_queue is not None and queue_log is not None
             else None,

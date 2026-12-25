@@ -28,7 +28,7 @@ from merge_carlo.reporting import render_report, write_report
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
-from merge_carlo.simulation.engine import Abandonment, OriginOverride, ReviewBypass, RevisionLoops
+from merge_carlo.simulation.engine import Abandonment, OriginOverride, RevisionLoops
 from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.runner import (
     AssumptionSet,
@@ -249,7 +249,6 @@ def _scenario(entry: ScenarioEntryConfig) -> Scenario:
             if entry.demand.kind == "additive_ai"
             else ReplacementAI(entry.demand.fraction)
         )
-    bypass = None if entry.bypass is None else ReviewBypass(entry.bypass.eligible_fraction, entry.bypass.audit_fraction)
     calendars = tuple((calendar.name, _calendar(calendar)) for calendar in entry.calendars)
     absences = tuple(
         (item.reviewer, tuple(LocalAbsence(absence.start, absence.end) for absence in item.absences))
@@ -258,8 +257,15 @@ def _scenario(entry: ScenarioEntryConfig) -> Scenario:
     merge_queue = (
         None if entry.merge_queue is None else MergeQueuePolicy(**entry.merge_queue.model_dump(exclude={"basis"}))
     )
+    integration = entry.integration_workflow()
     return Scenario(
-        entry.name, demand=demand, calendars=calendars, absences=absences, bypass=bypass, merge_queue=merge_queue
+        entry.name,
+        demand=demand,
+        calendars=calendars,
+        absences=absences,
+        bypass=entry.review_bypass() if integration is None else None,
+        merge_queue=merge_queue,
+        integration=integration,
     )
 
 

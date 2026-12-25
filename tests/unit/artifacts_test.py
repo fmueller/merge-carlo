@@ -3,28 +3,28 @@
 import csv
 import hashlib
 import json
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from importlib.metadata import version
 from itertools import permutations
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from merge_carlo.artifacts import Evidence, spreadsheet, write_experiment
-from merge_carlo.reporting import Comparison, Summary, render_report, wilson
+from merge_carlo.reporting import BATCH_MEASURES, Comparison, Summary, render_report, wilson
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateArrival, WeekTemplate
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import OriginOverride, ReviewBypass, RevisionLoops
+from merge_carlo.simulation.integration import IntegrationWorkflow
 from merge_carlo.simulation.merge_queue import MergeQueuePolicy
+from merge_carlo.simulation.packaging import BoundedPackaging, OneIncrementPerBatch, PackagingBasis
 from merge_carlo.simulation.runner import (
     AssumptionSet,
-    CountSummary,
     Experiment,
-    ExperimentRun,
     PairedRuns,
     RunName,
     Scenario,
@@ -32,6 +32,11 @@ from merge_carlo.simulation.runner import (
 from tests.unit.simulation.runner_test import experiment
 
 pytestmark = pytest.mark.unit
+
+
+SINGLE = IntegrationWorkflow(
+    "short_lived_pull_request", OneIncrementPerBatch(), "direct_verification", "blocking_review"
+)
 
 
 def evidence() -> Evidence:
@@ -226,7 +231,10 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     looping = RevisionLoops(verification_failure_probability=0.05, max_verification_attempts=1)
     sets = (AssumptionSet("\u00fc\U0001f600" * 20, 10, looping), AssumptionSet("slow", 10000))
     queued = Scenario("queue\U0001f600" * 20, merge_queue=MergeQueuePolicy((700, 900), max_group_size=10**40))
-    scenarios = (*experiment().scenarios, queued)
+    basis = PackagingBasis("assumed", "assumed", "assumed", "assumed", "assumed")
+    limits = BoundedPackaging((1, 10**40), 10**41, (1 / 3, 1e300 / 3), 1e301 / 3, 10**40, basis)
+    batched = Scenario("batches\U0001f600" * 20, integration=replace(SINGLE, packaging=limits))
+    scenarios = (*experiment().scenarios, queued, batched)
     names = [RunName(item.name, scenario) for item in sets for scenario in ("baseline", *(s.name for s in scenarios))]
     pairs = tuple(PairedRuns(*sides) for sides in permutations(names, 2))
     config = replace(experiment(), assumptions=sets, scenarios=scenarios, replications=10, comparisons=pairs)
@@ -254,7 +262,7 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     with pytest.raises(ValueError, match="1002 runs and 668 comparisons could need more than"):
         write_experiment(replace(experiment(), assumptions=many), evidence(), tmp_path / "new" / "out")
     monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", size - 1)
-    with pytest.raises(ValueError, match="8 runs and 56 comparisons could need more than"):
+    with pytest.raises(ValueError, match="10 runs and 90 comparisons could need more than"):
         write_experiment(config, evidence(), tmp_path / "new" / "out")
     monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", truncated_size - 1)
     with pytest.raises(ValueError, match="6 runs and 6 comparisons could need more than"):
@@ -508,6 +516,8 @@ def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
         "all_work.verification_attempts_per_merge": {"no_merges": 2},
         "merge_queue.enqueue_to_merge_median": {"no_merge_queue": 2},
         "merge_queue.builds_per_merge": {"no_merge_queue": 2},
+        "integration.ready_to_integration_median": {"no_integrated_increments": 2},
+        "integration.branch_lifetime_median": {"no_integration_policy": 2},
         "merges_per_added_arrival": {"no_added_arrivals": 2},
     }
     report = (tmp_path / "out" / "report.md").read_text()
@@ -515,20 +525,13 @@ def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
     assert "| relative delta: zero&#95;baseline: 2 |" in report
 
 
-def test_runs_that_count_different_units_are_never_subtracted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    class BatchRun(ExperimentRun):
-        @property
-        def summaries(self) -> Mapping[tuple[str, str], CountSummary]:
-            return {
-                key: replace(counts, unit="batch") if key[1] == "bypass" else counts
-                for key, counts in super().summaries.items()
-            }
-
-    monkeypatch.setattr("merge_carlo.artifacts.run_experiment", BatchRun)
-    write_experiment(replace(experiment(), assumptions=(AssumptionSet("fast", 10),)), evidence(), tmp_path / "out")
+def test_runs_that_count_different_units_are_never_subtracted(tmp_path: Path) -> None:
+    scenarios = (Scenario("batches", integration=SINGLE), Scenario("load", demand=AdditiveAI(1)))
+    config = replace(experiment(), assumptions=(AssumptionSet("fast", 10),), scenarios=scenarios)
+    write_experiment(config, evidence(), tmp_path / "out")
     data = json.loads((tmp_path / "out" / "summary.json").read_text())
-    bypass, load = data["comparisons"]
-    assert {name for name, reasons in bypass["undefined_reasons"].items() if "different_units" in reasons} == {
+    batches, load = data["comparisons"]
+    assert {name for name, reasons in batches["undefined_reasons"].items() if "different_units" in reasons} == {
         "all_work.merges",
         "all_work.arrivals",
         "all_work.wip_end",
@@ -537,19 +540,58 @@ def test_runs_that_count_different_units_are_never_subtracted(tmp_path: Path, mo
         "merge_queue.builds_per_merge",
         "merges_per_added_arrival",
     }
-    assert bypass["absolute"]["defined"] == bypass["relative"]["defined"] == bypass["more_merges"]["trials"] == 0
-    assert bypass["other_measures"]["all_work.review_utilization"]["defined"] == 2
+    assert batches["absolute"]["defined"] == batches["relative"]["defined"] == batches["more_merges"]["trials"] == 0
+    # One increment per batch behaves like the baseline, so whatever does compare shows no difference.
+    alike = {name: stats["median"]["value"] for name, stats in batches["other_measures"].items() if stats["defined"]}
+    assert alike == dict.fromkeys(BATCH_MEASURES[:3] + BATCH_MEASURES[4:], 0)
     assert load["absolute"]["defined"] == 2
 
     # The reader refuses a count difference between units, whoever wrote it.
     arrivals = {"all_work.arrivals": load["other_measures"]["all_work.arrivals"]}
     for forgery in (
         {"absolute": load["absolute"], "more_merges": load["more_merges"]},
-        {"other_measures": {**bypass["other_measures"], **arrivals}},
+        {"other_measures": {**batches["other_measures"], **arrivals}},
     ):
-        forged = {**data, "comparisons": [{**bypass, "undefined_reasons": {}, **forgery}, load]}
+        forged = {**data, "comparisons": [{**batches, "undefined_reasons": {}, **forgery}, load]}
         with pytest.raises(ValidationError, match="count different units"):
             Summary.model_validate(forged)
+
+
+@pytest.mark.parametrize("outside", [{"bypass": ReviewBypass(1, 0)}, {"merge_queue": MergeQueuePolicy((600,))}])
+def test_a_bypass_or_queue_beside_an_integration_policy_is_not_ignored(outside: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="scenario 'batches' declares a bypass or merge queue outside"):
+        replace(experiment(), scenarios=(Scenario("batches", integration=SINGLE, **outside),))
+
+
+def test_batches_stay_out_of_the_merge_directions_and_backlog(tmp_path: Path) -> None:
+    def pair(assumption: str, scenario: str, other_assumption: str, other: str) -> PairedRuns:
+        return PairedRuns(RunName(assumption, scenario), RunName(other_assumption, other))
+
+    config = replace(
+        experiment(),
+        scenarios=(Scenario("batches", integration=SINGLE), Scenario("load", demand=AdditiveAI(1))),
+        comparisons=(
+            *(pair(name, scenario, name, "baseline") for name in ("fast", "slow") for scenario in ("batches", "load")),
+            pair("slow", "baseline", "fast", "batches"),
+        ),
+    )
+    write_experiment(config, evidence(), tmp_path / "out")
+    summary = Summary.model_validate_json((tmp_path / "out" / "summary.json").read_bytes())
+    reasons = {item.sides: item.undefined_reasons for item in summary.comparisons}
+    # The slow set finishes no review. A measure that the other kind of run lacks still names that first.
+    slow = reasons[("slow", "batches"), ("slow", "baseline")]
+    assert slow["integration.ready_to_integration_median"] == {"no_integrated_increments": 2}
+    assert slow["integration.branch_lifetime_median"] == {"no_integration_policy": 2}
+    crossed = reasons[("slow", "baseline"), ("fast", "batches")]
+    assert crossed["all_work.first_review_median"] == {"not_a_pull_request_run": 2}
+
+    report = (tmp_path / "out" / "report.md").read_text()
+    directions = report.split("### Direction across assumption sets")[1].split("\n## ")[0]
+    assert "| load |" in directions and "| batches |" not in directions
+    assert "Comparisons with an integration policy are not in this table." in directions
+    assert "- slow / load / " in report and "- slow / batches / " not in report
+    compared = report.split("### Comparisons with an integration policy")[1].split("\n#")[0]
+    assert "shows how much the result depends on the assumptions, not the effect of a change" in compared
 
 
 def test_reject_file_and_symlink(tmp_path: Path) -> None:
@@ -631,7 +673,12 @@ def test_scenario_only_truncation_gates_comparison_and_keeps_diagnostics(
     assert comparisons["bypass"].absolute.defined == 2
     replications = [json.loads(line) for line in (out / "replications.jsonl").read_text().splitlines()]
     truncated = next(r for r in replications if r["scenario"] == "load" and r["replication"] == 1)
-    assert truncated["result"] == {"merges": None, "engine_truncated": True, "metrics": None}
+    assert truncated["result"] == {
+        "merges": None,
+        "engine_truncated": True,
+        "metrics": None,
+        "batch_metrics": None,
+    }
     traces = [json.loads(line) for line in (out / "traces.jsonl").read_text().splitlines()]
     diagnostic = next(t for t in traces if t["scenario"] == "load")["diagnostics"][1]
     assert diagnostic["engine_truncated"] is True
@@ -653,16 +700,21 @@ def test_scenario_only_truncation_gates_comparison_and_keeps_diagnostics(
 
 def test_all_truncated_runs_have_undefined_outcomes(tmp_path: Path) -> None:
     loop = AssumptionSet("loop", 10, RevisionLoops(max_review_visits=1, first_change_probability=1))
-    write_experiment(replace(experiment(), assumptions=(loop,), scenarios=()), evidence(), tmp_path / "out")
+    batches = Scenario("batches", integration=SINGLE)
+    write_experiment(replace(experiment(), assumptions=(loop,), scenarios=(batches,)), evidence(), tmp_path / "out")
     summary = Summary.model_validate_json((tmp_path / "out" / "summary.json").read_bytes())
-    assert [(c.scenario, c.usable, c.engine_truncated) for c in summary.replication_counts] == [("baseline", 0, 2)]
+    assert [(c.scenario, c.usable, c.engine_truncated) for c in summary.replication_counts] == [
+        ("baseline", 0, 2),
+        ("batches", 0, 2),
+    ]
+    assert all(row.undefined_reasons == {"engine_truncated": 2} for row in summary.rows)
     assert summary.comparison_incomplete
     assert all(row.summary.defined == 0 and row.summary.median.value is None for row in summary.rows)
     assert all(row.event_probability is None or row.event_probability.trials == 0 for row in summary.rows)
     assert summary.comparisons[0].more_merges.estimate.value is None
     report = render_report(tmp_path / "out")
     assert "| loop | baseline | 2 | 0 | 2 |" in report
-    assert "Policy ranking disabled: 2 of 2 runs engine-truncated" in report
+    assert "Policy ranking disabled: 4 of 4 runs engine-truncated" in report
 
 
 def test_record_dst_elapsed_bounds(tmp_path: Path) -> None:

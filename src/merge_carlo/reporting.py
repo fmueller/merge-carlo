@@ -18,7 +18,8 @@ ONLY_DECLARED_COMPARISONS = "only_declared_comparisons"
 TRUNK_BREAKAGE_NOT_MODELED = "trunk_breakage_not_modeled"
 MERGES_PER_ADDED_ARRIVAL = "merges_per_added_arrival"
 # Measures compared besides merges, and what a difference is in. Counts need the same work unit on both sides.
-COMPARED_MEASURES: dict[str, Literal["count", "seconds", "share"]] = {
+# Increments do not: they are the same unit in every run, because a pull request is one increment.
+COMPARED_MEASURES: dict[str, Literal["count", "increments", "seconds", "share"]] = {
     "all_work.arrivals": "count",
     "all_work.wip_end": "count",
     "all_work.queue_time_average": "count",
@@ -30,7 +31,21 @@ COMPARED_MEASURES: dict[str, Literal["count", "seconds", "share"]] = {
     "all_work.verification_attempts_per_merge": "count",
     "merge_queue.enqueue_to_merge_median": "seconds",
     "merge_queue.builds_per_merge": "count",
+    "integration.integrated_increments": "increments",
+    "integration.open_increments_end": "increments",
+    "integration.ready_to_integration_median": "seconds",
+    "integration.branch_lifetime_median": "seconds",
 }
+# Compared measures that have a value for a run with an integration policy.
+BATCH_MEASURES = (
+    "integration.integrated_increments",
+    "integration.open_increments_end",
+    "integration.ready_to_integration_median",
+    "integration.branch_lifetime_median",
+    "all_work.review_utilization",
+    "review_service.demanded_seconds",
+    "review_service.consumed_seconds",
+)
 
 # Label, saved name without its `_median` or `_p95` ending, and the saved count of its sample.
 CLOCKS = (
@@ -235,6 +250,38 @@ class MergeQueueSettings(Contract):
     build_durations_vary: bool
 
 
+class BoundedPackagingSettings(Contract):
+    """The limits that batches can draw, after the declared maximums."""
+
+    smallest_batch_size: int = Field(ge=1, strict=True)
+    largest_batch_size: int = Field(ge=1, strict=True)
+    max_batch_size: int = Field(ge=1, strict=True)
+    smallest_batch_age_seconds: float = Field(gt=0, allow_inf_nan=False)
+    largest_batch_age_seconds: float = Field(gt=0, allow_inf_nan=False)
+    max_batch_age_seconds: float = Field(gt=0, allow_inf_nan=False)
+    cadence_seconds: int | None = Field(ge=1, strict=True)
+
+    @model_validator(mode="after")
+    def check_limits(self) -> Self:
+        if (
+            not self.smallest_batch_size <= self.largest_batch_size <= self.max_batch_size
+            or not self.smallest_batch_age_seconds <= self.largest_batch_age_seconds <= self.max_batch_age_seconds
+        ):
+            raise ValueError("resolved packaging limits must be ordered and within their maximum")
+        return self
+
+
+class IntegrationSettings(Contract):
+    """What the report says about one scenario's integration; resolved-scenarios.json holds the whole workflow."""
+
+    scenario: str
+    policy: Literal["direct_to_trunk", "short_lived_pull_request", "long_lived_pull_request"]
+    gate: Literal["direct_verification", "merge_queue"]
+    review: Literal["blocking_review", "continuous_post_integration_review"]
+    # None means one increment per batch.
+    packaging: BoundedPackagingSettings | None = None
+
+
 class Summary(Contract):
     evidence: Evidence
     requested_replications: int = Field(gt=0, strict=True)
@@ -247,6 +294,8 @@ class Summary(Contract):
     origin_assumptions: list[OriginAssumptions] | None = None
     # Empty in older files, whose runs had no queue.
     merge_queues: list[MergeQueueSettings] = []
+    # Empty in older files, whose runs had no integration policy.
+    integration_policies: list[IntegrationSettings] = []
 
     @model_validator(mode="after")
     def check_replication_counts(self) -> Self:
@@ -279,6 +328,13 @@ class Summary(Contract):
         if len(set(queued)) != len(queued) or set(queued) - {scenario for _, scenario in usable}:
             raise ValueError("queue settings need one entry per simulated scenario")
         units = {(count.assumption, count.scenario): count.unit for count in self.replication_counts}
+        batched = {item.scenario for item in self.integration_policies}
+        if (
+            len(batched) != len(self.integration_policies)
+            or any((unit == "batch") != (scenario in batched) for (_, scenario), unit in units.items())
+            or batched - {scenario for _, scenario in units}
+        ):
+            raise ValueError("integration settings need one entry per scenario that counts batches")
         for pair in self.comparisons:
             first, second = pair.sides
             counted = [stats for name, stats in pair.other_measures.items() if COMPARED_MEASURES[name] == "count"]
@@ -395,6 +451,21 @@ def _trunk_breakage(summary: Summary) -> str:
     )
 
 
+def _batched(summary: Summary) -> set[str]:
+    return {item.scenario for item in summary.integration_policies}
+
+
+def _pull_request_runs(summary: Summary) -> list[tuple[str, str]]:
+    batched = _batched(summary)
+    return list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario not in batched))
+
+
+def _pull_request_pairs(summary: Summary) -> list[Comparison]:
+    """Return the comparisons in which both runs merge pull requests, so that merges can be compared."""
+    batched = _batched(summary)
+    return [pair for pair in summary.comparisons if not batched & {scenario for _, scenario in pair.sides}]
+
+
 def _review_queue(summary: Summary, measures: str) -> str:
     """Tell the older queue measures apart from the merge queue, in reports that have both."""
     return f"{measures} cover the review queue, not the merge queue. " if summary.merge_queues else ""
@@ -402,11 +473,7 @@ def _review_queue(summary: Summary, measures: str) -> str:
 
 def _clocks(summary: Summary) -> str:
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
-    populations = [
-        (run, level)
-        for run in dict.fromkeys((row.assumption, row.scenario) for row in summary.rows)
-        for level in ("all_work", "new_ready")
-    ]
+    populations = [(run, level) for run in _pull_request_runs(summary) for level in ("all_work", "new_ready")]
     if not populations:
         return ""
 
@@ -485,7 +552,7 @@ def _run_table(
 
 def _workload(summary: Summary) -> str:
     rows = {(row.assumption, row.scenario, row.metric): row.summary for row in summary.rows}
-    runs = dict.fromkeys((row.assumption, row.scenario) for row in summary.rows)
+    runs = _pull_request_runs(summary)
     if not runs:
         return ""
 
@@ -528,6 +595,16 @@ def _workload(summary: Summary) -> str:
     )
 
 
+def _reasoned_cell(rows: dict[tuple[str, str, str], SummaryRow], key: tuple[str, str, str]) -> str:
+    row = rows.get(key)
+    if row is None:
+        return _cell(None)
+    if not row.summary.excluded:
+        return _interval(row.summary)
+    causes = ", ".join(_causes(row.undefined_reasons, row.summary.excluded))
+    return f"{_interval(row.summary)}; undefined in {row.summary.excluded} of {row.summary.total} ({causes})"
+
+
 def _merge_queue(summary: Summary) -> str:
     """Show the queue measures of the runs that have a queue; empty when none has one."""
     if not summary.merge_queues:
@@ -536,17 +613,8 @@ def _merge_queue(summary: Summary) -> str:
     queued = {item.scenario for item in summary.merge_queues}
     runs = dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario in queued)
 
-    def cell(key: tuple[str, str, str]) -> str:
-        row = rows.get(key)
-        if row is None:
-            return _cell(None)
-        if not row.summary.excluded:
-            return _interval(row.summary)
-        causes = ", ".join(_causes(row.undefined_reasons, row.summary.excluded))
-        return f"{_interval(row.summary)}; undefined in {row.summary.excluded} of {row.summary.total} ({causes})"
-
     def table(*columns: tuple[str, str]) -> str:
-        return _run_table(runs, columns, cell)
+        return _run_table(runs, columns, lambda key: _reasoned_cell(rows, key))
 
     return (
         "\n\n### Merge queue\n\n" + _trunk_breakage(summary) + "Only runs with a merge queue have these measures. "
@@ -621,6 +689,147 @@ def _merge_queue(summary: Summary) -> str:
     )
 
 
+# The limitation that belongs beside every measure of an integration policy.
+_BATCH_TRUNK_BREAKAGE = (
+    "Trunk breakage is not modeled: a batch that was verified against an older trunk always integrates cleanly. "
+    "These results do not show that risk, and do not mean that it is absent.\n\n"
+)
+_ACROSS_ASSUMPTION_SETS = (
+    "A comparison between assumption sets shows how much the result depends on the assumptions, not the effect of a "
+    "change. If the scenarios differ too, it mixes both."
+)
+
+
+def _packaging(item: IntegrationSettings) -> str:
+    def exact(value: float) -> str:
+        # Declared limits are shown in full, unlike measured values.
+        return str(value).removesuffix(".0")
+
+    def span(smallest: float, largest: float, maximum: float) -> str:
+        drawn = exact(smallest) if smallest == largest else f"{exact(smallest)} to {exact(largest)}"
+        return f"{drawn} (maximum {exact(maximum)})"
+
+    rule = item.packaging
+    if rule is None:
+        return "one increment per batch | 1 | none | none"
+    size = span(rule.smallest_batch_size, rule.largest_batch_size, rule.max_batch_size)
+    age = span(rule.smallest_batch_age_seconds, rule.largest_batch_age_seconds, rule.max_batch_age_seconds)
+    return f"bounded | {size} | {age} | {'none' if rule.cadence_seconds is None else exact(rule.cadence_seconds)}"
+
+
+def _integration(summary: Summary) -> str:
+    """Show the measures of runs with an integration policy; empty when none has one."""
+    if not summary.integration_policies:
+        return ""
+    rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    runs = list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows))
+    batch_runs = [run for run in runs if run[1] in _batched(summary)]
+
+    def table(shown: list[tuple[str, str]], *columns: tuple[str, str]) -> str:
+        return _run_table(shown, columns, lambda key: _reasoned_cell(rows, key))
+
+    return (
+        "\n\n### Integration policies\n\n"
+        + _trunk_breakage(summary)
+        + _BATCH_TRUNK_BREAKAGE
+        + "These runs package the arriving work into batches. A work increment is one arrival, which is one pull "
+        "request in a run without an integration policy. Integration is the moment a batch reaches trunk in the "
+        "model. It is neither a deployment nor a release.\n\n"
+        "short&#95;lived&#95;pull&#95;request and long&#95;lived&#95;pull&#95;request are names for the packaging "
+        "declared here, and differ in nothing else. With the same packaging they give the same results. The size and "
+        "age limits are the smallest and largest a batch can draw, already lowered to the declared maximum; "
+        "resolved-scenarios&#46;json lists every value. A batch closes at its size, its age or the next cadence "
+        "boundary, whichever comes first. Ages and cadence are in seconds.\n\n"
+        "| Scenario | Integration policy | Gate | Review | Packaging | Batch size limit | Batch age limit | Cadence |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            f"| {markdown(item.scenario)} | {markdown(item.policy)} | {markdown(item.gate)} | "
+            f"{markdown(item.review)} | {_packaging(item)} |"
+            for item in summary.integration_policies
+        )
+        + "\n\nThe next table accounts for every increment seen in the measurement window, also in runs without an "
+        "integration policy. In every run, open at the start plus ready in the window equals integrated plus abandoned "
+        "plus open at the end. The cells give the median [5%, 95%] over the runs where a value is defined, which need "
+        "not add up; replications&#46;jsonl has each run. Time from ready to integration has one sample per integrated "
+        "increment and includes the wait for its batch to close. Increments still open at the end have no such time, "
+        "so a growing backlog can show short times. Times are in seconds.\n\n"
+        + table(
+            runs,
+            ("Open at the start", "integration.open_increments_start"),
+            ("Ready in the window", "integration.ready_increments"),
+            ("Integrated", "integration.integrated_increments"),
+            ("Abandoned", "integration.abandoned_increments"),
+            ("Open at the end", "integration.open_increments_end"),
+            ("Ready to integration, median", "integration.ready_to_integration_median"),
+            ("Ready to integration, p95", "integration.ready_to_integration_p95"),
+        )
+        + "\n\nBatch size, batch age and branch lifetime cover the batches that integrate in the window, with their "
+        "whole history, also before it. Batch size counts the increments that integrate. Batch age runs from the "
+        "readiness of the first increment until packaging closes the batch. Branch lifetime starts at the same moment "
+        "and ends when the batch integrates; it is a result, not an input. Batches open at the end, including those "
+        "that packaging still holds open, have none of the three. Ages and lifetimes are in seconds.\n\n"
+        + table(
+            batch_runs,
+            ("Integrated batches", "integration.integrated_batches"),
+            ("Batch size, median", "integration.batch_size_median"),
+            ("Batch size, p95", "integration.batch_size_p95"),
+            ("Batch age, median", "integration.batch_age_median"),
+            ("Batch age, p95", "integration.batch_age_p95"),
+            ("Branch lifetime, median", "integration.branch_lifetime_median"),
+            ("Branch lifetime, p95", "integration.branch_lifetime_p95"),
+            ("Batches open at the end", "integration.open_batches_end"),
+        )
+        + "\n\nReviewer service has the same meaning as for pull requests. The effort of a batch is the sum over its "
+        "increments at every visit. All columns except utilization are in seconds.\n\n"
+        + table(
+            batch_runs,
+            ("Duty", "review_service.duty_seconds"),
+            ("Utilization", "all_work.review_utilization"),
+            ("Demanded service", "review_service.demanded_seconds"),
+            ("Consumed service", "review_service.consumed_seconds"),
+            ("Service on repeat visits", "review_service.repeat_visit_seconds"),
+        )
+    )
+
+
+def _integration_comparisons(summary: Summary) -> str:
+    batched = _batched(summary)
+    pairs = [pair for pair in summary.comparisons if batched & {scenario for _, scenario in pair.sides}]
+    if not pairs:
+        return ""
+
+    def row(pair: Comparison, measure: str, stats: MetricSummary) -> str:
+        (assumption, scenario), (other_assumption, other) = pair.sides
+        return (
+            f"| {markdown(assumption)} | {markdown(scenario)} | {markdown(other_assumption)} / {markdown(other)} | "
+            f"{markdown(measure)} ({COMPARED_MEASURES[measure]}) | {_range(stats)} | "
+            f"{_undefined(pair, measure, stats.excluded)} |"
+        )
+
+    return (
+        "\n\n### Comparisons with an integration policy\n\n"
+        + _trunk_breakage(summary)
+        + _BATCH_TRUNK_BREAKAGE
+        + "Each delta is the named run minus the run it is compared with, in the same replication and with shared "
+        "random draws. Merges are not compared here, because a batch is not a pull request and batches of another "
+        "size are another unit. Increments and the time to integrate them do compare, also with a run of pull "
+        "requests, because each pull request is one increment and its merge is its integration. Reviewer time "
+        "compares because it describes the reviewers. A difference between two medians is not the change for any one "
+        "increment. More integrated increments or shorter times are results of the declared assumptions, not a "
+        "ranking of policies."
+        + (f" {_ACROSS_ASSUMPTION_SETS}" if any(pair.sides[0][0] != pair.sides[1][0] for pair in pairs) else "")
+        + "\n\n"
+        "| Assumption | Scenario | Compared with | Measure | Paired delta | Undefined pairs |\n"
+        "| --- | --- | --- | --- | --- | --- |\n"
+        + "\n".join(
+            row(pair, measure, pair.other_measures[measure])
+            for pair in pairs
+            for measure in BATCH_MEASURES
+            if measure in pair.other_measures
+        )
+    )
+
+
 def _isolation(rule: str) -> str:
     return markdown(rule) + (" (optimistic bound)" if rule == "oracle_isolation" else "")
 
@@ -663,6 +872,9 @@ def _undefined(pair: Comparison, measure: str, excluded: int) -> str:
 
 
 def _comparisons(summary: Summary) -> str:
+    pairs = _pull_request_pairs(summary)
+    if summary.integration_policies and not pairs:
+        return "No comparison has pull requests on both sides."
     if ONLY_DECLARED_COMPARISONS not in summary.limitations:
         return (
             "| Assumption | Scenario | Paired merge delta | Relative delta | Runs with more merges |\n"
@@ -670,7 +882,7 @@ def _comparisons(summary: Summary) -> str:
             + "\n".join(
                 f"| {markdown(row.assumption)} | {markdown(row.scenario)} | {_range(row.absolute)} | "
                 f"{_range(row.relative)} | {_probability(row.more_merges)} |"
-                for row in summary.comparisons
+                for row in pairs
             )
         )
 
@@ -680,16 +892,14 @@ def _comparisons(summary: Summary) -> str:
 
     return (
         "Only the declared comparisons are shown. Each delta is the named run minus the run it is compared with, "
-        "in the same replication and with shared random draws. A comparison between assumption sets shows how much "
-        "the result depends on the assumptions, not the effect of a change. If the scenarios differ too, it mixes "
-        "both.\n\n"
+        f"in the same replication and with shared random draws. {_ACROSS_ASSUMPTION_SETS}\n\n"
         "| Assumption | Scenario | Compared with | Paired merge delta | Relative delta | Runs with more merges | "
         "Undefined pairs |\n"
         "| --- | --- | --- | --- | --- | --- | --- |\n"
         + "\n".join(
             f"{runs(pair)} {_range(pair.absolute)} | {_range(pair.relative)} | {_probability(pair.more_merges)} | "
             f"{_undefined(pair, pair.measure, pair.absolute.excluded)} |"
-            for pair in summary.comparisons
+            for pair in pairs
         )
         + "\n\nPaired deltas of other measures. "
         + _review_queue(summary, "The all&#95;work queue measures")
@@ -700,15 +910,17 @@ def _comparisons(summary: Summary) -> str:
         + "\n".join(
             f"{runs(pair)} {markdown(measure)} ({COMPARED_MEASURES[measure]}) | {_range(stats)} | "
             f"{_undefined(pair, measure, stats.excluded)} |"
-            for pair in summary.comparisons
+            for pair in pairs
             for measure, stats in pair.other_measures.items()
-            if summary.merge_queues or not measure.startswith("merge_queue.")
+            if not measure.startswith("integration.")
+            and (summary.merge_queues or not measure.startswith("merge_queue."))
         )
     )
 
 
 def _added_arrivals(summary: Summary) -> str:
-    if not summary.comparisons:
+    pairs = _pull_request_pairs(summary)
+    if not pairs:
         return ""
 
     def row(pair: Comparison) -> str:
@@ -734,7 +946,7 @@ def _added_arrivals(summary: Summary) -> str:
         "give the last value.\n\n"
         "| Assumption | Scenario | Compared with | Merge difference | Arrival difference | "
         "Merge difference per added arrival | Undefined pairs |\n"
-        "| --- | --- | --- | --- | --- | --- | --- |\n" + "\n".join(row(pair) for pair in summary.comparisons)
+        "| --- | --- | --- | --- | --- | --- | --- |\n" + "\n".join(row(pair) for pair in pairs)
     )
 
 
@@ -757,7 +969,7 @@ def _directions(summary: Summary) -> str:
     """Compare each pair of scenarios between sets; empty unless several sets ran one."""
     found: dict[tuple[str, str], dict[str, list[str]]] = {}
     mirrored: set[tuple[str, str]] = set()
-    for pair in summary.comparisons:
+    for pair in _pull_request_pairs(summary):
         (assumption, scenario), (other_assumption, other) = pair.sides
         if assumption != other_assumption or scenario == other:
             continue
@@ -810,6 +1022,7 @@ def _directions(summary: Summary) -> str:
             if summary.comparison_incomplete
             else ""
         )
+        + (" Comparisons with an integration policy are not in this table." if summary.integration_policies else "")
         + "\n\n"
         "| Scenario | More merges | Fewer merges | Median unchanged | Undefined |\n"
         "| --- | --- | --- | --- | --- |\n"
@@ -847,6 +1060,7 @@ def render_report(
         summary = summary.model_copy(
             update={"evidence": summary.evidence.model_copy(update={"validation_status": validation_status})}
         )
+    batched = _batched(summary)
     clocked = {f"{name}_{quantile}" for _, name, _ in CLOCKS for quantile in ("median", "p95")}
     label = "SYNTHETIC" if summary.evidence.synthetic else "CONDITIONAL MODEL OUTPUT"
     sections = [
@@ -866,6 +1080,11 @@ def render_report(
         + _trunk_breakage(summary)
         + "Load-response metrics: run-level median [central 90% range], not pooled PR observations. "
         "Undefined runs are excluded explicitly; null is not zero. "
+        + (
+            "The first tables cover pull requests; runs with an integration policy follow under Integration policies. "
+            if summary.integration_policies
+            else ""
+        )
         + _review_queue(summary, "Here, queue and backlog measures")
         + "Review clocks, open work and reviewer service follow in their own tables.\n\n"
         "| Assumption | Scenario | Population.metric | Median [5%, 95%]; defined/requested |\n"
@@ -875,17 +1094,20 @@ def render_report(
             f"{markdown(row.metric)} | {_range(row.summary)} |"
             for row in summary.rows
             if row.metric.split(".", 1)[-1] not in clocked
-            and not row.metric.startswith(("review_service.", "merge_queue."))
+            and not row.metric.startswith(("review_service.", "merge_queue.", "integration."))
+            and row.scenario not in batched
         )
         + _clocks(summary)
         + _workload(summary)
-        + _merge_queue(summary),
+        + _merge_queue(summary)
+        + _integration(summary),
         f"## Uncertainty and robustness — {label}\n\n"
         "Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. "
         "Named assumption sets are not a probability distribution. All probabilities below are conditional "
         "on the model and the named assumption set. More merges is a direction, not a policy recommendation.\n\n"
         + _queue_comparisons(summary)
         + _comparisons(summary)
+        + _integration_comparisons(summary)
         + "\n\n"
         + _review_queue(summary, "The backlog thresholds below")
         + "Backlog threshold exceedance (strictly above the declared threshold):\n\n"
@@ -893,7 +1115,7 @@ def render_report(
             f"- {markdown(row.assumption)} / {markdown(row.scenario)} / {markdown(row.metric)}: "
             f"{_probability(row.event_probability)}"
             for row in summary.rows
-            if row.event_probability is not None
+            if row.event_probability is not None and row.scenario not in batched
         )
         + _added_arrivals(summary)
         + _directions(summary),
@@ -909,6 +1131,11 @@ def render_report(
         + (
             "The FIFO queue is the review queue; some scenarios add a merge queue. Validation replays never use one. "
             if summary.merge_queues
+            else ""
+        )
+        + (
+            "Scenarios with an integration policy take batches through the same checks, review queue and duty. "
+            if summary.integration_policies
             else ""
         )
         + "Latencies are completion-conditioned; read them alongside "

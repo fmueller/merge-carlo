@@ -221,8 +221,8 @@ The section names v0.1 workflow semantics that are not modeled—multiple requir
 approvals, reviewer routing, merge queues, and full branch protection—as
 structural-fit limitations to investigate. They are not measured causes, and
 the report does not silently treat them as favorable zero behavior. This describes the
-historical replay, which never uses a merge queue, even when a scenario in the same report
-declares one.
+historical replay, which never uses a merge queue or an integration policy, even when a scenario
+in the same report declares one.
 
 Too few mature pull requests, too few replay replications, no simulated
 first-review completions, or too many unplaced arrivals produces

@@ -10,6 +10,7 @@ dependencies:
     - T-080-model-the-pipeline-from-integration-to-production
     - T-090-model-verification-retries-and-conflict-delay-for
     - T-091-integrate-batches-through-the-merge-queue-gate
+    - T-110-save-review-queue-length-of-batch-runs
 updated_at: "2026-12-23T19:07:53Z"
 ---
 

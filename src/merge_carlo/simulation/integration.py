@@ -26,6 +26,7 @@ from merge_carlo.simulation.engine import (
     WaitingReview,
     resolve_service,
 )
+from merge_carlo.simulation.metrics import Metric, MetricWindow, ReviewService, median_p95, review_service
 from merge_carlo.simulation.packaging import Batch, PackagingRule, WorkIncrement, package_increments
 from merge_carlo.simulation.randomness import random_stream
 
@@ -66,6 +67,17 @@ class IntegrationWorkflow:
             )
 
 
+def check_supported(workflow: IntegrationWorkflow) -> None:
+    """Raise ValueError for a valid workflow that needs a feature batches do not have yet."""
+    for unsupported, name in (
+        (workflow.gate == "merge_queue", "merge_queue"),
+        (workflow.review == "continuous_post_integration_review", "continuous_post_integration_review"),
+        (workflow.bypass is not None, "review bypass for batches"),
+    ):
+        if unsupported:
+            raise ValueError(f"{name} is not yet supported in integration workflows")
+
+
 class BatchState(StrEnum):
     """Where a batch is. Integrated, closed and censored are terminal."""
 
@@ -102,12 +114,47 @@ class BatchResult:
 
 
 @dataclass(frozen=True, slots=True)
+class IntegrationMetrics:
+    """Work in the window, also if it was ready before; docs/limitations.md defines each field."""
+
+    # Open at the start + ready = integrated + abandoned + open at the end.
+    open_increments_start: int
+    ready_increments: int
+    integrated_increments: int
+    abandoned_increments: int
+    open_increments_end: int
+    # One sample per integrated increment.
+    ready_to_integration_median: Metric
+    ready_to_integration_p95: Metric
+    # Batches that integrate in the window: the sample of the measures below.
+    integrated_batches: int
+    batch_size_median: Metric
+    batch_size_p95: Metric
+    # From the opening of a batch until packaging closes it.
+    batch_age_median: Metric
+    batch_age_p95: Metric
+    # From the opening of a batch until it integrates.
+    branch_lifetime_median: Metric
+    branch_lifetime_p95: Metric
+    open_batches_end: int
+
+
+@dataclass(frozen=True, slots=True)
+class BatchRunMetrics:
+    integration: IntegrationMetrics
+    review_service: ReviewService
+
+
+@dataclass(frozen=True, slots=True)
 class IntegrationResult:
     """Batches in the order of packaging. A truncated run is a diagnostic without a usable outcome."""
 
     batches: tuple[BatchResult, ...]
     reviewers: tuple[ReviewerAccounting, ...]
     engine_truncated: bool
+    limitations: tuple[str, ...] = ()
+    # None without a measurement window and in a truncated run.
+    metrics: BatchRunMetrics | None = None
 
 
 @dataclass(slots=True)
@@ -161,6 +208,41 @@ def draw_increments(
     return tuple(increments)
 
 
+def _measure(
+    increments: tuple[WorkIncrement, ...], batches: tuple[BatchResult, ...], window: MetricWindow
+) -> IntegrationMetrics:
+    """Measure a complete run, whose window ends at the horizon."""
+    ready = [increment.ready_at for increment in increments]
+    integrated = [
+        (result, result.ended_at)
+        for result in batches
+        if result.state is BatchState.INTEGRATED and result.ended_at is not None
+    ]
+    left = [i.abandonment_deadline for b in batches for i in b.abandoned if i.abandonment_deadline is not None]
+    ended = [at for result, at in integrated for _ in result.increments] + left
+    unfinished = [result for result in batches if result.state is BatchState.CENSORED]
+    # Every end is before the horizon.
+    inside = [(result, at) for result, at in integrated if at >= window.start]
+    delays = [at - increment.ready_at for result, at in inside for increment in result.increments]
+
+    def per_batch(values: list[float]) -> tuple[Metric, Metric]:
+        return median_p95(values, "no_integrated_batches")
+
+    return IntegrationMetrics(
+        sum(at < window.start for at in ready) - sum(at < window.start for at in ended),
+        sum(at >= window.start for at in ready),
+        len(delays),
+        sum(at >= window.start for at in left),
+        sum(len(result.increments) for result in unfinished),
+        *median_p95(delays, "no_integrated_increments"),
+        len(inside),
+        *per_batch([float(len(result.increments)) for result, _ in inside]),
+        *per_batch([r.batch.closed_at - r.batch.opened_at for r, _ in inside if r.batch.closed_at is not None]),
+        *per_batch([at - result.batch.opened_at for result, at in inside]),
+        len(unfinished),
+    )
+
+
 def run_integration(
     increments: Iterable[WorkIncrement],
     reviewers: Iterable[Reviewer],
@@ -171,6 +253,7 @@ def run_integration(
     loops: RevisionLoops | None = None,
     root_seed: int = 0,
     replication: int = 0,
+    measurement: MetricWindow | None = None,
 ) -> IntegrationResult:
     """Run pull-request batches with blocking review and direct verification over [0, span.seconds).
 
@@ -180,13 +263,9 @@ def run_integration(
     with another gate, another review policy or a review bypass raises ValueError as not yet
     supported. An increment that is ready at or after the horizon also raises ValueError.
     """
-    for unsupported, name in (
-        (workflow.gate == "merge_queue", "merge_queue"),
-        (workflow.review == "continuous_post_integration_review", "continuous_post_integration_review"),
-        (workflow.bypass is not None, "review bypass for batches"),
-    ):
-        if unsupported:
-            raise ValueError(f"{name} is not yet supported in integration workflows")
+    check_supported(workflow)
+    if measurement is not None and measurement.end != span.seconds:
+        raise ValueError("measurement end must equal the simulation horizon")
     loops = RevisionLoops() if loops is None else loops
     increments = tuple(increments)
     batches = package_increments(
@@ -217,6 +296,9 @@ def run_integration(
         "requested-change": (loops.first_change_probability, loops.repeat_change_probability),
     }
     draws: Counter[tuple[str, str]] = Counter()
+    # Active seconds in the measurement window; a visit is demanded in full when it enters the queue.
+    demanded = 0
+    consumed = repeat_visits = Fraction(0)
     settled: set[tuple[str, str]] = set()
 
     # Verifications and rework by the time they end. A restart or closure leaves a stale entry behind.
@@ -252,7 +334,23 @@ def run_integration(
         return sum(effort[increment.increment_id] for increment in run.members)
 
     def result(*, truncated: bool) -> IntegrationResult:
-        return IntegrationResult(tuple(run.result() for run in runs.values()), capacity.accounting(), truncated)
+        batches = tuple(run.result() for run in runs.values())
+        return IntegrationResult(
+            batches,
+            capacity.accounting(),
+            truncated,
+            tuple(
+                f"no_eligible_reviewer:{increment.increment_id}"
+                for increment in sorted(increments, key=lambda increment: increment.increment_id)
+                if not capacity.has_reviewer(increment.author_id, increment.ready_at)
+            ),
+            None
+            if measurement is None or truncated
+            else BatchRunMetrics(
+                _measure(increments, batches, measurement),
+                review_service(capacity.duty_within(measurement), demanded, consumed, repeat_visits),
+            ),
+        )
 
     previous = Fraction(0)
     while True:
@@ -264,6 +362,11 @@ def run_integration(
             continue
         for batch_id, seconds in capacity.serve(previous, now).items():
             runs[batch_id].active_review += seconds
+            if measurement is not None:
+                # A reviewer works from the start of the interval, which every change of duty begins anew.
+                inside = max(Fraction(0), previous + seconds - max(previous, Fraction(measurement.start)))
+                consumed += inside
+                repeat_visits += inside if runs[batch_id].review_visit_count > 1 else 0
         previous = now
         if now == horizon:
             for run in runs.values():
@@ -308,6 +411,8 @@ def run_integration(
                 else:
                     run.state = BatchState.QUEUED_FOR_REVIEW
                     run.queued_at = float(now)
+                    if measurement is not None and run.queued_at >= measurement.start:
+                        demanded += review_effort(run)
         queue = sorted(
             (run for run in runs.values() if run.state is BatchState.QUEUED_FOR_REVIEW),
             key=lambda run: (run.queued_at, run.batch.batch_id),

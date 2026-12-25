@@ -1,0 +1,98 @@
+# Every number in this file is invented. Replace the batch sizes, the ages, the cadence and the
+# duty with your own before you read anything into the results.
+schema_version: 1
+execution:
+  observation_start: "2026-09-07T00:00:00"
+  horizon_days: 28
+  # Longer than the largest batch age, so that long-lived batches have settled. Not a multiple of the long
+  # cadence, which would close every open long-lived batch just as the measurement starts.
+  warmup_days: 21
+  root_seed: 42
+  replications: 100
+  calendars:
+    - name: review-duty
+      timezone: Europe/Berlin
+      windows:
+        - {name: monday, weekday: 0, start: "09:00:00", end: "12:00:00"}
+        - {name: tuesday, weekday: 1, start: "09:00:00", end: "12:00:00"}
+        - {name: wednesday, weekday: 2, start: "09:00:00", end: "12:00:00"}
+        - {name: thursday, weekday: 3, start: "09:00:00", end: "12:00:00"}
+        - {name: friday, weekday: 4, start: "09:00:00", end: "12:00:00"}
+  reviewers:
+    - {name: reviewer-a, calendar: review-duty}
+    - {name: reviewer-b, calendar: review-duty}
+scenarios:
+  # The baseline simulates every arrival as its own pull request. These scenarios package the same work.
+  - name: short-lived
+    integration: &short
+      policy: short_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 2
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        cadence_seconds: 86400
+        basis: &invented
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+          cadence_seconds: synthetic
+      gate: direct_verification
+      review: blocking_review
+  - name: long-lived
+    integration: &long
+      <<: *short
+      policy: long_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [4, 6, 8]
+        max_batch_size: 8
+        batch_age_seconds: [259200, 604800]
+        max_batch_age_seconds: 604800
+        cadence_seconds: 1209600
+        basis: *invented
+  - name: one-increment
+    integration:
+      <<: *short
+      packaging: {rule: one_increment_per_batch}
+  # Each of these changes something else for both policies.
+  - name: added-demand-short
+    demand: &demand {kind: additive_ai, fraction: 0.25}
+    integration: *short
+  - name: added-demand-long
+    demand: *demand
+    integration: *long
+  - name: monday-only-short
+    calendars: &monday-only
+      - name: review-duty
+        timezone: Europe/Berlin
+        windows:
+          - {name: monday, weekday: 0, start: "09:00:00", end: "12:00:00"}
+    integration: *short
+  - name: monday-only-long
+    calendars: *monday-only
+    integration: *long
+  - name: absence-short
+    absences: &absence
+      - reviewer: reviewer-b
+        absences:
+          - {start: "2026-09-07T00:00:00", end: "2026-09-21T00:00:00"}
+    integration: *short
+  - name: absence-long
+    absences: *absence
+    integration: *long
+comparisons:
+  # One integration policy with another, over the same work.
+  - run: {assumption: base, scenario: short-lived}
+    compared_with: {assumption: base, scenario: long-lived}
+  - run: {assumption: base, scenario: added-demand-short}
+    compared_with: {assumption: base, scenario: added-demand-long}
+  - run: {assumption: base, scenario: monday-only-short}
+    compared_with: {assumption: base, scenario: monday-only-long}
+  - run: {assumption: base, scenario: absence-short}
+    compared_with: {assumption: base, scenario: absence-long}
+  # A policy with the baseline of single pull requests: increments and times compare, merges do not.
+  - run: {assumption: base, scenario: short-lived}
+    compared_with: {assumption: base, scenario: baseline}

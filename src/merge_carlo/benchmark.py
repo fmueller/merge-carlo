@@ -17,6 +17,7 @@ from time import perf_counter
 from merge_carlo import __version__
 from merge_carlo.artifacts import DEPENDENCY_NAMES, Evidence, write_experiment
 from merge_carlo.demo import demo_experiment
+from merge_carlo.simulation.engine import FIFOResult
 from merge_carlo.simulation.runner import Experiment, run_experiment
 
 
@@ -87,6 +88,7 @@ def _engine_events(experiment: Experiment) -> int:
     for row in run_experiment(traced):
         assert row.trace is not None
         baseline, scenario = row.trace
+        assert isinstance(scenario, FIFOResult)
         if (row.assumption_id, row.replication) != previous_baseline:
             events += len(baseline.boundaries)
             previous_baseline = (row.assumption_id, row.replication)

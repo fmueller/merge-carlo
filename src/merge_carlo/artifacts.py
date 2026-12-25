@@ -24,7 +24,9 @@ from merge_carlo.reporting import (
     MODEL_EFFORT_REPLACED,
     ONLY_DECLARED_COMPARISONS,
     TRUNK_BREAKAGE_NOT_MODELED,
+    BoundedPackagingSettings,
     Comparison,
+    IntegrationSettings,
     MergeQueueSettings,
     OriginAssumptions,
     Probability,
@@ -38,6 +40,8 @@ from merge_carlo.reporting import (
 )
 from merge_carlo.reporting import Evidence as Evidence
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
+from merge_carlo.simulation.engine import FIFOResult
+from merge_carlo.simulation.integration import IntegrationMetrics
 from merge_carlo.simulation.metrics import (
     HorizonShare,
     MergeQueueMetrics,
@@ -45,11 +49,14 @@ from merge_carlo.simulation.metrics import (
     MetricDictionary,
     MetricSummary,
     ReviewService,
-    RunMetrics,
     summarize_metrics,
 )
-from merge_carlo.simulation.runner import Experiment, PairedRuns, RunName, Scenario, run_experiment
+from merge_carlo.simulation.packaging import BoundedPackaging
+from merge_carlo.simulation.runner import Experiment, PairedRuns, RunCounts, RunName, Scenario, run_experiment
 
+# Reasons that hold for a whole run. They come before what the other run of a pair lacks, so a measure has at most
+# one reason besides truncation, as _summary_size_bound assumes.
+_RUN_REASONS = ("engine_truncated", "no_merge_queue", "not_a_pull_request_run", "no_integration_policy")
 # "When the model version changes" in docs/artifacts.md says when to raise this.
 MODEL_VERSION = "fifo-v0.1"
 DEPENDENCY_NAMES = ("numpy", "simpy", "pydantic", "httpx", "pyyaml", "typer")
@@ -100,7 +107,7 @@ def spreadsheet(value: str) -> str:
     return "'" + value if value.startswith(("=", "+", "-", "@", "\t", "\r", "\n")) else value
 
 
-def _metrics(dictionary: MetricDictionary | None) -> dict[str, Metric]:
+def _metrics(dictionary: MetricDictionary | None, missing: str) -> dict[str, Metric]:
     values: dict[str, Metric] = {}
     for field in fields(MetricDictionary):
         value = getattr(dictionary, field.name) if dictionary is not None else None
@@ -111,30 +118,70 @@ def _metrics(dictionary: MetricDictionary | None) -> dict[str, Metric]:
         elif isinstance(value, Metric):
             values[field.name] = value
         else:
-            values[field.name] = Metric(value, "engine_truncated" if dictionary is None else None)
+            values[field.name] = Metric(value, missing if dictionary is None else None)
             if dictionary is None and field.name in ("reviewed", "merged"):
                 for count in ("total", "eligible", "excluded"):
-                    values[f"{field.name}.{count}"] = Metric(None, "engine_truncated")
+                    values[f"{field.name}.{count}"] = Metric(None, missing)
     return values
 
 
-def _run_metrics(metrics: RunMetrics | None) -> dict[str, Metric]:
+def _as_increments(work: MetricDictionary) -> dict[str, Metric | float]:
+    """Read pull requests as the work increments they are, so that they compare with batches of the same work."""
+
+    def integrated(delay: Metric) -> Metric:
+        return Metric(None, "no_integrated_increments") if delay.value is None else delay
+
+    return {
+        "open_increments_start": work.wip_start,
+        "ready_increments": work.arrivals,
+        "integrated_increments": work.merges,
+        "abandoned_increments": work.abandonments,
+        "open_increments_end": work.wip_end,
+        "ready_to_integration_median": integrated(work.ready_to_merge_median),
+        "ready_to_integration_p95": integrated(work.ready_to_merge_p95),
+    }
+
+
+def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
     """Name every saved measure of one run; a truncated run has none of them."""
+    metrics, batches = counts.metrics, counts.batch_metrics
+    truncated = "engine_truncated" if counts.engine_truncated else None
     values = {
         f"{level}.{name}": sample
         for level in ("all_work", "new_ready")
-        for name, sample in _metrics(None if metrics is None else getattr(metrics, level)).items()
+        for name, sample in _metrics(
+            None if metrics is None else getattr(metrics, level), truncated or "not_a_pull_request_run"
+        ).items()
     }
-    truncated = "engine_truncated" if metrics is None else None
+    measured: dict[str, dict[str, Metric | float]] = {"review_service": {}, "merge_queue": {}, "integration": {}}
+    if metrics is not None:
+        measured["review_service"] = _fields(metrics.review_service)
+        measured["integration"] = _as_increments(metrics.all_work)
+        if metrics.merge_queue is not None:
+            measured["merge_queue"] = _fields(metrics.merge_queue)
+    if batches is not None:
+        service = batches.review_service
+        measured["review_service"] = _fields(service)
+        measured["integration"] = _fields(batches.integration)
+        # Utilization describes the reviewers, not the pull requests, so it means the same for batches.
+        values["all_work.review_utilization"] = (
+            Metric(service.consumed_seconds / service.duty_seconds)
+            if service.duty_seconds
+            else Metric(None, "no_declared_review_capacity")
+        )
     for group, contract, missing in (
         ("review_service", ReviewService, truncated),
         ("merge_queue", MergeQueueMetrics, truncated or "no_merge_queue"),
+        ("integration", IntegrationMetrics, truncated or "no_integration_policy"),
     ):
-        measured = None if metrics is None else getattr(metrics, group)
         for field in fields(contract):
-            value = Metric(None, missing) if measured is None else getattr(measured, field.name)
+            value = measured[group].get(field.name, Metric(None, missing))
             values[f"{group}.{field.name}"] = value if isinstance(value, Metric) else Metric(value)
     return values
+
+
+def _fields(measures: ReviewService | MergeQueueMetrics | IntegrationMetrics) -> dict[str, Metric | float]:
+    return {field.name: getattr(measures, field.name) for field in fields(measures)}
 
 
 def _paired_runs(experiment: Experiment) -> list[PairedRuns]:
@@ -156,9 +203,8 @@ def _differences(run: list[Metric], other: list[Metric], *, comparable: bool) ->
     deltas = []
     for first, second in zip(run, other, strict=True):
         if first.value is None or second.value is None:
-            # Truncation and a missing queue rule out the pair, whatever the other run lacks.
             reasons = (first.reason, second.reason)
-            common = next((reason for reason in ("engine_truncated", "no_merge_queue") if reason in reasons), None)
+            common = next((reason for reason in _RUN_REASONS if reason in reasons), None)
             deltas.append(Metric(None, common or first.reason or second.reason))
         else:
             deltas.append(Metric(first.value - second.value))
@@ -230,6 +276,36 @@ def _merge_queues(experiment: Experiment) -> list[MergeQueueSettings]:
     ]
 
 
+def _integration_policies(experiment: Experiment) -> list[IntegrationSettings]:
+    """List the limits that packaging draws from, after the declared maximums."""
+    found = []
+    for scenario in sorted(experiment.scenarios, key=lambda scenario: scenario.name):
+        if (workflow := scenario.integration) is None:
+            continue
+        rule = workflow.packaging
+        packaging = None
+        if isinstance(rule, BoundedPackaging):
+            packaging = BoundedPackagingSettings(
+                smallest_batch_size=min(*rule.batch_sizes, rule.max_batch_size),
+                largest_batch_size=min(max(rule.batch_sizes), rule.max_batch_size),
+                max_batch_size=rule.max_batch_size,
+                smallest_batch_age_seconds=min(*rule.batch_age_seconds, rule.max_batch_age_seconds),
+                largest_batch_age_seconds=min(max(rule.batch_age_seconds), rule.max_batch_age_seconds),
+                max_batch_age_seconds=rule.max_batch_age_seconds,
+                cadence_seconds=rule.cadence_seconds,
+            )
+        found.append(
+            IntegrationSettings(
+                scenario=scenario.name,
+                policy=workflow.policy,
+                gate=workflow.gate,
+                review=workflow.review,
+                packaging=packaging,
+            )
+        )
+    return found
+
+
 def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
     """Return a size that summary.json cannot exceed, whatever the runs measure."""
 
@@ -258,7 +334,7 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
             event_probability=probability if metric_name.endswith(".backlog_exceeded") else None,
             undefined_reasons=reasons,
         )
-        for metric_name in _run_metrics(None)
+        for metric_name in _run_metrics(RunCounts(None, True))
     ] + [
         ReplicationCount.model_construct(
             assumption="", scenario="", requested=count, usable=count, engine_truncated=count
@@ -289,11 +365,22 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
         + names([name for side in sides for name in (side.assumption, side.scenario)])
         + sum(
             size(item.model_dump(mode="json"))
-            for item in (*_origin_assumptions(experiment), *_merge_queues(experiment))
+            for item in (
+                *_origin_assumptions(experiment),
+                *_merge_queues(experiment),
+                *_integration_policies(experiment),
+            )
         )
         + size(evidence.model_dump(mode="json"))
         + 10_000  # the remaining keys and the limitation codes
     )
+
+
+def _basis(rule: BoundedPackaging) -> dict[str, str]:
+    basis = asdict(rule.basis)
+    if rule.cadence_seconds is None:
+        del basis["cadence_seconds"]
+    return basis
 
 
 def _bundle(
@@ -311,8 +398,15 @@ def _bundle(
             if assumption[name] is None:
                 del assumption[name]
     for scenario in resolved["scenarios"]:
-        if scenario["merge_queue"] is None:
-            del scenario["merge_queue"]
+        for name in ("merge_queue", "integration"):
+            if scenario[name] is None:
+                del scenario[name]
+        if "integration" in scenario:
+            # One increment per batch has no parameters, so its record would not name the rule.
+            packaging = scenario["integration"]["packaging"]
+            packaging["rule"] = "bounded" if packaging else "one_increment_per_batch"
+            # Bypass is not supported with batches yet; leave it out like every undeclared input.
+            del scenario["integration"]["bypass"]
     if not experiment.comparisons:
         del resolved["comparisons"]
     configuration = {
@@ -362,13 +456,20 @@ def _bundle(
         card["assumption_provenance"] = assumption_provenance
     if merge_queue_provenance:
         card["merge_queue_provenance"] = merge_queue_provenance
+    if packaging_provenance := {
+        scenario.name: _basis(scenario.integration.packaging)
+        for scenario in experiment.scenarios
+        if scenario.integration is not None and isinstance(scenario.integration.packaging, BoundedPackaging)
+    }:
+        card["packaging_provenance"] = packaging_provenance
     _write(stage / "model-card.json", card)
     values: dict[tuple[str, str, str], list[Metric]] = defaultdict(list)
     limitations: set[str] = set() if assumption_provenance is None else {MODEL_EFFORT_REPLACED}
     if experiment.comparisons:
         limitations.add(ONLY_DECLARED_COMPARISONS)
     merge_queues = _merge_queues(experiment)
-    if merge_queues:
+    integration_policies = _integration_policies(experiment)
+    if merge_queues or integration_policies:
         limitations.add(TRUNK_BREAKAGE_NOT_MODELED)
     run = run_experiment(experiment)
     previous_baseline: tuple[str, int] | None = None
@@ -402,7 +503,7 @@ def _bundle(
             for scenario, counts in sides:
                 if counts.engine_truncated:
                     limitations.add("engine_truncated")
-                for name, sample in _run_metrics(counts.metrics).items():
+                for name, sample in _run_metrics(counts).items():
                     values[(row.assumption_id, scenario, name)].append(sample)
             limitations.update(limit.split(":", 1)[0] for limit in row.limitations)
             if row.trace is not None:
@@ -421,6 +522,7 @@ def _bundle(
                                     **({"merge_queue": True} if result.merge_queue is None else {}),
                                 }
                                 for side, result in enumerate(row.trace)
+                                if isinstance(result, FIFOResult)
                             },
                         ),
                     },
@@ -522,6 +624,7 @@ def _bundle(
         comparisons=comparisons,
         origin_assumptions=_origin_assumptions(experiment),
         merge_queues=merge_queues,
+        integration_policies=integration_policies,
     )
     _write(stage / "summary.json", summary.model_dump(mode="json"))
     with (stage / "summary.csv").open("w", encoding="utf-8", newline="") as output:

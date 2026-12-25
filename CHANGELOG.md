@@ -39,8 +39,8 @@ Notable user-facing changes are recorded here using
 - Separate added pull requests from changed review effort. The report shows a work
   balance per run beside queue wait, reviewer duty, utilization, the service that
   visits demand and receive, and the service spent on repeat visits. For each
-  comparison, it also gives the merge difference per added arrival, or the reason why
-  there is none. See
+  comparison of pull-request runs, it also gives the merge difference per added
+  arrival, or the reason why there is none. See
   [added demand and changed effort](docs/configuration.md#cross-added-demand-with-changed-effort).
 - Simulate a merge queue between approval and merge: `merge_queue` in a scenario declares
   group sizes, parallel speculative builds, member failures, merge conflicts, flaky builds
@@ -50,14 +50,17 @@ Notable user-facing changes are recorded here using
   shows the main benefit of a queue, and the report says so. Start from
   [`examples/merge-queue.yaml`](examples/merge-queue.yaml); see
   [add a merge queue](docs/configuration.md#add-a-merge-queue).
-- Simulate short-lived and long-lived pull requests over the same work from Python: group
-  arrivals into batches by increment count, age or a regular cadence, and take each batch
-  through verification, review and integration. The two policies differ only in the batching
-  you declare. Scenario files and reports do not use batches yet. See
-  [work increments and batches](docs/limitations.md#work-increments-and-batches) and
-  [integration policies](docs/limitations.md#integration-policies).
-- See how many checks each merged pull request needed: every run reports verification
-  attempts per merge, and comparisons include it.
+- Compare short-lived with long-lived pull requests over the same work: `integration` in a
+  scenario groups arrivals into batches by count, age or a regular cadence, and takes each batch
+  through verification and review into trunk. The report accounts for every piece of work and shows
+  the resolved limits, the time from ready to integration, batch size and age, branch lifetime and
+  unfinished work. The two policies differ only in the batching you declare. Direct-to-trunk
+  integration, a merge queue, continuous review and review bypass for batches are not supported yet,
+  and trunk breakage is not modeled. Start from
+  [`examples/integration-policies.yaml`](examples/integration-policies.yaml); see
+  [compare integration policies](docs/configuration.md#compare-integration-policies).
+- See how many checks each merged pull request needed: every pull-request run reports
+  verification attempts per merge, and comparisons include it.
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
   same model bundle as the Python API, prints the evidence status and flags, and
   replaces an existing bundle only with `--overwrite`. Coverage, active review
@@ -78,7 +81,7 @@ Notable user-facing changes are recorded here using
 ### Changed
 
 - `simulate` refuses a run before it starts when its saved summary could become too
-  large to read. The limit is about 260 pairs of assumption set and scenario with
+  large to read. The limit is about 230 pairs of assumption set and scenario with
   short names, down from 1,001. Each run and comparison now saves more measures, and the
   check assumes the longest possible values, so it also refuses some runs that would
   have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).

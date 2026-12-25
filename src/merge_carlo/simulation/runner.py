@@ -23,8 +23,17 @@ from merge_carlo.simulation.engine import (
     RevisionLoops,
     run_fifo,
 )
+from merge_carlo.simulation.integration import (
+    BatchRunMetrics,
+    IntegrationResult,
+    IntegrationWorkflow,
+    check_supported,
+    draw_increments,
+    run_integration,
+)
 from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.metrics import MetricWindow, RunMetrics, WorkUnit
+from merge_carlo.simulation.packaging import WorkIncrement
 from merge_carlo.simulation.randomness import random_stream
 
 _MAX_REPLICATIONS = 10_000
@@ -157,7 +166,11 @@ class AssumptionSet:
 
 @dataclass(frozen=True, slots=True)
 class Scenario:
-    """Closed intervention fields; baseline is implicit and cannot be overridden."""
+    """Closed intervention fields; baseline is implicit and cannot be overridden.
+
+    With an integration workflow, arrivals become increments that integrate in batches. The
+    workflow then holds the gate and any review bypass, not the fields for pull requests.
+    """
 
     name: str
     demand: AdditiveAI | ReplacementAI | None = None
@@ -165,6 +178,7 @@ class Scenario:
     absences: tuple[tuple[str, tuple[LocalAbsence, ...]], ...] = ()
     bypass: ReviewBypass | None = None
     merge_queue: MergeQueuePolicy | None = None
+    integration: IntegrationWorkflow | None = None
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -246,6 +260,8 @@ class Experiment:
                 raise ValueError("scenario inputs exceed the resource limit")
             _unique(tuple(name for name, _ in scenario.calendars))
             _unique(tuple(name for name, _ in scenario.absences))
+            if scenario.integration is not None:
+                self._check_integration(scenario, scenario.integration)
         if len(self.trace_replications) > _MAX_TRACE_REPLICATIONS or any(
             type(n) is not int or not 0 <= n < self.replications for n in self.trace_replications
         ):
@@ -261,6 +277,30 @@ class Experiment:
         estimated_work = sum(scenario_arrivals) * weeks * len(self.assumptions) * self.replications
         if estimated_work > _MAX_SIMULATION_WORK:
             raise ValueError("estimated simulation work exceeds the resource limit")
+
+    def _check_integration(self, scenario: Scenario, workflow: IntegrationWorkflow) -> None:
+        """Reject what batches do not model, because ignoring it would change the question without notice."""
+        check_supported(workflow)
+        if scenario.bypass is not None or scenario.merge_queue is not None:
+            raise ValueError(
+                f"scenario {scenario.name!r} declares a bypass or merge queue outside its integration workflow"
+            )
+        for item in self.assumptions:
+            shared = (item.loops.first_change_probability, item.loops.repeat_change_probability)
+            for unsupported, name in (
+                (item.coordination_seconds != 0, "coordination_seconds"),
+                (
+                    any(
+                        override != OriginOverride(override.origin, *shared) for override in item.origin_overrides or ()
+                    ),
+                    "origin_overrides",
+                ),
+            ):
+                if unsupported:
+                    raise ValueError(
+                        f"assumption set {item.name!r} uses {name}, which is not supported with the integration policy "
+                        f"of scenario {scenario.name!r}; simulate that scenario with sets that leave it out"
+                    )
 
     def _check_comparisons(self) -> None:
         if len(self.comparisons) > _MAX_COMPARISONS:
@@ -288,11 +328,15 @@ class Experiment:
 
 @dataclass(frozen=True, slots=True)
 class RunCounts:
-    """Measurement-window merge count; a truncated run has no usable outcome."""
+    """Measurement-window merge count; a truncated run has no usable outcome.
+
+    A run with an integration policy merges no single pull requests: it has `batch_metrics` only.
+    """
 
     merges: int | None
     engine_truncated: bool
     metrics: RunMetrics | None = None
+    batch_metrics: BatchRunMetrics | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,7 +358,7 @@ class PairedRow:
     scenario: RunCounts
     merge_delta: int | None
     limitations: tuple[str, ...]
-    trace: tuple[FIFOResult, FIFOResult] | None
+    trace: tuple[FIFOResult, FIFOResult | IntegrationResult] | None
 
 
 class ExperimentRun(Iterator[PairedRow]):
@@ -341,12 +385,13 @@ class ExperimentRun(Iterator[PairedRow]):
     def __next__(self) -> PairedRow:
         return next(self._rows)
 
-    def _record(self, key: tuple[str, str], counts: RunCounts) -> None:
+    def _record(self, key: tuple[str, str], counts: RunCounts, unit: WorkUnit) -> None:
         old = self._summaries.get(key, CountSummary())
         self._summaries[key] = CountSummary(
             old.valid_replications + (not counts.engine_truncated),
             old.engine_truncated_count + counts.engine_truncated,
             old.merges if counts.merges is None else (old.merges or 0) + counts.merges,
+            unit,
         )
 
     def _iterate(self, experiment: Experiment) -> Iterator[PairedRow]:
@@ -354,9 +399,18 @@ class ExperimentRun(Iterator[PairedRow]):
         scenarios = sorted(experiment.scenarios, key=lambda s: s.name)
         baseline = Scenario("baseline")
 
+        # The increments of one replication by demand, so that every integration scenario packages the same ones.
+        drawn: dict[AdditiveAI | ReplacementAI | None, tuple[WorkIncrement, ...]] = {}
+        window = MetricWindow(
+            experiment.bounds.warmup_seconds,
+            span.seconds,
+            experiment.fixed_horizon_seconds,
+            experiment.backlog_threshold,
+        )
+
         def simulate(
             scenario: Scenario, assumption: AssumptionSet, replication: int
-        ) -> tuple[FIFOResult, RunCounts, tuple[str, ...]]:
+        ) -> tuple[FIFOResult | IntegrationResult, RunCounts, tuple[str, ...]]:
             schedule = generate_proposals(
                 experiment.templates,
                 span=span,
@@ -389,6 +443,30 @@ class ExperimentRun(Iterator[PairedRow]):
                     )
                     for proposal in schedule.proposals
                 }
+                if scenario.integration is not None:
+                    if scenario.demand not in drawn:
+                        drawn[scenario.demand] = draw_increments(
+                            schedule.proposals,
+                            assumption.abandonment,
+                            root_seed=experiment.root_seed,
+                            replication=replication,
+                        )
+                    batches = run_integration(
+                        drawn[scenario.demand],
+                        reviewers,
+                        span=span,
+                        workflow=scenario.integration,
+                        service_seconds=service,
+                        loops=assumption.loops,
+                        root_seed=experiment.root_seed,
+                        replication=replication,
+                        measurement=window,
+                    )
+                    return (
+                        batches,
+                        RunCounts(None, batches.engine_truncated, batch_metrics=batches.metrics),
+                        schedule.limitations + batches.limitations,
+                    )
                 result = run_fifo(
                     schedule.proposals,
                     reviewers,
@@ -401,12 +479,7 @@ class ExperimentRun(Iterator[PairedRow]):
                     coordination_seconds=assumption.coordination_seconds,
                     root_seed=experiment.root_seed,
                     replication=replication,
-                    measurement=MetricWindow(
-                        experiment.bounds.warmup_seconds,
-                        span.seconds,
-                        experiment.fixed_horizon_seconds,
-                        experiment.backlog_threshold,
-                    ),
+                    measurement=window,
                     merge_queue=scenario.merge_queue,
                 )
             except (ValueError, OverflowError) as exc:
@@ -420,14 +493,21 @@ class ExperimentRun(Iterator[PairedRow]):
 
         for assumption in sorted(experiment.assumptions, key=lambda a: a.name):
             for replication in range(experiment.replications):
+                drawn.clear()
                 baseline_result, baseline_counts, baseline_limits = simulate(baseline, assumption, replication)
-                self._record((assumption.name, "baseline"), baseline_counts)
+                assert isinstance(baseline_result, FIFOResult)
+                self._record((assumption.name, "baseline"), baseline_counts, "pull_request")
                 for scenario in scenarios or [baseline]:
+                    result: FIFOResult | IntegrationResult
                     if scenario is baseline:
                         result, counts, limits = baseline_result, baseline_counts, baseline_limits
                     else:
                         result, counts, limits = simulate(scenario, assumption, replication)
-                        self._record((assumption.name, scenario.name), counts)
+                        self._record(
+                            (assumption.name, scenario.name),
+                            counts,
+                            "pull_request" if scenario.integration is None else "batch",
+                        )
                     yield PairedRow(
                         assumption.name,
                         replication,

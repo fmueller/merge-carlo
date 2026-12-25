@@ -47,3 +47,6 @@ The queue module from T-075, the integration model from T-078, `src/merge_carlo/
 - After `retry_exhausted`, the queue draws failure and conflict again for the new attempt, as the Merge Queue section keys
   them by attempt. The spec says that no increment of a batch draws its failure again in that case, so the batch must
   pass in the same outcomes.
+- `merge_queue.builds_per_merge` is a `count` in `COMPARED_MEASURES`, and only a difference in `unit` makes a count
+  undefined. Two batch runs share the unit `batch`, so with this gate the saved delta would compare builds per batch
+  between batches of different sizes. Leave it undefined for batch runs, or compare builds per increment.
