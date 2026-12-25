@@ -1,12 +1,12 @@
 ---
 id: T-078-simulate-integration-policies-over-shared-work
 title: Simulate integration policies over shared work increments
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#integration-policies
 dependencies:
     - T-094-package-shared-work-increments-into-batches
-updated_at: "2026-12-23T19:07:53Z"
+updated_at: "2026-12-25T03:06:30Z"
 ---
 
 # T-078-simulate-integration-policies-over-shared-work Simulate integration policies over shared work increments
@@ -55,3 +55,35 @@ A new module under `src/merge_carlo/simulation/`, reusing `randomness.py`, `cale
   `closed_at` is `None` for a batch that is still open at the horizon, which is censored. A batch with
   `closed_by="abandonment"` has no increments and is never verified. "Closed" in this task is a different state.
 - Two policies can use the same batch identifier for different members. Key shared draws by increment, never by batch.
+- `simulation/integration.py` holds `IntegrationWorkflow`, `draw_increments` and `run_integration`. It is a Python API
+  only. `docs/limitations.md#integration-policies` holds the rules, the draw keys, the order of simultaneous events and
+  the differences from `run_fifo`. `ReviewCapacity` in `engine.py` holds the review-capacity rules for both models.
+- Call `draw_increments` once per replication and give the result to every scenario. Arrivals at or after the horizon
+  raise `ValueError`.
+- The two pull-request policies differ only in their name and in the packaging the caller declares.
+- Readings the spec leaves open:
+  - `direct_to_trunk` with `blocking_review` is valid only with a bypass of eligible fraction one and audit fraction
+    zero. The Review policies section allows that bypass, and the bypass is an exception to blocking review.
+  - An increment that leaves at the moment a verification, review or rework ends leaves first. The verification then
+    restarts, and a review result that it would have drawn does not count.
+  - A verification that restarts takes its full time and is not a new attempt.
+  - If the remaining effort is already covered when an increment leaves a review, the review ends then, also off duty.
+  - An increment that leaves a batch waiting for review changes neither its place nor its verification result.
+  - After rework the batch is reviewed again even if the increment that requested changes has left.
+  - A reworked batch goes to the back of the review queue, and any eligible reviewer can take the next visit.
+  - Verification and rework take the same time for every batch size. T-090 can add friction by size.
+  - The attempt and visit limits apply per batch. As in `run_fifo`, the run is truncated when the next attempt would
+    start, so a horizon before that gives a censored batch.
+  - What is due exactly at the horizon does not happen, and a batch that is still open there is censored.
+- Differences from `run_fifo` for one-increment batches, beyond the one after requested changes: no coordination delay,
+  no origin overrides, rounded deadlines in near-ties with fractional seconds, revisions above one, no metrics and no
+  `no_eligible_reviewer`.
+- A batch emptied while packaging held it open ends `closed` with no verification.
+- `run_fifo` is unchanged: 40,000 random runs after the extraction and 10,000 with the finished engine gave the same
+  results as `90b9291`. Two reviewers repeated this with their own scripts, including the order of random draws.
+- Three second-by-second models, two of them written by reviewers, agreed with `run_integration`. They share the
+  readings above, so they do not confirm those choices. For truncated runs they compare only the truncation.
+- Differential mutation score: `integration` 366/377, `engine` 884/922 with two mutants stopped before they had a
+  result. The surviving `integration` mutants change message texts, default seeds or nothing observable. In `engine`,
+  two survivors let a non-finite or boolean effort per item past the check in `resolve_service`; tests never covered it.
+- 2026-12-25T03:06:30Z: verification pass

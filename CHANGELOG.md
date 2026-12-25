@@ -50,9 +50,12 @@ Notable user-facing changes are recorded here using
   shows the main benefit of a queue, and the report says so. Start from
   [`examples/merge-queue.yaml`](examples/merge-queue.yaml); see
   [add a merge queue](docs/configuration.md#add-a-merge-queue).
-- Group pull-request arrivals into integration batches from Python, by increment count, age
-  or a regular cadence. Runs, scenario files and reports do not use these batches yet. See
-  [work increments and batches](docs/limitations.md#work-increments-and-batches).
+- Simulate short-lived and long-lived pull requests over the same work from Python: group
+  arrivals into batches by increment count, age or a regular cadence, and take each batch
+  through verification, review and integration. The two policies differ only in the batching
+  you declare. Scenario files and reports do not use batches yet. See
+  [work increments and batches](docs/limitations.md#work-increments-and-batches) and
+  [integration policies](docs/limitations.md#integration-policies).
 - See how many checks each merged pull request needed: every run reports verification
   attempts per merge, and comparisons include it.
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
