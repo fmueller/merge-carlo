@@ -8,7 +8,8 @@ Repeated exports from the same application version are byte-identical.
 The matching data-only examples are [`examples/assumptions.yaml`](../examples/assumptions.yaml),
 [`examples/scenarios.yaml`](../examples/scenarios.yaml),
 [`examples/merge-queue.yaml`](../examples/merge-queue.yaml),
-[`examples/integration-policies.yaml`](../examples/integration-policies.yaml) and
+[`examples/integration-policies.yaml`](../examples/integration-policies.yaml),
+[`examples/deployment-pipeline.yaml`](../examples/deployment-pipeline.yaml) and
 [`examples/review-policies.yaml`](../examples/review-policies.yaml) with
 [its assumptions](../examples/review-policies-assumptions.yaml). Configuration is
 limited to one megabyte, loaded with PyYAML's safe loader, and validated by
@@ -192,8 +193,9 @@ Besides merges, each comparison saves paired deltas for arrivals, open work at t
 end of the window, time-average queue length, the medians of first-review and
 ready-to-merge time, review utilization, demanded and consumed review service,
 verification attempts per merge, with a merge queue the median time from enqueue to
-merge and the builds per merge, and four [integration
-measures](limitations.md#what-compares-with-a-pull-request-run).
+merge and the builds per merge, four [integration
+measures](limitations.md#what-compares-with-a-pull-request-run), and five measures of a
+[pipeline](limitations.md#what-compares-with-a-pull-request-run).
 The report shows them when the file has a list. For two pull-request runs it always shows
 the arrival difference beside the merge difference per added arrival, and for a run with an
 integration policy it always shows the measures that compare. A pair is undefined, with
@@ -387,7 +389,7 @@ comparisons:
 
 `policy`, `packaging`, `gate` and `review` are separate choices, and all four are required.
 **`short_lived_pull_request` and `long_lived_pull_request` are only names.** The packaging you
-declare makes the difference; with the same packaging, review and bypass they give the same results. The third policy,
+declare makes the difference; with the same packaging, review, bypass and pipeline they give the same results. The third policy,
 `direct_to_trunk`, has no pull-request branch and needs a [review that does not block
 integration](#choose-when-work-is-reviewed).
 
@@ -418,7 +420,8 @@ Some choices are rejected before anything runs, with a message that names them:
 
 - **Not yet supported.** `gate: merge_queue`.
 - **Invalid.** `direct_to_trunk` with `blocking_review`, unless `bypass` removes every review;
-  `bypass` with continuous review; and `merge_queue` with `gate: direct_verification`.
+  `bypass` with continuous review; `merge_queue` with `gate: direct_verification`; and `pipeline`
+  without `integration`.
 - **Not modeled for batches.** An assumption set with a `coordination_seconds` above zero, or
   with an origin override that changes a value. A file can then not run any scenario with
   `integration` under that set, so use a separate assumptions file. An override that repeats the
@@ -514,11 +517,122 @@ Before you compare review policies:
   The comparison therefore favors review after integration.
 - **A bypass removes review, it does not postpone it.** Bypassed work is never reviewed and is not
   review debt. The results do not say whether leaving it unreviewed is safe.
-- **Integration is neither deployment nor release.**
+- **Integration is neither deployment nor release.** Add a [pipeline](#add-a-deployment-pipeline) to
+  model the way to production.
 
 [Review after integration](limitations.md#review-after-integration) and [review bypass for
 batches](limitations.md#review-bypass-for-batches) give the exact rules, and [measures of review after
 integration](limitations.md#measures-of-review-after-integration) defines what the report shows.
+
+## Add a deployment pipeline
+
+A scenario with `integration` can also take integrated work to production. `pipeline` declares when a
+deployment run starts, how long it takes, how often it fails and how long a failure blocks the next run.
+[`examples/deployment-pipeline.yaml`](../examples/deployment-pipeline.yaml) compares deploying whenever
+integrated work waits with two schedules, and a slower, less reliable pipeline across three integration policies.
+All of its numbers are invented:
+
+```bash
+merge-carlo simulate --model models/repository/model.json \
+  --scenarios examples/deployment-pipeline.yaml --out out/deployment-pipeline
+```
+
+This part of it shows the pattern:
+
+```yaml
+scenarios:
+  - name: small-each
+    integration: &small
+      policy: short_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 3
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        basis:
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+      gate: direct_verification
+      review: blocking_review
+    pipeline: &each
+      trigger: per_integration
+      duration_seconds: [900, 1200, 1800]
+      increment_failure_probability: 0.03
+      flake_probability: 0.05
+      max_run_attempts: 3
+      fix_forward_seconds: 7200
+      basis: &invented-pipeline
+        trigger: synthetic
+        duration_seconds: synthetic
+        increment_failure_probability: synthetic
+        flake_probability: synthetic
+        max_run_attempts: synthetic
+        fix_forward_seconds: synthetic
+  - name: small-daily
+    integration: *small
+    pipeline:
+      <<: *each
+      trigger: scheduled
+      cadence_seconds: 86400
+      basis: {<<: *invented-pipeline, cadence_seconds: synthetic}
+comparisons:
+  - run: {assumption: base, scenario: small-daily}
+    compared_with: {assumption: base, scenario: small-each}
+```
+
+`pipeline` stands beside `integration` and works with every integration policy and review that runs
+today. **A scenario without `integration` cannot have a pipeline**, and is rejected with a message that
+says so. To deploy single pull requests, give the scenario an integration policy with
+`{rule: one_increment_per_batch}`. A pipeline changes nothing about the integration, so two
+scenarios that differ only in it integrate the same work at the same times.
+
+| Key | Allowed | Default |
+| --- | --- | --- |
+| `trigger` | `per_integration` starts a run when integrated work waits and no run or fix-forward delay is in progress. `scheduled` starts one only at declared times. | required |
+| `cadence_seconds` | Whole number from 1; runs can start at multiples of this time after the run start, warm-up included | only with `scheduled` |
+| `calendar` | `timezone` and a list of `times`, each with `weekday` (Monday is 0) and a local time `at` | only with `scheduled` |
+| `duration_seconds` | List of durations of one attempt, zero or more seconds, all equally likely. One value is constant. | required |
+| `increment_failure_probability` | 0 to 1, for each increment | required |
+| `flake_probability` | 0 to 1, for each attempt of a run | required |
+| `max_run_attempts` | Whole number from 1; counts the first attempt of a run and its flaky retries | required |
+| `fix_forward_seconds` | Zero or more seconds after a failed run in which nothing deploys | required |
+| `max_deployment_attempts` | Whole number from 1; safety limit on the attempts that carry one increment | 100 |
+| `basis` | For any key above that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic`. | `assumed` |
+
+`scheduled` needs exactly one of `cadence_seconds` and `calendar`. A calendar looks like this:
+
+```yaml
+trigger: scheduled
+calendar:
+  timezone: Europe/Berlin
+  times:
+    - {weekday: 0, at: "10:00:00"}
+    - {weekday: 3, at: "15:00:00"}
+```
+
+A local time that a daylight-saving change skips or repeats on a date of the run is rejected before
+anything runs, as for duty. A time outside that hour keeps its local hour across the change.
+
+merge-carlo has no default speed or failure rate. `basis` changes no result; `model-card.json` lists it.
+
+Before you compare pipelines:
+
+- **Declare the time of one attempt**, not the time from integration to deployment. That one includes
+  waiting, which the model adds itself. Duration is elapsed time, never effort.
+- **Read the undeployed work first.** Work that has not reached production has no time to deployment, so a
+  blocked pipeline can show short times.
+- **Compare over many replications.** Scenarios share which increments fail. Durations and flakes mostly
+  differ by chance when scenarios group work differently or start runs at other times.
+- **Do not compare run counts or failure rates as output.** A run can carry one increment or twenty, and one
+  that carries more fails more often.
+- **Fix-forward is only a delay.** It is not modeled coding effort. Rollback, runner capacity and feature
+  activation are not modeled either, and reaching production does not mean that users received a change.
+
+[Deployment pipeline](limitations.md#deployment-pipeline) gives the exact rules, and [pipeline
+measures](limitations.md#pipeline-measures) defines what the report shows.
 
 ## Persisted execution
 
@@ -567,7 +681,7 @@ are independent.
    version](artifacts.md#when-the-model-version-changes) changes.
 2. Version 1 stays when you add an optional key or a new allowed value, such as
    another `kind`. Leaving the key out must mean exactly what the file meant before.
-   `comparisons`, `origin_overrides`, `merge_queue` and `integration` are such keys.
+   `comparisons`, `origin_overrides`, `merge_queue`, `integration` and `pipeline` are such keys.
 3. Removing or renaming a key, making one required, or changing a default, unit or
    meaning needs the next version. The loader then accepts both versions and reads
    an older file with its old meaning. It never guesses the version from the keys.

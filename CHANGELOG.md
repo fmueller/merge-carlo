@@ -66,6 +66,14 @@ Notable user-facing changes are recorded here using
   blocking review includes. Start from
   [`examples/review-policies.yaml`](examples/review-policies.yaml); see
   [choose when work is reviewed](docs/configuration.md#choose-when-work-is-reviewed).
+- Follow integrated work to production: `pipeline` in a scenario with `integration` declares when
+  deployments start, how long they take, how often they fail and how long a failure blocks the next one.
+  Runs start when integrated work waits, on a cadence or at weekly local times. The report shows deployed and
+  undeployed work, the time from ready and from integration to deployment, failed runs by reason, the failure
+  rate and the time blocked. No speed or failure rate is built in. Fix-forward is only a delay and not coding
+  effort, and rollback, runner capacity and feature activation are not modeled. Start from
+  [`examples/deployment-pipeline.yaml`](examples/deployment-pipeline.yaml); see
+  [add a deployment pipeline](docs/configuration.md#add-a-deployment-pipeline).
 - See how many checks each merged pull request needed: every pull-request run reports
   verification attempts per merge, and comparisons include it.
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
@@ -88,7 +96,7 @@ Notable user-facing changes are recorded here using
 ### Changed
 
 - `simulate` refuses a run before it starts when its saved summary could become too
-  large to read. The limit is about 210 pairs of assumption set and scenario with
+  large to read. The limit is about 190 pairs of assumption set and scenario with
   short names, down from 1,001. Each run and comparison now saves more measures, and the
   check assumes the longest possible values, so it also refuses some runs that would
   have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).

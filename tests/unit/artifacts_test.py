@@ -14,14 +14,22 @@ import pytest
 from pydantic import ValidationError
 
 from merge_carlo.artifacts import Evidence, spreadsheet, write_experiment
-from merge_carlo.reporting import BATCH_MEASURES, Comparison, Summary, render_report, wilson
+from merge_carlo.reporting import BATCH_MEASURES, PIPELINE_MEASURES, Comparison, Summary, render_report, wilson
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateArrival, WeekTemplate
-from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
+from merge_carlo.simulation.calendars import (
+    DutyCalendar,
+    LocalAbsence,
+    WeeklySchedule,
+    WeeklyTime,
+    WeeklyWindow,
+    materialize_run_bounds,
+)
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import OriginOverride, ReviewBypass, RevisionLoops
 from merge_carlo.simulation.integration import IntegrationWorkflow
 from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.packaging import BoundedPackaging, OneIncrementPerBatch, PackagingBasis
+from merge_carlo.simulation.pipeline import PipelineBasis, PipelinePolicy
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     Experiment,
@@ -237,7 +245,12 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
         "batches\U0001f600" * 20, integration=replace(SINGLE, packaging=limits, bypass=ReviewBypass(1 / 3, 1 / 7))
     )
     direct = replace(SINGLE, policy="direct_to_trunk", review="continuous_post_integration_review")
-    after = Scenario("after\U0001f600" * 20, integration=direct)
+    calendar = WeeklySchedule("America/Argentina/Buenos_Aires", (WeeklyTime(0, time(0)),))
+    sources = PipelineBasis(*("assumed",) * 9)
+    pipeline = PipelinePolicy(
+        "scheduled", (1 / 3, 1e300 / 3), 1 / 3, 1 / 7, 10**40, 1e300 / 7, sources, calendar=calendar
+    )
+    after = Scenario("after\U0001f600" * 20, integration=replace(direct, pipeline=pipeline))
     scenarios = (*experiment().scenarios, queued, batched, after)
     names = [RunName(item.name, scenario) for item in sets for scenario in ("baseline", *(s.name for s in scenarios))]
     pairs = tuple(PairedRuns(*sides) for sides in permutations(names, 2))
@@ -522,6 +535,7 @@ def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
         "merge_queue.builds_per_merge": {"no_merge_queue": 2},
         "integration.ready_to_integration_median": {"no_integrated_increments": 2},
         "integration.branch_lifetime_median": {"no_integration_policy": 2},
+        **dict.fromkeys(PIPELINE_MEASURES, {"no_pipeline": 2}),
         "merges_per_added_arrival": {"no_added_arrivals": 2},
     }
     report = (tmp_path / "out" / "report.md").read_text()

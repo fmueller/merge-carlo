@@ -2152,6 +2152,146 @@ def test_review_after_integration_and_bypass_are_saved_and_reported(tmp_path: Pa
     assert not re.search(r"deploys|deployed|released|(is|are) safe", report)
 
 
+PIPELINES = f"""  - name: plain
+    integration: &single{SINGLE}
+  - name: prompt
+    integration: *single
+    pipeline: &prompt
+      trigger: per_integration
+      duration_seconds: [600]
+      increment_failure_probability: 0
+      flake_probability: 0
+      max_run_attempts: 1
+      fix_forward_seconds: 1000
+      basis: {{duration_seconds: proxy}}
+  - name: scheduled
+    integration: *single
+    pipeline: {{<<: *prompt, trigger: scheduled, cadence_seconds: 43200}}
+  - name: weekly
+    integration: *single
+    pipeline: {{<<: *prompt, trigger: scheduled,
+      calendar: {{timezone: Europe/Berlin, times: [{{weekday: 1, at: "02:00:00"}}]}}}}
+  - name: failing
+    integration: {{<<: *single, policy: direct_to_trunk, review: continuous_post_integration_review}}
+    pipeline: &failing {{<<: *prompt, increment_failure_probability: 1}}
+  - name: truncated
+    integration: *single
+    pipeline: {{<<: *failing, max_deployment_attempts: 1}}
+comparisons:
+  - {{run: {{assumption: base, scenario: scheduled}}, compared_with: {{assumption: base, scenario: prompt}}}}
+  - {{run: {{assumption: base, scenario: failing}}, compared_with: {{assumption: base, scenario: plain}}}}
+  - {{run: {{assumption: base, scenario: plain}}, compared_with: {{assumption: base, scenario: baseline}}}}
+"""
+
+
+def test_pipelines_deploy_the_same_integrations_at_other_times(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    # Each integrates after 600 seconds of verification and 300 of review, at 85800, 86100, 90900 and 172500. The
+    # window is 86400-172800.
+    args = batch_args(tmp_path, out, PIPELINES, seconds=(84_900, 85_100, 90_000, 171_600))
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    summary = json.loads((out / "summary.json").read_text())
+    rows = {(row["scenario"], row["metric"].removeprefix("pipeline.")): row for row in summary["rows"]}
+
+    def medians(scenario: str, *names: str) -> list[float | None]:
+        return [rows[scenario, name]["summary"]["median"]["value"] for name in names]
+
+    balance = (
+        *("undeployed_increments_start", "integration.integrated_increments"),
+        *("deployed_increments", "undeployed_increments_end"),
+    )
+    measures = (
+        *("ready_to_deployment_median", "integration_to_deployment_median", "finished_runs", "run_failure_rate"),
+        *("increments_per_successful_run", "attempts_per_deployed_increment", "blocked_seconds"),
+    )
+    # Runs end at 86400, 87000 and 91500, and the last one would end after the horizon.
+    assert medians("prompt", *balance) == [2, 2, 3, 1]
+    assert medians("prompt", *measures) == [1500, 600, 3, 0, 1, 1, 0]
+    # Runs start at 86400 with two increments and at 129600 with one. Nothing starts at the horizon.
+    assert medians("scheduled", *balance) == [2, 2, 3, 1]
+    assert medians("scheduled", *measures) == [2100, 1200, 2, 0, 1.5, 1, 0]
+    # Tuesday 02:00 in Berlin is midnight UTC, the start of the window.
+    assert medians("weekly", *balance) == [2, 2, 2, 2]
+    # Reviews come after integration, so the first run starts at 85500. Every run fails after 600 seconds and blocks
+    # 1000. Runs 2 to 55 end in the window. The first delay leaves 700 blocked seconds, 53 more last in full, and
+    # the last 300 seconds belong to another.
+    assert medians("failing", *balance) == [2, 2, 0, 4]
+    assert medians("failing", *measures) == [None, None, 54, 1, None, None, 54_000]
+    assert medians("failing", "increment_failure_runs", "retry_exhausted_runs") == [54, 0]
+    for name, reason in (
+        ("integration_to_deployment_p95", "no_deployed_increments"),
+        ("increments_per_successful_run", "no_successful_runs"),
+    ):
+        assert rows["failing", name]["undefined_reasons"] == {reason: 2}
+    # A run without a pipeline gives a reason and never a zero, and the safety limit leaves no outcome at all.
+    saved = [name for scenario, name in rows if scenario == "plain" and rows[scenario, name]["metric"] != name]
+    assert len(saved) == 14
+    for name in saved:
+        assert rows["plain", name]["undefined_reasons"] == rows["baseline", name]["undefined_reasons"]
+        assert rows["plain", name]["undefined_reasons"] == {"no_pipeline": 2}
+        assert rows["truncated", name]["undefined_reasons"] == {"engine_truncated": 2}
+    assert rows["truncated", "integration.integrated_increments"]["undefined_reasons"] == {"engine_truncated": 2}
+    # No pipeline changes anything else that a run measures.
+    others = [name for scenario, name in rows if scenario == "plain" and name not in saved]
+    for name in others:
+        assert rows["plain", name]["summary"] == rows["prompt", name]["summary"] == rows["scheduled", name]["summary"]
+
+    failing, _, scheduled = summary["comparisons"]
+    deltas = {name: stats["median"]["value"] for name, stats in scheduled["other_measures"].items()}
+    assert {name: value for name, value in deltas.items() if name.startswith("pipeline.")} == {
+        "pipeline.deployed_increments": 0,
+        "pipeline.undeployed_increments_end": 0,
+        "pipeline.ready_to_deployment_median": 600,
+        "pipeline.integration_to_deployment_median": 600,
+        "pipeline.blocked_seconds": 0,
+    }
+    assert failing["undefined_reasons"]["pipeline.blocked_seconds"] == {"no_pipeline": 2}
+    # The missing pipeline holds for the whole run, so it comes before what the other run lacks.
+    assert failing["undefined_reasons"]["pipeline.integration_to_deployment_median"] == {"no_pipeline": 2}
+    assert "rollback_runner_capacity_and_activation_not_modeled" in summary["limitations"]
+
+    resolved = json.loads((out / "resolved-scenarios.json").read_text())["experiment"]["scenarios"]
+    assert "pipeline" not in resolved[0]["integration"]
+    weekly = resolved[3]["integration"]["pipeline"]
+    assert weekly["calendar"] == {"timezone": "Europe/Berlin", "times": [{"weekday": 1, "at": "02:00:00"}]}
+    card = json.loads((out / "model-card.json").read_text())["pipeline_provenance"]
+    assert set(card) == {"prompt", "scheduled", "weekly", "failing", "truncated"}
+    assert card["weekly"] == {name: basis for name, basis in weekly["basis"].items() if name != "cadence_seconds"}
+    assert {name for name, basis in card["weekly"].items() if basis != "assumed"} == {"duration_seconds"}
+    assert not {"cadence_seconds", "calendar"} & card["prompt"].keys()
+    traces = {row["scenario"]: row["diagnostics"][1] for row in map(json.loads, (out / "traces.jsonl").open())}
+    assert "pipeline" not in traces["plain"]
+    assert [run["ended_at"] for run in traces["prompt"]["pipeline"]["runs"]] == [86_400, 87_000, 91_500, None]
+    # The integration of a run that its pipeline truncates is complete.
+    assert traces["truncated"]["engine_truncated"] and traces["truncated"]["batches"] == traces["plain"]["batches"]
+
+    report = html.unescape((out / "report.md").read_text())
+    sections = {part.splitlines()[0]: part for part in re.split(r"\n##+ ", report)}
+    pipeline = sections["Deployment pipeline"]
+    assert "| prompt | per_integration | none | 600 | 0 | 0 | 1 | 1000 |" in pipeline
+    assert "| weekly | scheduled | weekly times: 1, Europe/Berlin | 600 |" in pipeline
+    assert "Fix-forward is not modeled as coding effort." in pipeline
+    assert "not evidence of a defect. Rollback, runner capacity and feature activation are not modeled." in pipeline
+    assert "Deployed work has reached production. That does not mean that users received it." in pipeline
+    assert "| base | failing | 2 [2, 2] | 2 [2, 2] | 0 [0, 0] | 4 [4, 4] | null [null, null]; undefined in 2 of 2" in (
+        pipeline
+    )
+    assert "undeployed at the end is neither deployed nor failed." in pipeline
+    assert "| base | plain |" not in pipeline
+    assert "It is neither a deployment nor a release." in sections["Integration policies"]
+    assert "would need more attempts than its limit allows is engine-truncated" in pipeline
+    compared = sections["Comparisons with an integration policy"]
+    assert "base / prompt | pipeline.integration_to_deployment_median (seconds) | 600 [600, 600]; 2/2" in compared
+    assert "Counts of runs, the run failure rate" in compared
+    # A pair without any pipeline has no rows about one.
+    assert "| base | failing | base / plain | pipeline.blocked_seconds (seconds) | null" in compared
+    assert "| base | plain | base / baseline | integration." in compared
+    assert "| base | plain | base / baseline | pipeline." not in compared
+    limits = next(part for name, part in sections.items() if name.startswith("Interpretation"))
+    assert "no rollback, no runner capacity and no feature activation" in limits
+
+
 def test_comparing_a_batch_with_a_merge_queue_shows_both_limitations(tmp_path: Path) -> None:
     text = f"""  - name: queue
     merge_queue: {{build_seconds: [600]}}
@@ -2232,6 +2372,37 @@ def test_every_policy_accounts_for_the_same_increments(tmp_path: Path, change: s
     assert len({deadline for _, _, deadline in expected}) > 2
 
 
+DEPLOY = (
+    "trigger: per_integration, duration_seconds: [600], increment_failure_probability: 0, flake_probability: 0, "
+    "max_run_attempts: 1, fix_forward_seconds: 0"
+)
+
+
+@pytest.mark.parametrize(
+    ("start", "scenario", "message"),
+    [
+        ("2026-09-08", f"    pipeline: {{{DEPLOY}}}\n", "pipeline deploys what an integration policy integrates"),
+        (
+            "2026-03-30",  # the time falls in the warm-up
+            f"    integration:{SINGLE}    pipeline: {{<<: {{{DEPLOY}}}, trigger: scheduled, "
+            'calendar: {timezone: Europe/Berlin, times: [{weekday: 6, at: "02:30:00"}]}}\n',
+            "nonexistent local boundary 2026-03-29T02:30:00 in Europe/Berlin",
+        ),
+    ],
+)
+def test_a_pipeline_that_cannot_run_is_rejected_before_anything_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: str, scenario: str, message: str
+) -> None:
+    args = batch_args(tmp_path, tmp_path / "new" / "out", f"  - name: deployed\n{scenario}")
+    path = tmp_path / "scenarios.yaml"
+    path.write_text(path.read_text().replace("2026-09-08", start))
+    monkeypatch.setattr("merge_carlo.simulation.runner.run_fifo", lambda *args, **kwargs: pytest.fail("simulated"))
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2, result.output
+    assert message in result.output
+    assert not (tmp_path / "new").exists()
+
+
 @pytest.mark.parametrize(
     ("scenario", "assumption", "message"),
     [
@@ -2271,6 +2442,28 @@ def test_every_policy_accounts_for_the_same_increments(tmp_path: Path, change: s
         ("", "origin_overrides: [{origin: ai, effort_factor: 2}]", "assumption set 'base' uses origin_overrides"),
         ("", "origin_overrides: [{origin: ai, repeat_change_probability: 1}]", "'base' uses origin_overrides"),
         ("", "origin_overrides: [{origin: ai, repeat_change_probability: 0}]", None),
+        (f"}}, pipeline: {{{DEPLOY}", "", None),
+        (f"}}, pipeline: {{{DEPLOY}, fix_forward_seconds: null", "", "pipeline.fix_forward_seconds: Input should be"),
+        ("}, pipeline: {trigger: per_integration", "", "pipeline.duration_seconds: Field required"),
+        (
+            f"}}, pipeline: {{{DEPLOY}, cadence_seconds: 60",
+            "",
+            "the trigger per_integration takes neither cadence_seconds nor calendar",
+        ),
+        *(
+            (
+                f"}}, pipeline: {{{DEPLOY}, basis: {{{name}: proxy}}",
+                "",
+                f"basis names {name}, which this pipeline does not",
+            )
+            for name in ("max_deployment_attempts", "calendar")
+        ),
+        (
+            f"}}, pipeline: {{<<: {{{DEPLOY}}}, trigger: scheduled, calendar: {{timezone: UTC, "
+            "times: [{weekday: 0, at: 15:00}]}",
+            "",
+            "pipeline.calendar.times.0.at: Value error, write a local time in quotes",
+        ),
     ],
 )
 def test_unsupported_and_invalid_integration_choices_are_never_ignored(

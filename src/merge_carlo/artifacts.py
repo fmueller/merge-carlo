@@ -19,6 +19,7 @@ from pydantic import TypeAdapter
 from merge_carlo import __version__
 from merge_carlo.reporting import (
     COMPARED_MEASURES,
+    DEPLOYMENT_LIMITS_NOT_MODELED,
     MAX_SUMMARY_BYTES,
     MERGES_PER_ADDED_ARRIVAL,
     MODEL_EFFORT_REPLACED,
@@ -30,6 +31,7 @@ from merge_carlo.reporting import (
     IntegrationSettings,
     MergeQueueSettings,
     OriginAssumptions,
+    PipelineSettings,
     Probability,
     ReplicationCount,
     ReviewBypassSettings,
@@ -54,6 +56,7 @@ from merge_carlo.simulation.metrics import (
     summarize_metrics,
 )
 from merge_carlo.simulation.packaging import BoundedPackaging
+from merge_carlo.simulation.pipeline import PipelineMetrics, PipelinePolicy
 from merge_carlo.simulation.runner import Experiment, PairedRuns, RunCounts, RunName, Scenario, run_experiment
 
 # Reasons that hold for a whole run. They come before what the other run of a pair lacks, so a measure has at most
@@ -64,6 +67,7 @@ _RUN_REASONS = (
     "not_a_pull_request_run",
     "no_integration_policy",
     "no_pull_request_branch",
+    "no_pipeline",
 )
 # "When the model version changes" in docs/artifacts.md says when to raise this.
 MODEL_VERSION = "fifo-v0.1"
@@ -166,6 +170,7 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
         "merge_queue": {},
         "integration": {},
         "post_integration_review": {},
+        "pipeline": {},
     }
     if metrics is not None:
         measured["review_service"] = _fields(metrics.review_service)
@@ -178,6 +183,8 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
         measured["integration"] = _fields(batches.integration)
         if batches.post_integration_review is not None:
             measured["post_integration_review"] = _fields(batches.post_integration_review)
+        if batches.pipeline is not None:
+            measured["pipeline"] = _fields(batches.pipeline)
         # Utilization describes the reviewers, not the pull requests, so it means the same for batches.
         values["all_work.review_utilization"] = (
             Metric(service.consumed_seconds / service.duty_seconds)
@@ -189,6 +196,7 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
         ("merge_queue", MergeQueueMetrics, truncated or "no_merge_queue"),
         ("integration", IntegrationMetrics, truncated or "no_integration_policy"),
         ("post_integration_review", PostIntegrationReviewMetrics, truncated or "no_post_integration_review"),
+        ("pipeline", PipelineMetrics, truncated or "no_pipeline"),
     ):
         for field in fields(contract):
             value = measured[group].get(field.name, Metric(None, missing))
@@ -197,7 +205,7 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
 
 
 def _fields(
-    measures: ReviewService | MergeQueueMetrics | IntegrationMetrics | PostIntegrationReviewMetrics,
+    measures: ReviewService | MergeQueueMetrics | IntegrationMetrics | PostIntegrationReviewMetrics | PipelineMetrics,
 ) -> dict[str, Metric | float]:
     return {field.name: getattr(measures, field.name) for field in fields(measures)}
 
@@ -294,6 +302,21 @@ def _merge_queues(experiment: Experiment) -> list[MergeQueueSettings]:
     ]
 
 
+def _pipeline(policy: PipelinePolicy) -> PipelineSettings:
+    return PipelineSettings(
+        trigger=policy.trigger,
+        cadence_seconds=policy.cadence_seconds,
+        weekly_times=None if policy.calendar is None else len(policy.calendar.times),
+        timezone=None if policy.calendar is None else policy.calendar.timezone,
+        shortest_attempt_seconds=min(policy.duration_seconds),
+        longest_attempt_seconds=max(policy.duration_seconds),
+        increment_failure_probability=policy.increment_failure_probability,
+        flake_probability=policy.flake_probability,
+        max_run_attempts=policy.max_run_attempts,
+        fix_forward_seconds=policy.fix_forward_seconds,
+    )
+
+
 def _integration_policies(experiment: Experiment) -> list[IntegrationSettings]:
     """List the limits that packaging draws from, after the declared maximums."""
     found = []
@@ -324,6 +347,7 @@ def _integration_policies(experiment: Experiment) -> list[IntegrationSettings]:
                 else ReviewBypassSettings(
                     eligible_fraction=workflow.bypass.eligible_fraction, audit_fraction=workflow.bypass.audit_fraction
                 ),
+                pipeline=None if workflow.pipeline is None else _pipeline(workflow.pipeline),
             )
         )
     return found
@@ -399,11 +423,8 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
     )
 
 
-def _basis(rule: BoundedPackaging) -> dict[str, str]:
-    basis = asdict(rule.basis)
-    if rule.cadence_seconds is None:
-        del basis["cadence_seconds"]
-    return basis
+def _basis(declared: BoundedPackaging | PipelinePolicy) -> dict[str, str]:
+    return {name: basis for name, basis in asdict(declared.basis).items() if getattr(declared, name) is not None}
 
 
 def _bundle(
@@ -428,8 +449,9 @@ def _bundle(
             # One increment per batch has no parameters, so its record would not name the rule.
             packaging = scenario["integration"]["packaging"]
             packaging["rule"] = "bounded" if packaging else "one_increment_per_batch"
-            if scenario["integration"]["bypass"] is None:
-                del scenario["integration"]["bypass"]
+            for name in ("bypass", "pipeline"):
+                if scenario["integration"][name] is None:
+                    del scenario["integration"][name]
     if not experiment.comparisons:
         del resolved["comparisons"]
     configuration = {
@@ -485,6 +507,12 @@ def _bundle(
         if scenario.integration is not None and isinstance(scenario.integration.packaging, BoundedPackaging)
     }:
         card["packaging_provenance"] = packaging_provenance
+    if pipeline_provenance := {
+        scenario.name: _basis(scenario.integration.pipeline)
+        for scenario in experiment.scenarios
+        if scenario.integration is not None and scenario.integration.pipeline is not None
+    }:
+        card["pipeline_provenance"] = pipeline_provenance
     _write(stage / "model-card.json", card)
     values: dict[tuple[str, str, str], list[Metric]] = defaultdict(list)
     limitations: set[str] = set() if assumption_provenance is None else {MODEL_EFFORT_REPLACED}
@@ -496,6 +524,8 @@ def _bundle(
         limitations.add(TRUNK_BREAKAGE_NOT_MODELED)
     if any(item.review == "continuous_post_integration_review" for item in integration_policies):
         limitations.add(REMEDIATION_NOT_MODELED)
+    if any(item.pipeline is not None for item in integration_policies):
+        limitations.add(DEPLOYMENT_LIMITS_NOT_MODELED)
     run = run_experiment(experiment)
     previous_baseline: tuple[str, int] | None = None
     with (
@@ -540,15 +570,17 @@ def _bundle(
                             row.trace,
                             mode="json",
                             # The v1 trace contract lacks the completion evidence for held-out replay. A run
-                            # without a merge queue leaves out the queue's log, and one without review after
-                            # integration its items.
+                            # without a merge queue leaves out the queue's log, one without review after
+                            # integration its items, and one without a pipeline its deployments.
                             exclude={
                                 side: {
                                     "pull_requests": {"__all__": {"first_review_completed_at"}},
                                     **({"merge_queue": True} if result.merge_queue is None else {}),
                                 }
                                 if isinstance(result, FIFOResult)
-                                else ({"review_items": True} if result.review_items is None else {})
+                                else {
+                                    name: True for name in ("review_items", "pipeline") if getattr(result, name) is None
+                                }
                                 for side, result in enumerate(row.trace)
                             },
                         ),

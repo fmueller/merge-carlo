@@ -10,6 +10,8 @@ from merge_carlo.simulation.calendars import (
     DutyCalendar,
     LocalAbsence,
     UTCInterval,
+    WeeklySchedule,
+    WeeklyTime,
     WeeklyWindow,
     _local_to_utc,
     materialize_run_bounds,
@@ -307,3 +309,39 @@ def test_absence_rejects_non_explicit_offsets(zone: tzinfo, aware_start: bool) -
         LocalAbsence(
             start.replace(tzinfo=zone) if aware_start else start, end if aware_start else end.replace(tzinfo=zone)
         )
+
+
+@pytest.mark.unit
+def test_weekly_times_keep_local_hours_across_dst_within_a_half_open_span() -> None:
+    times = (WeeklyTime(6, time(1)), WeeklyTime(6, time(9)), WeeklyTime(0, time(0, 30)), WeeklyTime(0, time(0)))
+    span = UTCInterval(utc("2026-03-22T08:00"), utc("2026-03-29T22:30"))
+    # Sunday 01:00 on 22 March is before the span, and Monday 00:30 on 30 March is exactly its excluded end.
+    # Monday 00:00 on 30 March is within it, on a later date than its UTC time.
+    sundays = ("2026-03-22T08:00", "2026-03-29T00:00", "2026-03-29T07:00")
+    mondays = ("2026-03-22T23:00", "2026-03-22T23:30", "2026-03-29T22:00")
+    assert WeeklySchedule("Europe/Berlin", times).materialize(span) == tuple(sorted(map(utc, sundays + mondays)))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("day", "error"), [("2026-03-29", "nonexistent"), ("2026-10-25", "ambiguous")])
+def test_weekly_times_reject_dst_changes_only_within_the_span(day: str, error: str) -> None:
+    schedule = WeeklySchedule("Europe/Berlin", (WeeklyTime(6, time(2, 30)),))
+    start = utc(day)
+    with pytest.raises(ValueError, match=f"{error} local boundary {day}T02:30:00 in Europe/Berlin"):
+        schedule.materialize(UTCInterval(start, start + timedelta(days=1)))
+    week = schedule.materialize(UTCInterval(start + timedelta(days=1), start + timedelta(days=8)))
+    assert len(week) == 1
+
+
+@pytest.mark.unit
+def test_invalid_weekly_schedules_fail_clearly() -> None:
+    nine = WeeklyTime(0, time(9))
+    with pytest.raises(ValueError, match="unknown timezone"):
+        WeeklySchedule("Mars/Base", (nine,))
+    for times in ((), (nine, nine)):
+        with pytest.raises(ValueError, match="at least one weekly time, each only once"):
+            WeeklySchedule("UTC", times)
+    with pytest.raises(ValueError, match="weekday must be between"):
+        WeeklyTime(7, time(9))
+    with pytest.raises(ValueError, match="weekly times must be naive"):
+        WeeklyTime(0, time(9, tzinfo=UTC))

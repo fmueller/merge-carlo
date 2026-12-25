@@ -281,6 +281,9 @@ class Experiment:
     def _check_integration(self, scenario: Scenario, workflow: IntegrationWorkflow) -> None:
         """Reject what batches do not model, because ignoring it would change the question without notice."""
         check_supported(workflow)
+        if workflow.pipeline is not None and workflow.pipeline.calendar is not None:
+            # A calendar time that does not exist or is ambiguous must fail before anything runs.
+            workflow.pipeline.calendar.materialize(UTCInterval(self.bounds.warmup_start, self.bounds.observation.end))
         if scenario.bypass is not None or scenario.merge_queue is not None:
             raise ValueError(
                 f"scenario {scenario.name!r} declares a bypass or merge queue outside its integration workflow"

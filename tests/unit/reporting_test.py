@@ -495,6 +495,13 @@ POLICY = {
 }
 
 
+PIPELINE = {
+    **{"trigger": "scheduled", "cadence_seconds": 1234567, "weekly_times": None, "timezone": None},
+    **{"shortest_attempt_seconds": 0.5, "longest_attempt_seconds": 7654321, "fix_forward_seconds": 7654322},
+    **{"increment_failure_probability": 0.1234567, "flake_probability": 0.7654321, "max_run_attempts": 3},
+}
+
+
 INTEGRATION_COLUMNS = {
     "Open at the start": "integration.open_increments_start",
     "Ready in the window": "integration.ready_increments",
@@ -600,6 +607,28 @@ def batched(*policies: Mapping[str, object]) -> dict[str, Any]:
             },
             id="review after integration",
         ),
+        pytest.param(
+            "Deployment pipeline",
+            batched(POLICY | {"pipeline": PIPELINE}),
+            {
+                "Undeployed at the start": "pipeline.undeployed_increments_start",
+                "Integrated": "integration.integrated_increments",
+                "Deployed": "pipeline.deployed_increments",
+                "Undeployed at the end": "pipeline.undeployed_increments_end",
+                "Ready to deployment, median": "pipeline.ready_to_deployment_median",
+                "Ready to deployment, p95": "pipeline.ready_to_deployment_p95",
+                "Integration to deployment, median": "pipeline.integration_to_deployment_median",
+                "Integration to deployment, p95": "pipeline.integration_to_deployment_p95",
+                "Runs finished": "pipeline.finished_runs",
+                "Failed for an increment": "pipeline.increment_failure_runs",
+                "Failed with retries exhausted": "pipeline.retry_exhausted_runs",
+                "Run failure rate": "pipeline.run_failure_rate",
+                "Increments per successful run": "pipeline.increments_per_successful_run",
+                "Attempts per deployed increment": "pipeline.attempts_per_deployed_increment",
+                "Blocked time": "pipeline.blocked_seconds",
+            },
+            id="deployment pipeline",
+        ),
     ],
 )
 def test_report_shows_each_measure_under_its_label(
@@ -639,6 +668,14 @@ def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
         bypass = {"eligible_fraction": eligible, "audit_fraction": 0.1234567}
         (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY | {"bypass": bypass})))
         assert f"bypass: eligible {shown}, audited 0.1234567 |" in render_report(tmp_path)
+    weekly = {"cadence_seconds": None, "weekly_times": 5, "timezone": "Europe/Berlin", "longest_attempt_seconds": 0.5}
+    for changes, shown in (
+        ({}, "scheduled | every 1234567 s | 0.5 to 7654321 "),
+        (weekly, "scheduled | weekly times: 5, Europe/Berlin | 0.5 "),
+        ({"trigger": "per_integration", "cadence_seconds": None}, "per&#95;integration | none | 0.5 to 7654321 "),
+    ):
+        (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY | {"pipeline": PIPELINE | changes})))
+        assert f"| load | {shown}| 0.1234567 | 0.7654321 | 3 | 7654322 |" in render_report(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -650,6 +687,10 @@ def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
         ([POLICY, POLICY | {"scenario": "gone"}], "one entry per scenario that counts batches"),
         ([POLICY | {"packaging": LIMITS | {"max_batch_size": 2}}], "limits must be ordered"),
         ([POLICY | {"packaging": LIMITS | {"smallest_batch_age_seconds": 8e6}}], "limits must be ordered"),
+        ([POLICY | {"pipeline": PIPELINE | {"trigger": "per_integration"}}], "needs one schedule"),
+        ([POLICY | {"pipeline": PIPELINE | {"cadence_seconds": None}}], "needs one schedule"),
+        ([POLICY | {"pipeline": PIPELINE | {"timezone": "UTC"}}], "needs one schedule"),
+        ([POLICY | {"pipeline": PIPELINE | {"longest_attempt_seconds": 0}}], "durations must be ordered"),
     ],
 )
 def test_reject_integration_settings_that_do_not_match_the_runs(

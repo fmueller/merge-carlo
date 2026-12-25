@@ -4,6 +4,7 @@ Ambiguous and nonexistent local boundaries are rejected, never guessed. Call
 materialize before starting a simulation so boundary errors fail before a run.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from datetime import timezone as FixedOffset
@@ -32,6 +33,12 @@ def _local_to_utc(local: datetime, zone: ZoneInfo) -> datetime:
     return candidates.pop()
 
 
+def _utc_readings(local: datetime, zone: ZoneInfo) -> tuple[datetime, datetime]:
+    """Return the earliest and latest reading of a local time, which differ only around a change of the UTC offset."""
+    earliest, latest = sorted(local.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1))
+    return earliest, latest
+
+
 @dataclass(frozen=True, slots=True)
 class UTCInterval:
     """A nonempty half-open UTC interval; seconds are elapsed, not wall time."""
@@ -51,6 +58,19 @@ class UTCInterval:
     @property
     def seconds(self) -> float:
         return (self.end - self.start).total_seconds()
+
+
+def _local_dates(span: UTCInterval, zone: ZoneInfo) -> Iterator[date]:
+    """Yield the local dates of a span, and the one before it for what starts then and lasts into the span."""
+    day = span.start.astimezone(zone).date()
+    # There is no preceding representable date at the lower range limit.
+    if day > date.min:
+        day -= timedelta(days=1)
+    last_day = span.end.astimezone(zone).date()
+    while day < last_day:
+        yield day
+        day += timedelta(days=1)
+    yield last_day
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,15 +168,8 @@ class DutyCalendar:
         """
 
         zone = _zone(self.timezone)
-        local_span_start = span.start.astimezone(zone).replace(tzinfo=None)
-        local_span_end = span.end.astimezone(zone).replace(tzinfo=None)
-        day = local_span_start.date()
-        # There is no preceding representable date at the lower range limit.
-        if day > date.min:
-            day -= timedelta(days=1)
-        last_day = local_span_end.date()
         intervals: list[UTCInterval] = []
-        while day <= last_day:
+        for day in _local_dates(span, zone):
             for window in self.windows:
                 if day.weekday() != window.weekday:
                     continue
@@ -164,21 +177,18 @@ class DutyCalendar:
                 # Check possible overlap in UTC: wall time can move backwards
                 # within span. Both folds bound all possible interpretations;
                 # overlapping boundaries still undergo strict validation below.
-                earliest_start = min(local_start.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1))
+                earliest_start, _ = _utc_readings(local_start, zone)
                 if earliest_start >= span.end:
                     continue
                 end_day = day + timedelta(days=1) if window.end < window.start else day
                 local_end = datetime.combine(end_day, window.end)
-                latest_end = max(local_end.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1))
+                _, latest_end = _utc_readings(local_end, zone)
                 if latest_end <= span.start:
                     continue
                 start = max(span.start, _local_to_utc(local_start, zone))
                 end = min(span.end, _local_to_utc(local_end, zone))
                 if start < end:
                     intervals.append(UTCInterval(start, end))
-            if day == last_day:
-                break
-            day += timedelta(days=1)
 
         merged: list[UTCInterval] = []
         for interval in sorted(intervals, key=lambda interval: interval.start):
@@ -200,3 +210,45 @@ class DutyCalendar:
                     remaining.append(UTCInterval(absent_end, interval.end))
             merged = remaining
         return tuple(merged)
+
+
+@dataclass(frozen=True, slots=True)
+class WeeklyTime:
+    """One local time on a weekday, Monday=0."""
+
+    weekday: int
+    at: time
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.weekday <= 6:
+            raise ValueError("weekday must be between 0 (Monday) and 6 (Sunday)")
+        if self.at.tzinfo is not None:
+            raise ValueError("weekly times must be naive")
+
+
+@dataclass(frozen=True, slots=True)
+class WeeklySchedule:
+    """Local times that recur every week in one timezone."""
+
+    timezone: str
+    times: tuple[WeeklyTime, ...]
+
+    def __post_init__(self) -> None:
+        _zone(self.timezone)
+        if not self.times or len(set(self.times)) != len(self.times):
+            raise ValueError("a weekly schedule needs at least one weekly time, each only once")
+
+    def materialize(self, span: UTCInterval) -> tuple[datetime, ...]:
+        """Return the sorted UTC times within the half-open span, by the rules for duty boundaries."""
+        zone = _zone(self.timezone)
+        found = []
+        for day in _local_dates(span, zone):
+            for item in self.times:
+                if day.weekday() != item.weekday:
+                    continue
+                local = datetime.combine(day, item.at)
+                earliest, latest = _utc_readings(local, zone)
+                if latest < span.start or earliest >= span.end:
+                    continue
+                found.append(_local_to_utc(local, zone))
+        return tuple(sorted(found))

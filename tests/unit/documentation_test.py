@@ -6,7 +6,7 @@ from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
 from pkgutil import iter_modules
-from typing import Any
+from typing import Any, get_args
 from uuid import uuid4
 
 import httpx
@@ -27,6 +27,7 @@ from merge_carlo.configuration import (
 )
 from merge_carlo.experiment import ModelSource, build_experiment
 from merge_carlo.simulation.domain import WorkOrigin
+from merge_carlo.simulation.integration import IntegrationPolicy
 from merge_carlo.simulation.runner import Experiment, PairedRuns, RunName
 from merge_carlo.store import Batch, Manifest, ProjectedStore, WorkspaceKey
 from merge_carlo.validation import (
@@ -231,6 +232,33 @@ def test_documented_review_policies_run_as_shipped(tmp_path: Path) -> None:
         ("short_lived_pull_request", "blocking_review", True),
         ("direct_to_trunk", "blocking_review", True),
     }
+
+
+@pytest.mark.unit
+def test_documented_pipelines_run_as_shipped(tmp_path: Path) -> None:
+    heading = "## Add a deployment pipeline"
+    shipped, summary = run_shipped_example(tmp_path, heading, "deployment-pipeline")
+    scenarios = {item["name"]: item for item in shipped["scenarios"]}
+    # Every number is invented, so every declared setting says so.
+    for scenario in scenarios.values():
+        pipeline = scenario["pipeline"]
+        assert pipeline["basis"] == dict.fromkeys(pipeline.keys() - {"basis"}, "synthetic")
+    # Each comparison changes either the integration or the pipeline.
+    changed = set()
+    for pair in summary["comparisons"]:
+        run, other = scenarios[pair["scenario"]], scenarios[pair["compared_with"]["scenario"]]
+        (key,) = (key for key in ("integration", "pipeline") if run[key] != other[key])
+        changed.add((key, run["integration"]["policy"], run["pipeline"]["trigger"]))
+    assert changed == {
+        ("pipeline", "short_lived_pull_request", "scheduled"),
+        *(("pipeline", policy, "per_integration") for policy in get_args(IntegrationPolicy)),
+        *(("integration", policy, "per_integration") for policy in ("short_lived_pull_request", "direct_to_trunk")),
+    }
+    section = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8").split(heading)[1]
+    schedule = yaml.safe_load(section.split("```yaml")[2].split("```")[0])
+    pipeline = scenarios["small-each"]["pipeline"] | schedule
+    entry = scenarios["small-each"] | {"pipeline": pipeline}
+    ScenarioConfig.model_validate({"schema_version": 1, "scenarios": [entry]})
 
 
 @pytest.mark.unit
