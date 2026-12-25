@@ -26,6 +26,7 @@ Make scenario and assumption files fail early when they would lose data or hang 
 - A number in the form `1e2` is either accepted or rejected with a message that says how to write it.
 - Each rejection exits 2 with a specific message and writes nothing. The shipped examples still load.
 - Tests fail when any of these existing limits in `Experiment` is removed: replications, total arrivals, trace indexes, reviewers, and assumption sets.
+- A test fails when `resolve_service` in `simulation/engine.py` accepts a non-finite or boolean effort for one item. The mutation run of T-078 found that no test covers this check.
 
 ## Verification Notes
 
