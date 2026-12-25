@@ -35,6 +35,8 @@ Make scenario and assumption files fail early when they would lose data or hang 
   `start: 1700000000` loads as 2023-11-14.
 - An error in `friction` names only keys that are in the file. Today `flake_probability: -1` is reported at
   `scenarios.0.friction.retries.flake_probability.value`, and an error inside a curve has an extra `.curve`.
+- When `merge_queue` sets a parameter that batches take from elsewhere, the message also says how to remove one that came from
+  a `<<` merge. Setting it to `null` does not help.
 - Each rejection exits 2 with a specific message and writes nothing. The shipped examples still load.
 - Tests fail when any of these existing limits in `Experiment` is removed: replications, total arrivals, trace indexes, reviewers, and assumption sets.
 - A test fails when `resolve_service` in `simulation/engine.py` accepts a non-finite or boolean effort for one item. The mutation run of T-078 found that no test covers this check.
