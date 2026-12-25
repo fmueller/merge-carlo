@@ -11,6 +11,7 @@ dependencies:
     - T-083-describe-quality-signals-by-evidence-tier
     - T-091-integrate-batches-through-the-merge-queue-gate
     - T-093-handle-bisect-flaky-builds-and-abandonment-in-the
+    - T-113-keep-integration-results-at-the-deployment-limit
 updated_at: "2026-12-24T14:15:28Z"
 ---
 
@@ -51,3 +52,6 @@ updated_at: "2026-12-24T14:15:28Z"
   assumption sets: 180 to 182 and 160 to 168. The new rows are saved in every run, also without friction.
 - Since T-090 a summary also holds `curve_uses`, one entry per run with a response curve, and the friction settings. The
   bound covers both, so the inflated summary of the acceptance test needs a scenario with curves.
+- The end-to-end check of T-090 measured, for one set with integration, a pipeline and fitted curves, 181 pairs with
+  10-character names and 174 with 30. With 13 scenarios and many sets it was 182 and 169. No test fails when the bound leaves
+  out `curve_uses`.

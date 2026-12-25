@@ -31,6 +31,10 @@ Make scenario and assumption files fail early when they would lose data or hang 
   as 10:00:00.5 although the schema rejects it. Digits beyond microseconds are rejected instead of dropped, in the schema too.
 - A local time that a daylight-saving change skips or repeats is rejected with a message that names the duty calendar, or
   the scenario and its pipeline. Today both say only `nonexistent local boundary` with the time and timezone.
+- `start` and `end` of a duty absence reject a number, also a quoted one, and name the expected form. Today
+  `start: 1700000000` loads as 2023-11-14.
+- An error in `friction` names only keys that are in the file. Today `flake_probability: -1` is reported at
+  `scenarios.0.friction.retries.flake_probability.value`, and an error inside a curve has an extra `.curve`.
 - Each rejection exits 2 with a specific message and writes nothing. The shipped examples still load.
 - Tests fail when any of these existing limits in `Experiment` is removed: replications, total arrivals, trace indexes, reviewers, and assumption sets.
 - A test fails when `resolve_service` in `simulation/engine.py` accepts a non-finite or boolean effort for one item. The mutation run of T-078 found that no test covers this check.

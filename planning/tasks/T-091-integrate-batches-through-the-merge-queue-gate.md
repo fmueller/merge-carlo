@@ -28,6 +28,8 @@ Let integration batches use the merge queue from T-075 as their gate under all t
 - A merge conflict advances a separate conflict attempt for the conflicting increment only.
 - Failure draws for a shared increment are identical across packaging and gates.
 - The queue metrics are saved per integration policy.
+- A curve over `intervening_integrations` treats times that are saved as the same moment as one moment, with either gate. The
+  docs say what still differs when decimal seconds leave two saved times apart in the last digit.
 - Every comparison across gates states that trunk breakage is not modeled.
 
 ## Verification Notes
@@ -54,3 +56,7 @@ The queue module from T-075, the integration model from T-078, `src/merge_carlo/
   key increment, number of its conflict draw and `integration-conflict`. The flake key holds the batch and its attempt, which
   a queue group does not have. `friction.attempts_per_integrated_increment` leaves out group builds, so say what an attempt
   is with this gate before batches of both gates are compared.
+- The end-to-end check of T-090 found the wrong tie in `resolve` in `simulation/integration.py`, which compares exact sums. Batch 0
+  opens at S and flakes once, and batch 1 by another author opens at S + V, where V is `verification_seconds`. The conflict
+  curve is 0 at 0 integrations and 1 at 1. With V = 600 both read 0 and integrate at 87,600. With V = 600.3 both attempts are
+  saved as ending at 87,600.6, but batch 1 reads 1 and conflicts. With V = 600.7 batch 0 does.
