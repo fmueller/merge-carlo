@@ -7,8 +7,10 @@ Repeated exports from the same application version are byte-identical.
 
 The matching data-only examples are [`examples/assumptions.yaml`](../examples/assumptions.yaml),
 [`examples/scenarios.yaml`](../examples/scenarios.yaml),
-[`examples/merge-queue.yaml`](../examples/merge-queue.yaml) and
-[`examples/integration-policies.yaml`](../examples/integration-policies.yaml). Configuration is
+[`examples/merge-queue.yaml`](../examples/merge-queue.yaml),
+[`examples/integration-policies.yaml`](../examples/integration-policies.yaml) and
+[`examples/review-policies.yaml`](../examples/review-policies.yaml) with
+[its assumptions](../examples/review-policies-assumptions.yaml). Configuration is
 limited to one megabyte, loaded with PyYAML's safe loader, and validated by
 strict Pydantic models. Unknown keys, Python object tags, invalid schema
 versions, non-finite numbers, and values outside their declared domains are
@@ -332,7 +334,8 @@ Before you compare queues:
 ## Compare integration policies
 
 A scenario can package the arriving work into batches and take each batch through
-verification and review into trunk. Every arrival is one work increment. The policies
+verification into trunk, with human review [before, after or not at
+all](#choose-when-work-is-reviewed). Every arrival is one work increment. The policies
 therefore share the same work and random draws, and differ only in what you declare.
 [`examples/integration-policies.yaml`](../examples/integration-policies.yaml) compares
 short-lived with long-lived pull requests, alone and with added demand, shorter duty and an
@@ -384,7 +387,9 @@ comparisons:
 
 `policy`, `packaging`, `gate` and `review` are separate choices, and all four are required.
 **`short_lived_pull_request` and `long_lived_pull_request` are only names.** The packaging you
-declare makes the difference; with the same packaging they give the same results.
+declare makes the difference; with the same packaging, review and bypass they give the same results. The third policy,
+`direct_to_trunk`, has no pull-request branch and needs a [review that does not block
+integration](#choose-when-work-is-reviewed).
 
 `packaging` has one of two rules. `{rule: one_increment_per_batch}` closes every batch with its
 first increment and takes no other key. `rule: bounded` closes a batch at its size, its age or
@@ -411,9 +416,7 @@ batches.
 
 Some choices are rejected before anything runs, with a message that names them:
 
-- **Not yet supported.** `gate: merge_queue`, `review: continuous_post_integration_review`, and
-  `bypass` in a scenario with `integration`. `direct_to_trunk` needs one of the last two, so it
-  cannot run yet.
+- **Not yet supported.** `gate: merge_queue`.
 - **Invalid.** `direct_to_trunk` with `blocking_review`, unless `bypass` removes every review;
   `bypass` with continuous review; and `merge_queue` with `gate: direct_verification`.
 - **Not modeled for batches.** An assumption set with a `coordination_seconds` above zero, or
@@ -436,6 +439,86 @@ Before you compare policies:
   the same time for a batch of any size.
 
 [Integration measures](limitations.md#integration-measures) defines what the report shows.
+
+## Choose when work is reviewed
+
+In a scenario with `integration`, `review` and `bypass` decide whether a batch is reviewed before it
+integrates, afterwards, or not at all:
+
+| Declared | What happens | Policies |
+| --- | --- | --- |
+| `review: blocking_review` | A batch integrates after its review. Requested changes cause rework and another review. | The two pull-request policies |
+| `review: continuous_post_integration_review` | A batch integrates when its verification passes. It then waits for one review, which changes nothing about the integration. | All three |
+| `review: blocking_review` with `bypass` | A batch gets no human review if every increment in it is eligible and none is audited. Every other batch gets a blocking review. | The two pull-request policies; `direct_to_trunk` only with `{eligible_fraction: 1, audit_fraction: 0}` |
+
+[`examples/review-policies.yaml`](../examples/review-policies.yaml) compares them over the same work
+and the same packaging, also with an absence and with added demand.
+[Its assumptions file](../examples/review-policies-assumptions.yaml) sets the verification time, the
+rework delay and how often a review finds something. All numbers in both files are invented:
+
+```bash
+merge-carlo simulate --model models/repository/model.json \
+  --scenarios examples/review-policies.yaml \
+  --assumptions examples/review-policies-assumptions.yaml --out out/review-policies
+```
+
+This part of it shows the pattern:
+
+```yaml
+scenarios:
+  - name: review-first
+    integration: &review-first
+      policy: short_lived_pull_request
+      packaging:
+        rule: bounded
+        batch_sizes: [1, 2, 3]
+        max_batch_size: 3
+        batch_age_seconds: [14400, 28800]
+        max_batch_age_seconds: 28800
+        basis:
+          batch_sizes: synthetic
+          max_batch_size: synthetic
+          batch_age_seconds: synthetic
+          max_batch_age_seconds: synthetic
+      gate: direct_verification
+      review: blocking_review
+  - name: trunk-then-review
+    integration:
+      <<: *review-first
+      policy: direct_to_trunk
+      review: continuous_post_integration_review
+  - name: some-bypass
+    bypass: {eligible_fraction: 0.6, audit_fraction: 0.1}
+    integration: *review-first
+  - name: trunk-no-review
+    bypass: {eligible_fraction: 1, audit_fraction: 0}
+    integration:
+      <<: *review-first
+      policy: direct_to_trunk
+comparisons:
+  - run: {assumption: base, scenario: trunk-then-review}
+    compared_with: {assumption: base, scenario: review-first}
+```
+
+`bypass` stands beside `integration`, as in a scenario of pull requests. **Always set
+`eligible_fraction` in a scenario file.** Without it, only work that an operator labeled is eligible,
+and simulated arrivals have no labels, so nothing bypasses review.
+
+Before you compare review policies:
+
+- **Read the review debt first.** With review after integration, a batch does not wait for a
+  reviewer before it integrates, so times to integration are short by construction. The report shows the integrated work that nobody has
+  reviewed yet, and shows it again beside the comparisons.
+- **A finding costs nothing here.** Under blocking review, a requested change causes rework and
+  another review. After integration, the same draw is only counted, because remediation is not modeled.
+  The comparison therefore favors review after integration.
+- **A bypass removes review, it does not postpone it.** Bypassed work is never reviewed and is not
+  review debt. The results do not say whether leaving it unreviewed is safe.
+- **Integration is neither deployment nor release.**
+
+[Review after integration](limitations.md#review-after-integration) and [review bypass for
+batches](limitations.md#review-bypass-for-batches) give the exact rules, and [measures of review after
+integration](limitations.md#measures-of-review-after-integration) defines what the report shows.
 
 ## Persisted execution
 

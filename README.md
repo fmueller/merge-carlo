@@ -159,6 +159,7 @@ for example to [separate added demand from changed review effort](https://github
 simulate a [merge queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-a-merge-queue)
 between approval and merge, and compare
 [short-lived with long-lived pull requests](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#compare-integration-policies)
+or [review before integration with review after it](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#choose-when-work-is-reviewed)
 over the same work.
 
 Export the assumption and scenario schemas before authoring configuration:

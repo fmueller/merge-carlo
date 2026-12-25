@@ -28,6 +28,8 @@ def test_shipped_examples_validate_against_exported_schemas(tmp_path: Path) -> N
         ("scenarios", "scenarios"),
         ("scenarios", "merge-queue"),
         ("scenarios", "integration-policies"),
+        ("scenarios", "review-policies"),
+        ("assumptions", "review-policies-assumptions"),
     ):
         schema = json.loads((tmp_path / f"{contract}.schema.json").read_text(encoding="utf-8"))
         document = yaml.safe_load((examples / f"{name}.yaml").read_text(encoding="utf-8"))

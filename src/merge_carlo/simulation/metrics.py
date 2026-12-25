@@ -181,6 +181,25 @@ def median_p95(values: list[float], reason: str) -> tuple[Metric, Metric]:
     return Metric(float(median)), Metric(float(p95))
 
 
+def _clipped(spans: Iterable[tuple[float, float | None]], window: MetricWindow) -> list[tuple[float, float]]:
+    """Return the part of each span in the window; a span without an end lasts until the horizon."""
+    parts = ((max(start, window.start), window.end if end is None else end) for start, end in spans)
+    return [(start, end) for start, end in parts if start < end]
+
+
+def queue_length(stays: Iterable[tuple[float, float | None]], window: MetricWindow) -> tuple[int, float]:
+    """Return the peak and the time average of how many entries are in a queue, from when each enters and leaves.
+
+    The peak is settled after every event at one time: an entry that leaves makes room for one that enters.
+    """
+    inside = _clipped(stays, window)
+    entered, departed = sorted(start for start, _ in inside), sorted(end for _, end in inside)
+    return (
+        max((bisect_right(entered, at) - bisect_right(departed, at) for at in entered), default=0),
+        math.fsum(end - start for start, end in inside) / (window.end - window.start),
+    )
+
+
 def review_service(
     duty: Fraction, demanded: float, consumed: float | Fraction, repeat_visits: float | Fraction
 ) -> ReviewService:
@@ -214,11 +233,6 @@ def merge_queue_metrics(log: MergeQueueLog, policy: MergeQueuePolicy, window: Me
     def inside(at: float) -> bool:
         return window.start <= at < window.end
 
-    def clipped(spans: Iterable[tuple[float, float | None]]) -> list[tuple[float, float]]:
-        """Return the part of each span in the window; a span without an end lasts until the horizon."""
-        parts = ((max(start, window.start), window.end if end is None else end) for start, end in spans)
-        return [(start, end) for start, end in parts if start < end]
-
     left = [(v, v.left_at) for v in log.visits if v.left_at is not None and inside(v.left_at)]
     merge_delays = [at - v.enqueued_at for v, at in left if v.outcome is QueueOutcome.MERGED]
     outcomes = Counter(v.outcome for v, _ in left)
@@ -234,11 +248,11 @@ def merge_queue_metrics(log: MergeQueueLog, policy: MergeQueuePolicy, window: Me
     waits = [at - v.enqueued_at for v in log.visits if (at := group_start(v)) is not None and inside(at)]
     causes = Counter(build.cause for build in log.builds if inside(build.started_at))
     sizes = [float(len(build.members)) for build in first_builds if inside(build.started_at)]
-    stays = clipped((v.enqueued_at, v.left_at) for v in log.visits)
-    entered, departed = sorted(start for start, _ in stays), sorted(end for _, end in stays)
+    length_peak, length_time_average = queue_length(((v.enqueued_at, v.left_at) for v in log.visits), window)
     # Exact, so that rounding cannot push the share of the slots above one.
     building = sum(
-        Fraction(end) - Fraction(start) for start, end in clipped((b.started_at, b.ended_at) for b in log.builds)
+        Fraction(end) - Fraction(start)
+        for start, end in _clipped(((b.started_at, b.ended_at) for b in log.builds), window)
     )
     slots = policy.max_concurrent_builds * (Fraction(window.end) - Fraction(window.start))
     merge_median, merge_p95 = median_p95(merge_delays, "no_merges")
@@ -264,9 +278,8 @@ def merge_queue_metrics(log: MergeQueueLog, policy: MergeQueuePolicy, window: Me
         retry_exhausted_ejections=outcomes[QueueOutcome.RETRY_EXHAUSTED],
         abandoned_ejections=outcomes[QueueOutcome.ABANDONED],
         superseded_ejections=outcomes[QueueOutcome.SUPERSEDED],
-        # Settled after every event at one time: an entry that leaves makes room for one that enters.
-        length_peak=max((bisect_right(entered, at) - bisect_right(departed, at) for at in entered), default=0),
-        length_time_average=math.fsum(end - start for start, end in stays) / (window.end - window.start),
+        length_peak=length_peak,
+        length_time_average=length_time_average,
         build_concurrency_utilization=float(building / slots),
         censored_entries=sum(v.outcome is None for v in log.visits),
     )

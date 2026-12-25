@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -19,6 +20,8 @@ from merge_carlo.simulation.integration import (
     IntegrationMetrics,
     IntegrationResult,
     IntegrationWorkflow,
+    PostIntegrationReviewMetrics,
+    ReviewItem,
     draw_increments,
     run_integration,
 )
@@ -42,12 +45,18 @@ def span(start: float, end: float) -> UTCInterval:
     return UTCInterval(START + timedelta(seconds=start), START + timedelta(seconds=end))
 
 
-def work(name: str, ready: float = 0, deadline: float | None = None, author: str = "ada") -> WorkIncrement:
-    return WorkIncrement(name, author, WorkOrigin.HUMAN, ready, deadline)
+def work(
+    name: str, ready: float = 0, deadline: float | None = None, author: str = "ada", *, eligible: bool = False
+) -> WorkIncrement:
+    return WorkIncrement(name, author, WorkOrigin.HUMAN, ready, deadline, bypass_eligible=eligible)
 
 
 def pull_requests(rule: PackagingRule, policy: Any = "short_lived_pull_request") -> IntegrationWorkflow:
     return IntegrationWorkflow(policy, rule, gate="direct_verification", review="blocking_review")
+
+
+def direct(rule: PackagingRule) -> IntegrationWorkflow:
+    return IntegrationWorkflow("direct_to_trunk", rule, "direct_verification", "continuous_post_integration_review")
 
 
 def pairs(count: int = 2) -> BoundedPackaging:
@@ -64,12 +73,13 @@ def simulate(
     until: float = 9000,
     rule: PackagingRule | None = None,
     measurement: MetricWindow | None = None,
+    workflow: Callable[[PackagingRule], IntegrationWorkflow] = pull_requests,
 ) -> IntegrationResult:
     return run_integration(
         increments,
         tuple(Reviewer(name, tuple(span(*times) for times in duty)) for name in reviewers),
         span=span(0, until),
-        workflow=pull_requests(rule or pairs()),
+        workflow=workflow(rule or pairs()),
         service_seconds=effort,
         loops=loops,
         root_seed=7,
@@ -88,9 +98,12 @@ def outcome(result: IntegrationResult) -> list[tuple[str, str, str, float | None
 
 
 @pytest.fixture
-def adverse(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, int, str]]:
-    """Draws by increment, attempt and purpose that fail or request changes; all others do not."""
-    drawn: set[tuple[str, int, str]] = set()
+def adverse(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str | int, ...]]:
+    """Draws by increment, attempt and purpose that fail or request changes; all others do not.
+
+    A bypass draws by increment and purpose only.
+    """
+    drawn: set[tuple[str | int, ...]] = set()
 
     class Draw:
         def __init__(self, value: float) -> None:
@@ -104,6 +117,7 @@ def adverse(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, int, str]]:
         return cast(Generator, Draw(0 if key in drawn else 0.5))
 
     monkeypatch.setattr("merge_carlo.simulation.integration.random_stream", stream)
+    monkeypatch.setattr("merge_carlo.simulation.engine.random_stream", stream)
     return drawn
 
 
@@ -111,7 +125,7 @@ def loops(verification: float = 600, rework: float = 100, **limits: int) -> Revi
     return RevisionLoops(verification, rework, 0.5, 0.5, 0.5, **limits)
 
 
-def test_only_failed_increments_draw_again(adverse: set[tuple[str, int, str]]) -> None:
+def test_only_failed_increments_draw_again(adverse: set[tuple[str | int, ...]]) -> None:
     # Y passes with its first draw and would fail with a second one.
     adverse |= {("x", 1, VERIFICATION), ("y", 2, VERIFICATION)}
     result = simulate(work("x"), work("y"), loops=loops(rework=900))
@@ -120,7 +134,7 @@ def test_only_failed_increments_draw_again(adverse: set[tuple[str, int, str]]) -
     assert (result.batches[0].verification_count, result.batches[0].review_visit_count) == (2, 1)
 
 
-def test_requested_changes_verify_and_review_again_without_new_results(adverse: set[tuple[str, int, str]]) -> None:
+def test_requested_changes_verify_and_review_again_without_new_results(adverse: set[tuple[str | int, ...]]) -> None:
     # Neither Y's review result nor any verification result is drawn a second time.
     adverse |= {("x", 1, CHANGE), ("y", 2, CHANGE), ("x", 2, VERIFICATION), ("y", 2, VERIFICATION)}
     result = simulate(work("x"), work("y"), effort={"x": 100, "y": 200}, loops=loops())
@@ -151,7 +165,7 @@ def test_repeated_requests_use_the_repeat_probability() -> None:
         pytest.param(1600, 2300, id="during the second verification"),
     ],
 )
-def test_leaving_before_review(leaves: float, integrated: float, adverse: set[tuple[str, int, str]]) -> None:
+def test_leaving_before_review(leaves: float, integrated: float, adverse: set[tuple[str | int, ...]]) -> None:
     adverse |= {("x", 1, VERIFICATION)}
     # The attempt limit would truncate the run if a restart counted as an attempt.
     result = simulate(work("x"), work("y", 0, leaves), loops=loops(rework=900, max_verification_attempts=2))
@@ -177,7 +191,7 @@ def test_leaving_around_review(
     duty: tuple[tuple[float, float], ...],
     integrated: float,
     active: float,
-    adverse: set[tuple[str, int, str]],
+    adverse: set[tuple[str | int, ...]],
 ) -> None:
     adverse |= {("y", 1, CHANGE)}
     result = simulate(work("x"), work("y", 0, leaves), effort={"x": 300, "y": 600}, loops=loops(0), duty=duty)
@@ -216,7 +230,7 @@ def test_leaving_affects_no_other_batch() -> None:
     ],
 )
 def test_a_batch_closes_when_its_last_increment_leaves(
-    leaves: float, active: float, adverse: set[tuple[str, int, str]]
+    leaves: float, active: float, adverse: set[tuple[str | int, ...]]
 ) -> None:
     adverse |= {("x", 1, CHANGE)}
     result = simulate(
@@ -230,7 +244,7 @@ def test_a_batch_closes_when_its_last_increment_leaves(
     assert not result.engine_truncated
 
 
-def test_a_closed_batch_releases_its_reviewer(adverse: set[tuple[str, int, str]]) -> None:
+def test_a_closed_batch_releases_its_reviewer(adverse: set[tuple[str | int, ...]]) -> None:
     result = simulate(work("x", 0, 50), work("z", 10, author="bob"), loops=loops(0), rule=OneIncrementPerBatch())
     assert outcome(result) == [("closed", "", "x", 50), ("integrated", "z", "", 150)]
 
@@ -245,7 +259,7 @@ def test_a_closed_batch_releases_its_reviewer(adverse: set[tuple[str, int, str]]
     ],
 )
 def test_nothing_happens_at_the_horizon(
-    until: float, verifications: int, visits: int, adverse: set[tuple[str, int, str]]
+    until: float, verifications: int, visits: int, adverse: set[tuple[str | int, ...]]
 ) -> None:
     adverse |= {("x", 1, CHANGE)}
     limits = loops(max_verification_attempts=1)
@@ -312,7 +326,7 @@ assert [b.ended_at for b in result.batches] == [100 * (index // 2 + 1) for index
     subprocess.run([sys.executable, "-c", script], check=True, timeout=10, env=environment)
 
 
-def test_policies_batch_the_same_work_differently(adverse: set[tuple[str, int, str]]) -> None:
+def test_policies_batch_the_same_work_differently(adverse: set[tuple[str | int, ...]]) -> None:
     adverse |= {("a2", 1, VERIFICATION)}
     increments = (work("a1"), work("a2", 100), work("b1", 0, author="bob"), work("b2", 2000, author="bob"))
     single = simulate(*increments, effort=50, loops=loops(), rule=OneIncrementPerBatch())
@@ -330,7 +344,7 @@ def test_policies_batch_the_same_work_differently(adverse: set[tuple[str, int, s
     assert [b.verification_count for b in paired.batches] == [2, 1]
 
 
-def test_an_attempt_limit_truncates_the_run(adverse: set[tuple[str, int, str]]) -> None:
+def test_an_attempt_limit_truncates_the_run(adverse: set[tuple[str | int, ...]]) -> None:
     # The other batch integrates at 700, before the limit is reached.
     increments = (work("x"), work("z", author="bob"))
     adverse |= {("x", 1, VERIFICATION), ("x", 2, VERIFICATION)}
@@ -358,7 +372,7 @@ def test_each_increment_that_only_its_author_could_review_is_named() -> None:
     assert result.limitations == ("no_eligible_reviewer:x", "no_eligible_reviewer:y")
 
 
-def test_measures_count_work_that_crosses_either_edge_of_the_window(adverse: set[tuple[str, int, str]]) -> None:
+def test_measures_count_work_that_crosses_either_edge_of_the_window(adverse: set[tuple[str | int, ...]]) -> None:
     adverse |= {("e1", 1, CHANGE)}
     increments = (
         # Integrates at 800, before the window.
@@ -391,6 +405,7 @@ def test_measures_count_work_that_crosses_either_edge_of_the_window(adverse: set
         ready_to_integration_median=Metric(1000),
         ready_to_integration_p95=Metric(1700),
         integrated_batches=4,
+        bypassed_increments=Metric(None, "no_review_bypass"),
         batch_size_median=Metric(2),
         batch_size_p95=Metric(2),
         # A 200, B 300, C 100 and E 0.
@@ -407,7 +422,7 @@ def test_measures_count_work_that_crosses_either_edge_of_the_window(adverse: set
     assert replace(result, metrics=None) == simulate(*increments, loops=loops())
 
 
-def test_a_visit_queued_as_the_window_starts_demands_its_effort(adverse: set[tuple[str, int, str]]) -> None:
+def test_a_visit_queued_as_the_window_starts_demands_its_effort(adverse: set[tuple[str | int, ...]]) -> None:
     # 999.9 + 0.1 is 1000 on paper and as a float, but the exact sum of the two floats is just below it.
     window = MetricWindow(1000, 9000, 60, 0)
     limits = loops(verification=0.1)
@@ -417,7 +432,251 @@ def test_a_visit_queued_as_the_window_starts_demands_its_effort(adverse: set[tup
     assert metrics.review_service.consumed_seconds == pytest.approx(100)
 
 
-def test_measures_without_a_sample_or_a_complete_run_are_undefined(adverse: set[tuple[str, int, str]]) -> None:
+def items(result: IntegrationResult) -> list[tuple[str, float, float | None, float | None]]:
+    """When the review item of each batch was created, started and completed."""
+    assert result.review_items is not None
+    return [(i.batch_id, i.queued_at, i.started_at, i.completed_at) for i in result.review_items]
+
+
+@pytest.mark.parametrize(
+    "until,completed,active",
+    [
+        pytest.param(9000, 1300, 300, id="completes"),
+        pytest.param(1300, None, 300, id="would end at the horizon"),
+        pytest.param(1200, None, 200, id="is still running at the horizon"),
+        pytest.param(1000, None, 0, id="would start at the horizon"),
+    ],
+)
+@pytest.mark.parametrize("deadline", [None, 1100])
+def test_a_verified_batch_integrates_before_its_review(
+    until: float, completed: float | None, active: float, deadline: float | None
+) -> None:
+    """Neither the review, the horizon nor a deadline after integration changes what integrated at 600."""
+    result = simulate(
+        *(work("x", 0, deadline), work("y")),
+        effort={"x": 100, "y": 200},
+        loops=RevisionLoops(600),
+        duty=((1000, 9000),),
+        until=until,
+        workflow=direct,
+    )
+    assert outcome(result) == [("integrated", "x y", "", 600)]
+    batch = result.batches[0]
+    assert (batch.verification_count, batch.review_visit_count, batch.active_review_seconds) == (1, 0, 0)
+    started = 1000 if until > 1000 else None
+    reviewer = None if started is None else "rob"
+    assert result.review_items == (
+        ReviewItem("x", 600, started, completed, reviewer, active, (), censored=completed is None),
+    )
+    assert result.reviewers[0].active_seconds == active
+
+
+def test_a_finding_is_counted_and_changes_nothing_else(adverse: set[tuple[str | int, ...]]) -> None:
+    increments = (work("x"), work("y"), work("z", 100))
+    clean = simulate(*increments, loops=loops(), rule=pairs(3), workflow=direct)
+    # Only the first requested-change draw of an increment decides, as in its first blocking review.
+    adverse |= {("y", 1, CHANGE), ("z", 2, CHANGE)}
+    found = simulate(*increments, loops=loops(max_review_visits=1), rule=pairs(3), workflow=direct)
+    assert clean.review_items is not None and found.review_items is not None
+    assert found.review_items == (replace(clean.review_items[0], findings=("y",)),)
+    assert items(found) == [("x", 700, 700, 1000)]
+    assert replace(found, review_items=None) == replace(clean, review_items=None)
+    alone = simulate(*increments, loops=loops(), rule=OneIncrementPerBatch(), workflow=direct)
+    assert alone.review_items is not None
+    assert {i.batch_id: i.findings for i in alone.review_items} == {"x": (), "y": ("y",), "z": ()}
+
+
+def test_findings_use_the_first_change_probability() -> None:
+    for first, repeat, findings in ((1, 0, ("x", "y")), (0, 1, ())):
+        limits = RevisionLoops(first_change_probability=first, repeat_change_probability=repeat)
+        (item,) = simulate(work("x"), work("y"), loops=limits, workflow=direct).review_items or ()
+        assert item.findings == findings
+
+
+@pytest.mark.parametrize(
+    "duty,starts",
+    [
+        # X is reviewed until 700, when Y integrates. Z has waited since 650, so it comes first.
+        pytest.param(((0, 9000),), {"x": 600, "z": 700, "y": 800}, id="a review ends at an integration"),
+        pytest.param(((600, 9000),), {"x": 600, "z": 700, "y": 800}, id="duty starts at an integration"),
+        pytest.param(((0, 600), (900, 9000)), {"x": 900, "z": 1000, "y": 1100}, id="duty ends at an integration"),
+        # X is interrupted at 650, after half of its effort, and keeps its reviewer.
+        pytest.param(((600, 650), (900, 9000)), {"x": 600, "z": 950, "y": 1050}, id="duty interrupts a review"),
+    ],
+)
+def test_simultaneous_events_around_an_integration(
+    duty: tuple[tuple[float, float], ...], starts: dict[str, float]
+) -> None:
+    increments = (work("x"), work("y", 100), work("z", 50))
+    result = simulate(*increments, loops=RevisionLoops(600), duty=duty, rule=OneIncrementPerBatch(), workflow=direct)
+    assert {name: at for name, _, at, _ in items(result)} == starts
+    assert {b.batch.batch_id: b.ended_at for b in result.batches} == {"x": 600, "z": 650, "y": 700}
+
+
+def test_a_review_that_ends_at_an_integration_frees_its_reviewer_for_the_new_item() -> None:
+    result = simulate(work("x"), work("y", 100), loops=RevisionLoops(600), rule=OneIncrementPerBatch(), workflow=direct)
+    assert items(result) == [("x", 600, 600, 700), ("y", 700, 700, 800)]
+
+
+def test_an_increment_that_leaves_as_its_verification_ends_does_not_integrate() -> None:
+    result = simulate(work("x"), work("y", 0, 600), loops=RevisionLoops(600), workflow=direct)
+    assert outcome(result) == [("integrated", "x", "y", 1200)]
+    # Only X is reviewed.
+    assert items(result) == [("x", 1200, 1200, 1300)]
+
+
+def test_an_attempt_limit_keeps_the_items_of_a_truncated_run(adverse: set[tuple[str | int, ...]]) -> None:
+    adverse |= {("x", 1, VERIFICATION)}
+    limits = loops(max_verification_attempts=1)
+    result = simulate(
+        *(work("x"), work("z", author="bob")),
+        effort=400,
+        loops=limits,
+        rule=OneIncrementPerBatch(),
+        workflow=direct,
+    )
+    assert result.engine_truncated
+    assert result.review_items == (ReviewItem("z", 600, 600, None, "rob", 100, (), censored=False),)
+
+
+def test_measures_of_review_after_integration(adverse: set[tuple[str | int, ...]]) -> None:
+    def two(name: str, ready: float, author: str = "", leaves: float | None = None) -> tuple[WorkIncrement, ...]:
+        return work(f"{name}1", ready, author=author or name), work(f"{name}2", ready, leaves, author or name)
+
+    # Both increments of D have a finding, which is still one review with findings. A completes before the window.
+    adverse |= {(name, 1, CHANGE) for name in ("a1", "b1", "d1", "d2")}
+    increments = (
+        *two("a", 0),  # Created at 100, reviewed 100-500.
+        *two("b", 100),  # Created at 200, reviewed 500-1000: it completes as the window starts.
+        *two("c", 600),  # Created at 700, reviewed 1000-1200.
+        *two("f", 900, "rob"),  # Created as the window starts. Rob cannot review it.
+        *two("d", 1000),  # Created at 1100, reviewed 1200-1500.
+        *two("e", 1500),  # Created at 1600, reviewed 1600-1700.
+        *two("g", 1700),  # Created at 1800. Half of its effort is left at the horizon.
+        *two("h", 1700, "", 1750),  # H2 leaves and the verification restarts, so H1 is created at 1850.
+    )
+    per_increment = {"a": 200, "b": 250, "c": 100, "d": 150, "e": 50, "f": 25, "g": 200, "h": 35}
+    window = MetricWindow(1000, 2000, 60, 0)
+    result = simulate(
+        *increments,
+        effort={i.increment_id: per_increment[i.increment_id[0]] for i in increments},
+        loops=loops(100),
+        until=2000,
+        workflow=direct,
+        measurement=window,
+    )
+    assert result.metrics is not None
+    measured = result.metrics.post_integration_review
+    assert measured is not None
+    assert measured == PostIntegrationReviewMetrics(
+        review_debt_start=2,  # B and C
+        created_items=5,  # D to H
+        completed_items=4,  # B to E
+        review_debt_end=3,  # F, G and H
+        unreviewed_increments_end=5,
+        # F 1000, G 200 and H 150.
+        review_debt_age_median=Metric(200),
+        review_debt_age_p95=measured.review_debt_age_p95,
+        started_reviews=4,
+        # C 300, D 100, E 0 and G 0.
+        integration_to_review_start_median=Metric(50),
+        integration_to_review_start_p95=measured.integration_to_review_start_p95,
+        # B 800, C 500, D 400 and E 100.
+        integration_to_review_completion_median=Metric(450),
+        integration_to_review_completion_p95=measured.integration_to_review_completion_p95,
+        reviews_with_findings=2,  # B and D
+        waiting_items_peak=2,  # F with D, and later F with H
+        waiting_items_time_average=1.25,  # F 1000, D 100 and H 150 seconds of 1000
+    )
+    assert [
+        measured.review_debt_age_p95.value,
+        measured.integration_to_review_start_p95.value,
+        measured.integration_to_review_completion_p95.value,
+    ] == pytest.approx([920, 270, 755])
+    # Demanded: F 50, D 300, E 100, G 400 and H 35. Consumed: C 200, D 300, E 100 and G 200.
+    assert result.metrics.review_service == ReviewService(1000, Metric(885), 800, 0)
+    integration = result.metrics.integration
+    assert (integration.integrated_batches, integration.open_increments_end) == (5, 0)
+    assert integration.bypassed_increments == Metric(None, "no_review_bypass")
+    assert integration.branch_lifetime_median == Metric(None, "no_pull_request_branch")
+
+
+def test_missing_review_capacity_gives_debt_and_no_latency() -> None:
+    window = MetricWindow(0, 9000, 60, 0)
+    # Rob has duty, but the only item is his own.
+    result = simulate(work("x", author="rob"), work("y", author="rob"), workflow=direct, measurement=window)
+    assert outcome(result) == [("integrated", "x y", "", 0)]
+    assert result.limitations == ("no_eligible_reviewer:x", "no_eligible_reviewer:y")
+    assert result.metrics is not None and result.metrics.post_integration_review is not None
+    measured = result.metrics.post_integration_review
+    assert (measured.created_items, measured.completed_items, measured.review_debt_end) == (1, 0, 1)
+    assert (measured.waiting_items_peak, measured.waiting_items_time_average) == (1, 1)
+    assert measured.integration_to_review_start_median == Metric(None, "no_started_reviews")
+    assert measured.integration_to_review_completion_p95 == Metric(None, "no_completed_reviews")
+    assert measured.review_debt_age_median == Metric(9000)
+    reviewed = simulate(work("x"), work("y"), workflow=direct, measurement=window).metrics
+    assert reviewed is not None and reviewed.post_integration_review is not None
+    assert reviewed.post_integration_review.review_debt_age_median == Metric(None, "no_review_debt")
+
+
+def bypassing(bypass: ReviewBypass) -> Callable[[PackagingRule], IntegrationWorkflow]:
+    return lambda rule: replace(pull_requests(rule), bypass=bypass)
+
+
+@pytest.mark.parametrize(
+    "y,ends,visits",
+    [
+        pytest.param(work("y", eligible=True), 600, 0, id="every increment is eligible and none is audited"),
+        pytest.param(work("y"), 1200, 1, id="one is ineligible"),
+        pytest.param(work("audited", eligible=True), 1200, 1, id="one is audited"),
+        pytest.param(work("y", 0, 300), 900, 0, id="the ineligible one leaves during verification"),
+        pytest.param(work("y", 0, 600), 1200, 0, id="the ineligible one leaves as verification ends"),
+        pytest.param(work("audited", 0, 300, eligible=True), 900, 0, id="the audited one leaves during verification"),
+        # The batch keeps the review that it was given when it passed.
+        pytest.param(work("y", 0, 700), 1100, 1, id="the ineligible one leaves while the batch waits"),
+        pytest.param(work("y", 0, 1050), 1100, 1, id="the ineligible one leaves during review"),
+    ],
+)
+def test_a_batch_bypasses_review_only_when_no_increment_needs_one(
+    y: WorkIncrement, ends: float, visits: int, adverse: set[tuple[str | int, ...]]
+) -> None:
+    adverse |= {("audited", "bypass-audit")}
+    result = simulate(
+        *(work("x", eligible=True), y),
+        loops=loops(),
+        duty=((1000, 9000),),
+        workflow=bypassing(ReviewBypass(None, 0.5)),
+        measurement=MetricWindow(0, 9000, 60, 0),
+    )
+    (batch,) = result.batches
+    assert (batch.state, batch.ended_at, batch.review_visit_count) == ("integrated", ends, visits)
+    # Never both bypassed and reviewed, and never review debt.
+    assert batch.review_bypassed == (visits == 0) == (batch.active_review_seconds == 0)
+    assert result.review_items is None
+    assert result.metrics is not None and result.metrics.post_integration_review is None
+    assert result.metrics.integration.bypassed_increments == Metric(0 if visits else len(batch.increments))
+    assert (result.metrics.review_service.demanded_seconds == Metric(0)) == batch.review_bypassed
+
+
+def test_a_batch_that_was_reviewed_is_reviewed_again_after_its_ineligible_increment_left(
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    adverse |= {("y", 1, CHANGE)}
+    increments = (work("x", eligible=True), work("y", 0, 850))
+    result = simulate(*increments, loops=loops(), workflow=bypassing(ReviewBypass(None, 0)))
+    # Reviewed 600-800, reworked until 900, verified until 1500 and reviewed until 1600.
+    assert outcome(result) == [("integrated", "x", "y", 1600)]
+    assert (result.batches[0].review_visit_count, result.batches[0].review_bypassed) == (2, False)
+
+
+def test_a_batch_that_fails_verification_bypasses_only_after_it_passes(adverse: set[tuple[str | int, ...]]) -> None:
+    adverse |= {("x", 1, VERIFICATION)}
+    result = simulate(work("x"), work("y"), loops=loops(), workflow=bypassing(ReviewBypass(1, 0)))
+    assert outcome(result) == [("integrated", "x y", "", 1300)]
+    assert result.batches[0].review_bypassed
+
+
+def test_measures_without_a_sample_or_a_complete_run_are_undefined(adverse: set[tuple[str | int, ...]]) -> None:
     window = MetricWindow(0, 9000, 60, 0)
     metrics = simulate(work("x"), measurement=window).metrics
     assert metrics is not None
@@ -451,6 +710,49 @@ def test_pull_request_policies_differ_only_in_name() -> None:
 
 
 @pytest.mark.parametrize(
+    "review,bypass", [("continuous_post_integration_review", None), ("blocking_review", ReviewBypass(1, 0))]
+)
+def test_direct_to_trunk_integrates_when_pull_requests_do(review: Any, bypass: ReviewBypass | None) -> None:
+    def run(policy: Any) -> IntegrationResult:
+        return simulate(
+            *(work("x"), work("y", 50)),
+            loops=loops(),
+            rule=OneIncrementPerBatch(),
+            workflow=lambda rule: IntegrationWorkflow(policy, rule, "direct_verification", review, bypass),
+            measurement=MetricWindow(0, 9000, 60, 0),
+        )
+
+    trunk, *branches = map(run, ("direct_to_trunk", "short_lived_pull_request", "long_lived_pull_request"))
+    assert outcome(trunk) == [("integrated", "x", "", 600), ("integrated", "y", "", 650)]
+    assert trunk.metrics is not None
+    assert trunk.metrics.integration.branch_lifetime_median == Metric(None, "no_pull_request_branch")
+    for result in branches:
+        assert (result.batches, result.review_items) == (trunk.batches, trunk.review_items)
+        assert result.metrics is not None and result.metrics.integration.branch_lifetime_median == Metric(600)
+
+
+def test_items_created_together_are_reviewed_in_the_order_of_their_batches(
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    # Both batches close at the cadence boundary 500 and integrate at 1100, although the later name opens first.
+    result = simulate(
+        *(work("z"), work("a", 100, author="sue")),
+        loops=loops(),
+        rule=replace(pairs(), cadence_seconds=500),
+        workflow=direct,
+    )
+    assert [batch.ended_at for batch in result.batches] == [1100, 1100]
+    assert result.review_items is not None
+    assert {item.batch_id: item.started_at for item in result.review_items} == {"a": 1100, "z": 1200}
+
+
+def test_a_bypassed_batch_needs_no_reviewer() -> None:
+    result = simulate(work("x", author="rob"), workflow=bypassing(ReviewBypass(1, 0)), rule=OneIncrementPerBatch())
+    assert result.batches[0].review_bypassed
+    assert result.limitations == ()
+
+
+@pytest.mark.parametrize(
     "policy,review,bypass,error",
     [
         ("direct_to_trunk", "blocking_review", None, "^direct_to_trunk cannot"),
@@ -469,24 +771,20 @@ def test_invalid_combinations_are_rejected(policy: Any, review: Any, bypass: Rev
 
 
 @pytest.mark.parametrize(
-    "gate,policy,review,bypass,missing",
+    "policy,review,bypass",
     [
-        ("direct_verification", "direct_to_trunk", "blocking_review", ReviewBypass(1, 0), "review bypass"),
-        ("direct_verification", "long_lived_pull_request", "blocking_review", ReviewBypass(None, 0.5), "review bypass"),
-        ("direct_verification", "direct_to_trunk", "continuous_post_integration_review", None, "continuous"),
-        ("direct_verification", "long_lived_pull_request", "continuous_post_integration_review", None, "continuous"),
-        ("merge_queue", "short_lived_pull_request", "blocking_review", None, "merge_queue"),
-        ("merge_queue", "direct_to_trunk", "blocking_review", ReviewBypass(1, 0), "merge_queue"),
-        ("merge_queue", "long_lived_pull_request", "blocking_review", ReviewBypass(None, 0.5), "merge_queue"),
-        ("merge_queue", "direct_to_trunk", "continuous_post_integration_review", None, "merge_queue"),
-        ("merge_queue", "long_lived_pull_request", "continuous_post_integration_review", None, "merge_queue"),
+        ("short_lived_pull_request", "blocking_review", None),
+        ("direct_to_trunk", "blocking_review", ReviewBypass(1, 0)),
+        ("long_lived_pull_request", "blocking_review", ReviewBypass(None, 0.5)),
+        ("direct_to_trunk", "continuous_post_integration_review", None),
+        ("long_lived_pull_request", "continuous_post_integration_review", None),
     ],
 )
-def test_valid_combinations_of_later_features_are_not_yet_supported(
-    gate: Any, policy: Any, review: Any, bypass: ReviewBypass | None, missing: str
+def test_a_merge_queue_gate_is_valid_but_not_yet_supported(
+    policy: Any, review: Any, bypass: ReviewBypass | None
 ) -> None:
-    workflow = IntegrationWorkflow(policy, OneIncrementPerBatch(), gate, review, bypass)
-    with pytest.raises(ValueError, match=f"^{missing}.* not yet supported"):
+    workflow = IntegrationWorkflow(policy, OneIncrementPerBatch(), "merge_queue", review, bypass)
+    with pytest.raises(ValueError, match="^merge_queue is not yet supported"):
         run_integration((), (), span=span(0, 1), workflow=workflow, service_seconds=1)
 
 
@@ -509,7 +807,8 @@ def test_deadlines_are_drawn_once_before_packaging() -> None:
 # A small time grid makes simultaneous events common.
 arrivals = st.lists(st.tuples(st.sampled_from(["ada", "rob", "sue"]), st.integers(0, 40)), max_size=9).map(
     lambda items: tuple(
-        PullRequest(f"p{index}", author, WorkOrigin.HUMAN, ready) for index, (author, ready) in enumerate(items)
+        PullRequest(f"p{index}", author, WorkOrigin.HUMAN, ready, bypass_eligible=index % 3 == 0)
+        for index, (author, ready) in enumerate(items)
     )
 )
 rules = st.builds(
@@ -518,18 +817,27 @@ rules = st.builds(
 patience = st.none() | st.builds(
     lambda elapsed: Abandonment(0.6, tuple(elapsed)), st.lists(st.integers(1, 40), min_size=1, max_size=4)
 )
+BYPASSED: Any = ("direct_verification", "blocking_review", ReviewBypass(1, 0))
 REVIEWERS = (Reviewer("rob", (span(0, 25), span(31, 50))), Reviewer("sue", (span(10, 60),)))
 
 
 @pytest.mark.property
 @settings(deadline=None)
-@given(arrivals, patience, st.integers(0, 999), st.sampled_from([(0.5, 0.0, 0.0), (0.0, 0.6, 0.4)]), st.integers(0, 6))
+@given(
+    arrivals,
+    patience,
+    st.integers(0, 999),
+    st.sampled_from([(0.5, 0.0, 0.0), (0.0, 0.6, 0.4)]),
+    st.integers(0, 6),
+    st.sampled_from([None, ReviewBypass(0.6, 0.4), ReviewBypass(None, 0.4), ReviewBypass(1, 0)]),
+)
 def test_single_increments_behave_like_pull_requests(
     proposals: tuple[PullRequest, ...],
     abandonment: Abandonment | None,
     seed: int,
     probabilities: tuple[float, float, float],
     delay: int,
+    bypass: ReviewBypass | None,
 ) -> None:
     """Failures and requested changes are not combined: only a pull request verifies its rework anew."""
     limits = RevisionLoops(delay, 3, *probabilities, max_review_visits=3, max_verification_attempts=3)
@@ -542,6 +850,7 @@ def test_single_increments_behave_like_pull_requests(
         service_seconds=service,
         loops=limits,
         abandonment=abandonment,
+        bypass=bypass,
         root_seed=seed,
         replication=2,
         measurement=window,
@@ -550,7 +859,7 @@ def test_single_increments_behave_like_pull_requests(
         draw_increments(proposals, abandonment, root_seed=seed, replication=2),
         REVIEWERS,
         span=span(0, 60),
-        workflow=pull_requests(OneIncrementPerBatch()),
+        workflow=replace(pull_requests(OneIncrementPerBatch()), bypass=bypass),
         service_seconds=service,
         loops=limits,
         root_seed=seed,
@@ -581,13 +890,21 @@ def test_single_increments_behave_like_pull_requests(
         reference.ready_to_merge_median.value,
         reference.ready_to_merge_p95.value,
     )
+    assert measured.bypassed_increments.value == (None if bypass is None else reference.unreviewed_merges)
     ends = {
         PullRequestState.MERGED: "integrated",
         PullRequestState.CLOSED_WITHOUT_MERGE: "closed",
         PullRequestState.UNRESOLVED: "censored",
     }
     assert {
-        b.batch.batch_id: (b.state, b.ended_at, b.verification_count, b.review_visit_count, b.active_review_seconds)
+        b.batch.batch_id: (
+            b.state,
+            b.ended_at,
+            b.verification_count,
+            b.review_visit_count,
+            b.active_review_seconds,
+            b.review_bypassed,
+        )
         for b in result.batches
     } == {
         p.pr_id: (
@@ -596,6 +913,7 @@ def test_single_increments_behave_like_pull_requests(
             p.verification_count,
             p.review_visit_count,
             p.active_review_seconds,
+            p.review_bypassed,
         )
         for p in expected.pull_requests
     }
@@ -630,6 +948,58 @@ def test_every_increment_ends_exactly_once(
             assert increment.abandonment_deadline is not None and increment.abandonment_deadline <= batch.ended_at
     assert sum(b.active_review_seconds for b in result.batches) == sum(r.active_seconds for r in result.reviewers)
     assert all(r.active_seconds <= r.duty_seconds for r in result.reviewers)
+
+
+@pytest.mark.property
+@settings(deadline=None)
+@given(arrivals, patience, st.integers(0, 999), rules, st.integers(0, 6), st.integers(0, 59))
+def test_reviews_after_integration_balance_and_never_change_it(
+    proposals: tuple[PullRequest, ...],
+    abandonment: Abandonment | None,
+    seed: int,
+    rule: PackagingRule,
+    delay: int,
+    start: int,
+) -> None:
+    def run(reviewers: tuple[Reviewer, ...], workflow: IntegrationWorkflow) -> IntegrationResult:
+        return run_integration(
+            draw_increments(proposals, abandonment, root_seed=seed, replication=0),
+            reviewers,
+            span=span(0, 60),
+            workflow=workflow,
+            service_seconds=3,
+            loops=RevisionLoops(delay, 3, 0.4, 0.4, 0.4),
+            root_seed=seed,
+            measurement=MetricWindow(start, 60, 60, 0),
+        )
+
+    result = run(REVIEWERS, direct(rule))
+    # Reviewers, or a policy without any review, leave the same batches integrated at the same times.
+    assert run((), direct(rule)).batches == result.batches
+    unreviewed = run(REVIEWERS, IntegrationWorkflow("direct_to_trunk", rule, *BYPASSED))
+    assert outcome(unreviewed) == outcome(result)
+    assert all(b.review_bypassed == (b.state == "integrated") for b in unreviewed.batches)
+    assert not any(r.active_seconds for r in unreviewed.reviewers)
+
+    assert result.review_items is not None and result.metrics is not None
+    integrated = {b.batch.batch_id: b for b in result.batches if b.state == "integrated"}
+    assert [item.batch_id for item in result.review_items] == list(integrated)
+    for item in result.review_items:
+        batch = integrated[item.batch_id]
+        effort = 3 * len(batch.increments)
+        assert item.queued_at == batch.ended_at
+        assert item.censored == (item.completed_at is None)
+        assert item.reviewer_id != batch.batch.author_id
+        assert (item.reviewer_id is None) == (item.started_at is None)
+        assert item.active_review_seconds <= effort
+        assert item.censored or item.active_review_seconds == effort
+        assert item.censored <= (not item.findings)
+    assert sum(i.active_review_seconds for i in result.review_items) == sum(r.active_seconds for r in result.reviewers)
+    measured = result.metrics.post_integration_review
+    assert measured is not None
+    assert measured.review_debt_start + measured.created_items == measured.completed_items + measured.review_debt_end
+    assert measured.created_items == result.metrics.integration.integrated_batches
+    assert measured.review_debt_end == sum(item.censored for item in result.review_items)
 
 
 @pytest.mark.property

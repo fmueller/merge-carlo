@@ -495,6 +495,30 @@ POLICY = {
 }
 
 
+INTEGRATION_COLUMNS = {
+    "Open at the start": "integration.open_increments_start",
+    "Ready in the window": "integration.ready_increments",
+    "Integrated": "integration.integrated_increments",
+    "Abandoned": "integration.abandoned_increments",
+    "Open at the end": "integration.open_increments_end",
+    "Ready to integration, median": "integration.ready_to_integration_median",
+    "Ready to integration, p95": "integration.ready_to_integration_p95",
+    "Integrated batches": "integration.integrated_batches",
+    "Batch size, median": "integration.batch_size_median",
+    "Batch size, p95": "integration.batch_size_p95",
+    "Batch age, median": "integration.batch_age_median",
+    "Batch age, p95": "integration.batch_age_p95",
+    "Branch lifetime, median": "integration.branch_lifetime_median",
+    "Branch lifetime, p95": "integration.branch_lifetime_p95",
+    "Batches open at the end": "integration.open_batches_end",
+    "Duty": "review_service.duty_seconds",
+    "Utilization": "all_work.review_utilization",
+    "Demanded service": "review_service.demanded_seconds",
+    "Consumed service": "review_service.consumed_seconds",
+    "Service on repeat visits": "review_service.repeat_visit_seconds",
+}
+
+
 def batched(*policies: Mapping[str, object]) -> dict[str, Any]:
     """Return the fixture with a scenario that integrates batches, saved with these settings."""
     data = fixture().model_dump(mode="json")
@@ -543,29 +567,38 @@ def batched(*policies: Mapping[str, object]) -> dict[str, Any]:
         pytest.param(
             "Integration policies",
             batched(POLICY),
+            INTEGRATION_COLUMNS,
+            id="integration policies",
+        ),
+        pytest.param(
+            "Integration policies",
+            batched(POLICY | {"bypass": {"eligible_fraction": 0.5, "audit_fraction": 0.1}}),
+            INTEGRATION_COLUMNS | {"Increments that bypassed review": "integration.bypassed_increments"},
+            id="review bypass",
+        ),
+        pytest.param(
+            "Review after integration",
+            batched(POLICY | {"review": "continuous_post_integration_review"}),
             {
-                "Open at the start": "integration.open_increments_start",
-                "Ready in the window": "integration.ready_increments",
-                "Integrated": "integration.integrated_increments",
-                "Abandoned": "integration.abandoned_increments",
-                "Open at the end": "integration.open_increments_end",
-                "Ready to integration, median": "integration.ready_to_integration_median",
-                "Ready to integration, p95": "integration.ready_to_integration_p95",
-                "Integrated batches": "integration.integrated_batches",
-                "Batch size, median": "integration.batch_size_median",
-                "Batch size, p95": "integration.batch_size_p95",
-                "Batch age, median": "integration.batch_age_median",
-                "Batch age, p95": "integration.batch_age_p95",
-                "Branch lifetime, median": "integration.branch_lifetime_median",
-                "Branch lifetime, p95": "integration.branch_lifetime_p95",
-                "Batches open at the end": "integration.open_batches_end",
+                "Review debt at the start": "post_integration_review.review_debt_start",
+                "Items created": "post_integration_review.created_items",
+                "Reviews completed": "post_integration_review.completed_items",
+                "Review debt at the end": "post_integration_review.review_debt_end",
+                "Unreviewed increments at the end": "post_integration_review.unreviewed_increments_end",
+                "Debt age, median": "post_integration_review.review_debt_age_median",
+                "Debt age, p95": "post_integration_review.review_debt_age_p95",
+                "Reviews started": "post_integration_review.started_reviews",
+                "Integration to review start, median": "post_integration_review.integration_to_review_start_median",
+                "Integration to review start, p95": "post_integration_review.integration_to_review_start_p95",
+                "Integration to completion, median": "post_integration_review.integration_to_review_completion_median",
+                "Integration to completion, p95": "post_integration_review.integration_to_review_completion_p95",
+                "Reviews with findings": "post_integration_review.reviews_with_findings",
+                "Items waiting, time average": "post_integration_review.waiting_items_time_average",
+                "Items waiting, peak": "post_integration_review.waiting_items_peak",
                 "Duty": "review_service.duty_seconds",
                 "Utilization": "all_work.review_utilization",
-                "Demanded service": "review_service.demanded_seconds",
-                "Consumed service": "review_service.consumed_seconds",
-                "Service on repeat visits": "review_service.repeat_visit_seconds",
             },
-            id="integration policies",
+            id="review after integration",
         ),
     ],
 )
@@ -602,6 +635,10 @@ def test_reject_queue_settings_without_one_simulated_scenario(scenarios: list[st
 def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
     (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY)))
     assert "| bounded | 2 to 3 (maximum 4) | 0.5 to 7654321 (maximum 7654321) | 1234567 |" in render_report(tmp_path)
+    for eligible, shown in ((None, "as labeled"), (0.7654321, "0.7654321")):
+        bypass = {"eligible_fraction": eligible, "audit_fraction": 0.1234567}
+        (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY | {"bypass": bypass})))
+        assert f"bypass: eligible {shown}, audited 0.1234567 |" in render_report(tmp_path)
 
 
 @pytest.mark.parametrize(

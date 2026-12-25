@@ -1,0 +1,12 @@
+# Every number in this file is invented. It belongs to review-policies.yaml.
+schema_version: 1
+assumptions:
+  - name: base
+    active_service: {kind: lognormal, median_seconds: 900, sigma: 0.4}
+    loops:
+      verification_seconds: 1800
+      author_response_seconds: 7200
+      verification_failure_probability: 0.1
+      # Under blocking review this requests changes. After integration it is a finding.
+      first_change_probability: 0.3
+      repeat_change_probability: 0.1

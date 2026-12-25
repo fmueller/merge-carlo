@@ -23,6 +23,7 @@ from merge_carlo.reporting import (
     MERGES_PER_ADDED_ARRIVAL,
     MODEL_EFFORT_REPLACED,
     ONLY_DECLARED_COMPARISONS,
+    REMEDIATION_NOT_MODELED,
     TRUNK_BREAKAGE_NOT_MODELED,
     BoundedPackagingSettings,
     Comparison,
@@ -31,6 +32,7 @@ from merge_carlo.reporting import (
     OriginAssumptions,
     Probability,
     ReplicationCount,
+    ReviewBypassSettings,
     RunIdentity,
     Summary,
     SummaryRow,
@@ -41,7 +43,7 @@ from merge_carlo.reporting import (
 from merge_carlo.reporting import Evidence as Evidence
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.engine import FIFOResult
-from merge_carlo.simulation.integration import IntegrationMetrics
+from merge_carlo.simulation.integration import IntegrationMetrics, PostIntegrationReviewMetrics
 from merge_carlo.simulation.metrics import (
     HorizonShare,
     MergeQueueMetrics,
@@ -56,7 +58,13 @@ from merge_carlo.simulation.runner import Experiment, PairedRuns, RunCounts, Run
 
 # Reasons that hold for a whole run. They come before what the other run of a pair lacks, so a measure has at most
 # one reason besides truncation, as _summary_size_bound assumes.
-_RUN_REASONS = ("engine_truncated", "no_merge_queue", "not_a_pull_request_run", "no_integration_policy")
+_RUN_REASONS = (
+    "engine_truncated",
+    "no_merge_queue",
+    "not_a_pull_request_run",
+    "no_integration_policy",
+    "no_pull_request_branch",
+)
 # "When the model version changes" in docs/artifacts.md says when to raise this.
 MODEL_VERSION = "fifo-v0.1"
 DEPENDENCY_NAMES = ("numpy", "simpy", "pydantic", "httpx", "pyyaml", "typer")
@@ -153,7 +161,12 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
             None if metrics is None else getattr(metrics, level), truncated or "not_a_pull_request_run"
         ).items()
     }
-    measured: dict[str, dict[str, Metric | float]] = {"review_service": {}, "merge_queue": {}, "integration": {}}
+    measured: dict[str, dict[str, Metric | float]] = {
+        "review_service": {},
+        "merge_queue": {},
+        "integration": {},
+        "post_integration_review": {},
+    }
     if metrics is not None:
         measured["review_service"] = _fields(metrics.review_service)
         measured["integration"] = _as_increments(metrics.all_work)
@@ -163,6 +176,8 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
         service = batches.review_service
         measured["review_service"] = _fields(service)
         measured["integration"] = _fields(batches.integration)
+        if batches.post_integration_review is not None:
+            measured["post_integration_review"] = _fields(batches.post_integration_review)
         # Utilization describes the reviewers, not the pull requests, so it means the same for batches.
         values["all_work.review_utilization"] = (
             Metric(service.consumed_seconds / service.duty_seconds)
@@ -173,6 +188,7 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
         ("review_service", ReviewService, truncated),
         ("merge_queue", MergeQueueMetrics, truncated or "no_merge_queue"),
         ("integration", IntegrationMetrics, truncated or "no_integration_policy"),
+        ("post_integration_review", PostIntegrationReviewMetrics, truncated or "no_post_integration_review"),
     ):
         for field in fields(contract):
             value = measured[group].get(field.name, Metric(None, missing))
@@ -180,7 +196,9 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
     return values
 
 
-def _fields(measures: ReviewService | MergeQueueMetrics | IntegrationMetrics) -> dict[str, Metric | float]:
+def _fields(
+    measures: ReviewService | MergeQueueMetrics | IntegrationMetrics | PostIntegrationReviewMetrics,
+) -> dict[str, Metric | float]:
     return {field.name: getattr(measures, field.name) for field in fields(measures)}
 
 
@@ -301,6 +319,11 @@ def _integration_policies(experiment: Experiment) -> list[IntegrationSettings]:
                 gate=workflow.gate,
                 review=workflow.review,
                 packaging=packaging,
+                bypass=None
+                if workflow.bypass is None
+                else ReviewBypassSettings(
+                    eligible_fraction=workflow.bypass.eligible_fraction, audit_fraction=workflow.bypass.audit_fraction
+                ),
             )
         )
     return found
@@ -405,8 +428,8 @@ def _bundle(
             # One increment per batch has no parameters, so its record would not name the rule.
             packaging = scenario["integration"]["packaging"]
             packaging["rule"] = "bounded" if packaging else "one_increment_per_batch"
-            # Bypass is not supported with batches yet; leave it out like every undeclared input.
-            del scenario["integration"]["bypass"]
+            if scenario["integration"]["bypass"] is None:
+                del scenario["integration"]["bypass"]
     if not experiment.comparisons:
         del resolved["comparisons"]
     configuration = {
@@ -471,6 +494,8 @@ def _bundle(
     integration_policies = _integration_policies(experiment)
     if merge_queues or integration_policies:
         limitations.add(TRUNK_BREAKAGE_NOT_MODELED)
+    if any(item.review == "continuous_post_integration_review" for item in integration_policies):
+        limitations.add(REMEDIATION_NOT_MODELED)
     run = run_experiment(experiment)
     previous_baseline: tuple[str, int] | None = None
     with (
@@ -515,14 +540,16 @@ def _bundle(
                             row.trace,
                             mode="json",
                             # The v1 trace contract lacks the completion evidence for held-out replay. A run
-                            # without a merge queue leaves out the queue's log.
+                            # without a merge queue leaves out the queue's log, and one without review after
+                            # integration its items.
                             exclude={
                                 side: {
                                     "pull_requests": {"__all__": {"first_review_completed_at"}},
                                     **({"merge_queue": True} if result.merge_queue is None else {}),
                                 }
-                                for side, result in enumerate(row.trace)
                                 if isinstance(result, FIFOResult)
+                                else ({"review_items": True} if result.review_items is None else {})
+                                for side, result in enumerate(row.trace)
                             },
                         ),
                     },

@@ -54,11 +54,18 @@ Notable user-facing changes are recorded here using
   scenario groups arrivals into batches by count, age or a regular cadence, and takes each batch
   through verification and review into trunk. The report accounts for every piece of work and shows
   the resolved limits, the time from ready to integration, batch size and age, branch lifetime and
-  unfinished work. The two policies differ only in the batching you declare. Direct-to-trunk
-  integration, a merge queue, continuous review and review bypass for batches are not supported yet,
-  and trunk breakage is not modeled. Start from
+  unfinished work. The two policy names change nothing by themselves; the batching and review you
+  declare do. A merge queue for batches is not supported yet, and trunk breakage is not modeled. Start from
   [`examples/integration-policies.yaml`](examples/integration-policies.yaml); see
   [compare integration policies](docs/configuration.md#compare-integration-policies).
+- Integrate directly to trunk and review afterwards, or bypass review for some batches:
+  `direct_to_trunk`, `continuous_post_integration_review` and `bypass` now work with batches. The report
+  shows the integrated work that nobody has reviewed yet, how old it is, the time from integration to
+  review, and findings, and repeats the unreviewed work beside the comparisons. A finding after
+  integration is only counted. Its remediation is not modeled, so these results leave out a cost that
+  blocking review includes. Start from
+  [`examples/review-policies.yaml`](examples/review-policies.yaml); see
+  [choose when work is reviewed](docs/configuration.md#choose-when-work-is-reviewed).
 - See how many checks each merged pull request needed: every pull-request run reports
   verification attempts per merge, and comparisons include it.
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
@@ -81,7 +88,7 @@ Notable user-facing changes are recorded here using
 ### Changed
 
 - `simulate` refuses a run before it starts when its saved summary could become too
-  large to read. The limit is about 230 pairs of assumption set and scenario with
+  large to read. The limit is about 210 pairs of assumption set and scenario with
   short names, down from 1,001. Each run and comparison now saves more measures, and the
   check assumes the longest possible values, so it also refuses some runs that would
   have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).

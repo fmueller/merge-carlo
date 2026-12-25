@@ -16,6 +16,7 @@ MAX_SUMMARY_BYTES = 16 * 1024 * 1024
 MODEL_EFFORT_REPLACED = "model_review_effort_replaced"
 ONLY_DECLARED_COMPARISONS = "only_declared_comparisons"
 TRUNK_BREAKAGE_NOT_MODELED = "trunk_breakage_not_modeled"
+REMEDIATION_NOT_MODELED = "post_integration_remediation_not_modeled"
 MERGES_PER_ADDED_ARRIVAL = "merges_per_added_arrival"
 # Measures compared besides merges, and what a difference is in. Counts need the same work unit on both sides.
 # Increments do not: they are the same unit in every run, because a pull request is one increment.
@@ -271,6 +272,12 @@ class BoundedPackagingSettings(Contract):
         return self
 
 
+class ReviewBypassSettings(Contract):
+    # None means that the operator labels eligible work.
+    eligible_fraction: float | None = Field(ge=0, le=1)
+    audit_fraction: float = Field(ge=0, le=1)
+
+
 class IntegrationSettings(Contract):
     """What the report says about one scenario's integration; resolved-scenarios.json holds the whole workflow."""
 
@@ -280,6 +287,8 @@ class IntegrationSettings(Contract):
     review: Literal["blocking_review", "continuous_post_integration_review"]
     # None means one increment per batch.
     packaging: BoundedPackagingSettings | None = None
+    # None means no bypass, also in older files, whose batches could not have one.
+    bypass: ReviewBypassSettings | None = None
 
 
 class Summary(Contract):
@@ -700,21 +709,40 @@ _ACROSS_ASSUMPTION_SETS = (
 )
 
 
-def _packaging(item: IntegrationSettings) -> str:
-    def exact(value: float) -> str:
-        # Declared limits are shown in full, unlike measured values.
-        return str(value).removesuffix(".0")
+def _exact(value: float) -> str:
+    """Show a declared value in full, unlike a measured one."""
+    return str(value).removesuffix(".0")
 
+
+def _packaging(item: IntegrationSettings) -> str:
     def span(smallest: float, largest: float, maximum: float) -> str:
-        drawn = exact(smallest) if smallest == largest else f"{exact(smallest)} to {exact(largest)}"
-        return f"{drawn} (maximum {exact(maximum)})"
+        drawn = _exact(smallest) if smallest == largest else f"{_exact(smallest)} to {_exact(largest)}"
+        return f"{drawn} (maximum {_exact(maximum)})"
 
     rule = item.packaging
     if rule is None:
         return "one increment per batch | 1 | none | none"
     size = span(rule.smallest_batch_size, rule.largest_batch_size, rule.max_batch_size)
     age = span(rule.smallest_batch_age_seconds, rule.largest_batch_age_seconds, rule.max_batch_age_seconds)
-    return f"bounded | {size} | {age} | {'none' if rule.cadence_seconds is None else exact(rule.cadence_seconds)}"
+    return f"bounded | {size} | {age} | {'none' if rule.cadence_seconds is None else _exact(rule.cadence_seconds)}"
+
+
+def _review(item: IntegrationSettings) -> str:
+    if item.bypass is None:
+        return markdown(item.review)
+    eligible = item.bypass.eligible_fraction
+    return (
+        f"{markdown(item.review)}, bypass: eligible {'as labeled' if eligible is None else _exact(eligible)}, "
+        f"audited {_exact(item.bypass.audit_fraction)}"
+    )
+
+
+def _reviewed_after(summary: Summary) -> set[str]:
+    return {item.scenario for item in summary.integration_policies if item.review != "blocking_review"}
+
+
+def _bypassing(summary: Summary) -> set[str]:
+    return {item.scenario for item in summary.integration_policies if item.bypass is not None}
 
 
 def _integration(summary: Summary) -> str:
@@ -736,7 +764,15 @@ def _integration(summary: Summary) -> str:
         "request in a run without an integration policy. Integration is the moment a batch reaches trunk in the "
         "model. It is neither a deployment nor a release.\n\n"
         "short&#95;lived&#95;pull&#95;request and long&#95;lived&#95;pull&#95;request are names for the packaging "
-        "declared here, and differ in nothing else. With the same packaging they give the same results. The size and "
+        "declared here, and differ in nothing else. With the same packaging, review and bypass they give the same "
+        "results. "
+        + (
+            "direct&#95;to&#95;trunk has no pull-request branch, and so no branch lifetime. With the same packaging, "
+            "review and bypass it integrates work at the same times as they do. "
+            if any(item.policy == "direct_to_trunk" for item in summary.integration_policies)
+            else ""
+        )
+        + "The size and "
         "age limits are the smallest and largest a batch can draw, already lowered to the declared maximum; "
         "resolved-scenarios&#46;json lists every value. A batch closes at its size, its age or the next cadence "
         "boundary, whichever comes first. Ages and cadence are in seconds.\n\n"
@@ -744,15 +780,29 @@ def _integration(summary: Summary) -> str:
         "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
         + "\n".join(
             f"| {markdown(item.scenario)} | {markdown(item.policy)} | {markdown(item.gate)} | "
-            f"{markdown(item.review)} | {_packaging(item)} |"
+            f"{_review(item)} | {_packaging(item)} |"
             for item in summary.integration_policies
+        )
+        + (
+            "\n\nA review bypass means that no human review is scheduled for a batch, before or after it integrates, "
+            "if every increment in it is eligible and none is audited. Every other batch of the scenario gets blocking "
+            "review. Bypassed work is unreviewed, and the results say nothing about its safety. Removing reviews "
+            "also removes the changes they would have requested."
+            if _bypassing(summary)
+            else ""
         )
         + "\n\nThe next table accounts for every increment seen in the measurement window, also in runs without an "
         "integration policy. In every run, open at the start plus ready in the window equals integrated plus abandoned "
         "plus open at the end. The cells give the median [5%, 95%] over the runs where a value is defined, which need "
         "not add up; replications&#46;jsonl has each run. Time from ready to integration has one sample per integrated "
         "increment and includes the wait for its batch to close. Increments still open at the end have no such time, "
-        "so a growing backlog can show short times. Times are in seconds.\n\n"
+        "so a growing backlog can show short times. Times are in seconds."
+        + (
+            " Integrated work can still wait for its review: read this table beside Review after integration."
+            if _reviewed_after(summary)
+            else ""
+        )
+        + "\n\n"
         + table(
             runs,
             ("Open at the start", "integration.open_increments_start"),
@@ -771,6 +821,7 @@ def _integration(summary: Summary) -> str:
         + table(
             batch_runs,
             ("Integrated batches", "integration.integrated_batches"),
+            *([("Increments that bypassed review", "integration.bypassed_increments")] if _bypassing(summary) else []),
             ("Batch size, median", "integration.batch_size_median"),
             ("Batch size, p95", "integration.batch_size_p95"),
             ("Batch age, median", "integration.batch_age_median"),
@@ -788,6 +839,104 @@ def _integration(summary: Summary) -> str:
             ("Demanded service", "review_service.demanded_seconds"),
             ("Consumed service", "review_service.consumed_seconds"),
             ("Service on repeat visits", "review_service.repeat_visit_seconds"),
+        )
+    )
+
+
+def _post_integration_review(summary: Summary) -> str:
+    """Show the review items of runs that review after integration; empty when none does."""
+    scenarios = _reviewed_after(summary)
+    if not scenarios:
+        return ""
+    rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    runs = list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario in scenarios))
+
+    def table(*columns: tuple[str, str]) -> str:
+        return _run_table(runs, columns, lambda key: _reasoned_cell(rows, key))
+
+    return (
+        "\n\n### Review after integration\n\n"
+        "These runs integrate a batch as soon as its verification passes. The batch then creates one review item, "
+        "which waits for a reviewer other than its author. Integration here does not mean that anyone reviewed the "
+        "work. A batch integrates earlier than with blocking review, but its one review is still due.\n\n"
+        "Remediation after a post-integration finding is not modeled. A finding is counted, but it causes no rework, "
+        "no second review and no change to the integration, so its cost and time are missing from every result of "
+        "these runs. A finding is an assumed review outcome, not a defect.\n\n"
+        "The first table accounts for every review item seen in the window. In every run, debt at the start plus items "
+        "created equals reviews completed plus debt at the end. The cells give the median [5%, 95%] over the runs "
+        "where a value is defined, which need not add up. Review debt is every item whose review is unfinished, "
+        "whether it waits or is in review. It is neither a completed review nor a failed integration. Unreviewed "
+        "increments are the integrated work in the debt at the end. Debt age runs from integration to the end of the "
+        "window, in seconds.\n\n"
+        + table(
+            ("Review debt at the start", "post_integration_review.review_debt_start"),
+            ("Items created", "post_integration_review.created_items"),
+            ("Reviews completed", "post_integration_review.completed_items"),
+            ("Review debt at the end", "post_integration_review.review_debt_end"),
+            ("Unreviewed increments at the end", "post_integration_review.unreviewed_increments_end"),
+            ("Debt age, median", "post_integration_review.review_debt_age_median"),
+            ("Debt age, p95", "post_integration_review.review_debt_age_p95"),
+        )
+        + "\n\nTimes are in seconds. The time to review start has one sample per review that starts in the window, and "
+        "the time to completion one per review that completes in it. Work that still waits has neither, so these times "
+        "can stay short, or have no value, while review debt grows. Read them beside the debt above. Reviews with "
+        "findings are part of the completed reviews.\n\n"
+        + table(
+            ("Reviews started", "post_integration_review.started_reviews"),
+            ("Integration to review start, median", "post_integration_review.integration_to_review_start_median"),
+            ("Integration to review start, p95", "post_integration_review.integration_to_review_start_p95"),
+            ("Reviews completed", "post_integration_review.completed_items"),
+            ("Integration to completion, median", "post_integration_review.integration_to_review_completion_median"),
+            ("Integration to completion, p95", "post_integration_review.integration_to_review_completion_p95"),
+            ("Reviews with findings", "post_integration_review.reviews_with_findings"),
+        )
+        + "\n\nItems waiting are integrated batches whose review has not started. They are not the queue of work that "
+        "waits for a review before it integrates. Utilization is the share of the declared duty, in seconds, that "
+        "reviewers spend on reviews.\n\n"
+        + table(
+            ("Items waiting, time average", "post_integration_review.waiting_items_time_average"),
+            ("Items waiting, peak", "post_integration_review.waiting_items_peak"),
+            ("Duty", "review_service.duty_seconds"),
+            ("Utilization", "all_work.review_utilization"),
+        )
+    )
+
+
+def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
+    """Show the integrated work without a completed review beside the comparisons that involve such runs."""
+    compared = set(runs)
+    names = {scenario for _, scenario in compared}
+    reviewed_after, bypassing = _reviewed_after(summary) & names, _bypassing(summary) & names
+    shown = sorted(run for run in compared if run[1] in reviewed_after | bypassing)
+    if not shown:
+        return ""
+    rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    return (
+        "\n\nSome of these runs declare review after integration or a review bypass. Shorter times to integration and "
+        "fewer open increments then do not mean that less work is left, so read those deltas beside the integrated "
+        "work that has no completed review. "
+        + (
+            "Remediation after a post-integration finding is not modeled, so the runs with review after integration "
+            "also leave out rework and repeat reviews that blocking review includes. "
+            if reviewed_after
+            else ""
+        )
+        + ("A bypass can leave out whole reviews. " if bypassing else "")
+        + (
+            "The table lists only runs with an integration policy. For pull-request runs, see Bypassed merges under "
+            "Review clocks and open work."
+            if names - _batched(summary)
+            else ""
+        )
+        + "\n\n"
+        + _run_table(
+            shown,
+            (
+                ("Review debt at the end", "post_integration_review.review_debt_end"),
+                ("Unreviewed increments at the end", "post_integration_review.unreviewed_increments_end"),
+                ("Increments that bypassed review in the window", "integration.bypassed_increments"),
+            ),
+            lambda key: _reasoned_cell(rows, key),
         )
     )
 
@@ -827,6 +976,7 @@ def _integration_comparisons(summary: Summary) -> str:
             for measure in BATCH_MEASURES
             if measure in pair.other_measures
         )
+        + _unreviewed_work(summary, (side for pair in pairs for side in pair.sides))
     )
 
 
@@ -1094,13 +1244,14 @@ def render_report(
             f"{markdown(row.metric)} | {_range(row.summary)} |"
             for row in summary.rows
             if row.metric.split(".", 1)[-1] not in clocked
-            and not row.metric.startswith(("review_service.", "merge_queue.", "integration."))
+            and not row.metric.startswith(("review_service.", "merge_queue.", "integration.", "post_integration_"))
             and row.scenario not in batched
         )
         + _clocks(summary)
         + _workload(summary)
         + _merge_queue(summary)
-        + _integration(summary),
+        + _integration(summary)
+        + _post_integration_review(summary),
         f"## Uncertainty and robustness — {label}\n\n"
         "Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. "
         "Named assumption sets are not a probability distribution. All probabilities below are conditional "
@@ -1134,8 +1285,20 @@ def render_report(
             else ""
         )
         + (
-            "Scenarios with an integration policy take batches through the same checks, review queue and duty. "
+            "Scenarios with an integration policy take batches through the same checks. Every batch that is reviewed "
+            "uses the same review queue and duty. "
             if summary.integration_policies
+            else ""
+        )
+        + (
+            "With review after integration, a batch reaches trunk before its one review. "
+            if _reviewed_after(summary)
+            else ""
+        )
+        + (
+            "With a review bypass, a batch gets no human review if every increment in it is eligible and none is "
+            "audited. "
+            if _bypassing(summary)
             else ""
         )
         + "Latencies are completion-conditioned; read them alongside "
