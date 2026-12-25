@@ -45,3 +45,5 @@ updated_at: "2026-12-24T14:15:28Z"
   assumption sets: 200 to 215 and 190 to 200. The new rows are saved in every run.
 - After T-080 the cap allows about 190 pairs with 10-character names and about 180 with 30. Measured with 1 to 20
   assumption sets: 180 to 195 and 179 to 180. The new rows are saved in every run, also without a pipeline.
+- The end-to-end check of T-080 measured 195 pairs with pipelines, 10-character names and one set, and 188 with 30. With 12
+  scenarios and many sets, long names allowed only 169 or 182, so state the final limit for several sets too.

@@ -27,6 +27,10 @@ Make scenario and assumption files fail early when they would lose data or hang 
 - Reusing one long list through YAML aliases cannot multiply memory far beyond the file's size.
 - An effort product that overflows names the origin whose factor caused it, not only the set.
 - A number in the form `1e2` is either accepted or rejected with a message that says how to write it.
+- A local time in a duty window or a pipeline calendar follows the exported schema's pattern. Today `"10:00:00,5"` loads
+  as 10:00:00.5 although the schema rejects it. Digits beyond microseconds are rejected instead of dropped, in the schema too.
+- A local time that a daylight-saving change skips or repeats is rejected with a message that names the duty calendar, or
+  the scenario and its pipeline. Today both say only `nonexistent local boundary` with the time and timezone.
 - Each rejection exits 2 with a specific message and writes nothing. The shipped examples still load.
 - Tests fail when any of these existing limits in `Experiment` is removed: replications, total arrivals, trace indexes, reviewers, and assumption sets.
 - A test fails when `resolve_service` in `simulation/engine.py` accepts a non-finite or boolean effort for one item. The mutation run of T-078 found that no test covers this check.
