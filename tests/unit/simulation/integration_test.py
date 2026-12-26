@@ -1932,11 +1932,12 @@ def test_a_pipeline_changes_nothing_about_the_integration(
     plain, deployed = run(None), run(policy)
     assert plain.pipeline is None and plain.metrics is not None and plain.metrics.pipeline is None
     assert deployed.pipeline is not None
-    if limit == 1:  # The pipeline reaches its limit, and the finished integration stays as a diagnostic.
-        assert deployed.engine_truncated and deployed.metrics is None
-        assert replace(deployed, engine_truncated=False, metrics=plain.metrics, pipeline=None) == plain
+    assert deployed.metrics is not None and deployed.pipeline.engine_truncated is (limit == 1)
+    if limit == 1:  # Only the deployments have no usable outcome.
+        assert deployed.metrics == replace(plain.metrics, deployment_limit_reached=True)
+        assert replace(deployed, metrics=plain.metrics, pipeline=None) == plain
         return
-    assert deployed.metrics is not None and deployed.metrics.pipeline is not None
+    assert deployed.metrics.pipeline is not None
     assert replace(deployed, metrics=replace(deployed.metrics, pipeline=None), pipeline=None) == plain
     integrated = [i.increment_id for b in plain.batches if b.state is BatchState.INTEGRATED for i in b.increments]
     assert "late" not in integrated

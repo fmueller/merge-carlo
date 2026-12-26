@@ -126,7 +126,8 @@ disables policy ranking. With no usable replications its outcome counts are
 `None`, not zero. Its pooled merge/closed-without-merge/unresolved counts are a Python API primitive.
 Experiment artifacts carry the same gate comparison-wide: `summary.json` and the
 report expose requested, usable and engine-truncated counts per
-assumption/scenario, and any truncation marks the whole comparison incomplete
+assumption/scenario, and any truncation marks the whole comparison incomplete. So does a replication at the
+[deployment limit](#deployment-pipeline), which stays usable without its pipeline measures
 (see [artifacts](artifacts.md)). Additional validity gates remain downstream
 work. Passing this truncation gate alone does not justify ranking.
 
@@ -208,8 +209,9 @@ carry-in work. Warm-up is not a steady-state guarantee.
 Consume the stream to exhaustion before using its `summaries`, keyed separately
 by `(assumption, scenario)`. These are valid-run merge totals and truncation
 counts, not pooled latency distributions. A truncated side makes the paired
-delta `None`; no valid runs gives a `None` total. `comparison_incomplete` remains
-true for partial consumption or any truncation. There is no policy-ranking API.
+delta `None`; no valid runs gives a `None` total. `deployment_limit_count` counts the valid runs that
+reached the deployment limit. `comparison_incomplete` remains true for partial consumption, any truncation
+or any run at the deployment limit. There is no policy-ranking API.
 Baseline-only experiments emit self-pairs. Default rows contain no PR-level
 diagnostics; `trace_replications=(0,)` opts into baseline/scenario FIFO results
 for replication zero, including final PR states and event-boundary accounting.
@@ -1007,9 +1009,12 @@ one increment per batch.
   next run carries everything that waits. The delay is elapsed time. It is **not modeled coding effort**
   and uses no review capacity.
 - **Limit.** `max_deployment_attempts` limits how many attempts can carry one increment. Failed attempts
-  and flaky retries count. When the next attempt would exceed it, the replication is
-  `engine_truncated` and has no usable outcome, including its integration measures. A requested trace
-  keeps the finished integration. If the horizon comes first, the work is censored instead.
+  and flaky retries count. When the next attempt would exceed it, the pipeline stops, and the replication has
+  no pipeline measures. The integration was finished before, so its integration, review and friction
+  measures stay, and equal those of the same scenario without a pipeline. A requested trace keeps the
+  finished integration and the unfinished log of the pipeline. If the horizon comes first, the work is
+  censored instead. A replication that reaches a limit of the integration itself is `engine_truncated` as a
+  whole, and its pipeline never runs, so no replication reaches both.
 
 At one time, everything that integrates then is settled first, a run or a delay that ends then ends
 next, and a run starts last. A run that starts at 600 therefore carries a batch that integrates at 600.
@@ -1259,7 +1264,9 @@ out: `bisect_builds` is always zero with `oracle_isolation`, and `superseded_eje
 Each run with a pipeline saves these measures once, as `pipeline.*`, over all work in the measurement
 window, including work that integrated and runs that started before it. The window rule is the one
 [above](#integration-measures). A run without a pipeline gives the reason `no_pipeline`, never a zero,
-and a truncated run gives `engine_truncated`.
+and a truncated run gives `engine_truncated`. A run that reached the
+[deployment limit](#deployment-pipeline) gives `deployment_limit_reached` for every one of them, also for
+counts that were complete when it stopped.
 
 | Measure | What it covers | Undefined |
 | --- | --- | --- |
@@ -1275,9 +1282,14 @@ and a truncated run gives `engine_truncated`.
 | `increments_per_successful_run` | `deployed_increments` divided by the `finished_runs` that did not fail. | `no_successful_runs` |
 | `blocked_seconds` | Seconds of the window that fall in a fix-forward delay, also if the delay began before the window. A delay that is still running at the horizon counts up to it. | - |
 
-In every run, `undeployed_increments_start` + `integration.integrated_increments` =
+In every run that has these measures, `undeployed_increments_start` + `integration.integrated_increments` =
 `deployed_increments` + `undeployed_increments_end`.
 
+- **Replications at the deployment limit are missing, and they had the most failed or flaky attempts for one
+  increment.** The values that remain come from replications with fewer failures, so they can look better than
+  they are. Replications with more work reach the limit more often. If work differs between replications, counts of
+  deployed increments can therefore look lower than they are, and times to deployment can err either way. The report
+  gives the number of such replications in every pipeline table and marks the comparison incomplete.
 - **Read the times beside the undeployed work.** Work that is not deployed has no time to deployment. When
   the pipeline is blocked or slow, these times can stay short or have no value while undeployed work grows.
 - **The failure rate depends on what a run carries.** A run fails if any of its increments fails, so runs
@@ -1311,7 +1323,10 @@ deltas either. The report shows them for each run, and lists the review debt of 
 comparisons.
 
 Two runs that both have a [pipeline](#pipeline-measures) also compare these. If either has none, the pair
-is undefined with the reason `no_pipeline`:
+is undefined with the reason `no_pipeline`. A pair in which either run reached the deployment limit has the
+reason `deployment_limit_reached`, also if the other has no pipeline, but `engine_truncated` if the other run was
+truncated. The deployment limit removes no pair from the other deltas. What is left of a run with many failures had
+fewer of them, and can have had less work, so the pipeline deltas can favor either run:
 
 - **Increments** (`deployed_increments`, `undeployed_increments_end`) and **times to deployment**
   (`ready_to_deployment_median`, `integration_to_deployment_median`). Each increment is the same unit in

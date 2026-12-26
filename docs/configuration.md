@@ -44,8 +44,9 @@ file, the key or line, and what to write instead. These rules catch mistakes tha
 
 `max_review_visits`, `max_verification_attempts`, `max_build_attempts`, `max_queue_attempts`,
 `max_builds` and `max_deployment_attempts` can be **at most 10,000**. These are safety limits: a run
-that reaches one stops and gives no result. The default is 100 where there is one. With a failure
-probability of 0.99, 10,000 attempts in a row have a chance of about 10⁻⁴⁴, so a higher limit changes
+that reaches one stops and gives no result. The exception is `max_deployment_attempts`: such a run keeps
+everything except its [pipeline measures](limitations.md#pipeline-measures). The default is 100 where
+there is one. With a failure probability of 0.99, 10,000 attempts in a row have a chance of about 10⁻⁴⁴, so a higher limit changes
 no realistic result. If your file has one, write `10000`.
 
 The time grows with the limit. When every attempt fails and takes no time, one replication reached
@@ -689,7 +690,7 @@ scenarios that differ only in it integrate the same work at the same times.
 | `flake_probability` | 0 to 1, for each attempt of a run | required |
 | `max_run_attempts` | Whole number from 1; counts the first attempt of a run and its flaky retries | required |
 | `fix_forward_seconds` | Zero or more seconds after a failed run in which nothing deploys | required |
-| `max_deployment_attempts` | Whole number from 1 to 10,000; safety limit on the attempts that carry one increment | 100 |
+| `max_deployment_attempts` | Whole number from 1 to 10,000; safety limit on the attempts that carry one increment. A replication that needs more keeps its integration, review and friction results but has no pipeline measures, and marks the comparison incomplete | 100 |
 | `basis` | For any key above that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic`. | `assumed` |
 
 `scheduled` needs exactly one of `cadence_seconds` and `calendar`. A calendar looks like this:
@@ -714,6 +715,8 @@ Before you compare pipelines:
   waiting, which the model adds itself. Duration is elapsed time, never effort.
 - **Read the undeployed work first.** Work that has not reached production has no time to deployment, so a
   blocked pipeline can show short times.
+- **Check the replications at the deployment limit.** The report counts them beside the pipeline measures. The
+  other replications had fewer failures, so the values that remain can look better than they are.
 - **Compare over many replications.** Scenarios share which increments fail. If they group work differently
   or start runs at other times, they can draw other durations and flakes. How many depends on the load.
 - **Do not compare run counts or failure rates as output.** A run can carry one increment or twenty, and one

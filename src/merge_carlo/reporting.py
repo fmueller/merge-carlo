@@ -20,6 +20,8 @@ TRUNK_BREAKAGE_NOT_MODELED = "trunk_breakage_not_modeled"
 REMEDIATION_NOT_MODELED = "post_integration_remediation_not_modeled"
 DEPLOYMENT_LIMITS_NOT_MODELED = "rollback_runner_capacity_and_activation_not_modeled"
 FRICTION_CURVE_EXTRAPOLATED = "friction_curve_extrapolated"
+# A limitation code, and why a usable run has no pipeline measures.
+DEPLOYMENT_LIMIT_REACHED = "deployment_limit_reached"
 MERGES_PER_ADDED_ARRIVAL = "merges_per_added_arrival"
 # Measures compared besides merges, and what a difference is in. Counts need the same work unit on both sides.
 # Increments do not: they are the same unit in every run, because a pull request is one increment.
@@ -215,19 +217,26 @@ class Comparison(Contract):
 
 
 class ReplicationCount(Contract):
-    """Runs per assumption/scenario; an engine-truncated run contributes no outcome values."""
+    """Runs per assumption/scenario; an engine-truncated run contributes no outcome values.
+
+    `deployment_limit_reached` counts the usable runs whose pipeline reached its limit.
+    """
 
     assumption: str
     scenario: str
     requested: int = Field(gt=0, strict=True)
     usable: int = Field(ge=0, strict=True)
     engine_truncated: int = Field(ge=0, strict=True)
+    # None in older files, which count such runs as engine-truncated.
+    deployment_limit_reached: int | None = Field(default=None, ge=0, strict=True)
     unit: WorkUnit = "pull_request"
 
     @model_validator(mode="after")
     def check_total(self) -> Self:
         if self.usable + self.engine_truncated != self.requested:
             raise ValueError("usable and engine-truncated counts must sum to requested")
+        if (self.deployment_limit_reached or 0) > self.usable:
+            raise ValueError("runs at the deployment limit must be usable")
         return self
 
 
@@ -421,6 +430,7 @@ class Summary(Contract):
     @model_validator(mode="after")
     def check_replication_counts(self) -> Self:
         usable: dict[tuple[str, str], int] = {}
+        limited: dict[tuple[str, str], int] = {}
         for count in self.replication_counts:
             key = (count.assumption, count.scenario)
             if key in usable:
@@ -428,20 +438,40 @@ class Summary(Contract):
             if count.requested != self.requested_replications:
                 raise ValueError("replication counts must match requested replications")
             usable[key] = count.usable
+            limited[key] = count.deployment_limit_reached or 0
         if any(count.engine_truncated for count in self.replication_counts) and not self.comparison_incomplete:
             raise ValueError("engine truncation requires an incomplete comparison")
-        defined = [((row.assumption, row.scenario), row.summary.defined) for row in self.rows]
+        if any(limited.values()) and not self.comparison_incomplete:
+            raise ValueError("the deployment limit requires an incomplete comparison")
+
+        def at_limit(key: tuple[str, str], measure: str) -> int:
+            # Only pipeline measures leave out the runs at the deployment limit.
+            return limited[key] if measure.startswith("pipeline.") else 0
+
+        defined = [((row.assumption, row.scenario), row.metric, row.summary.defined) for row in self.rows]
         defined.extend(
-            (side, stats.defined)
+            (side, measure, stats.defined)
             for pair in self.comparisons
             for side in pair.sides
-            for stats in (pair.absolute, pair.relative, *pair.other_measures.values())
+            for measure, stats in (
+                (pair.measure, pair.absolute),
+                (pair.measure, pair.relative),
+                *pair.other_measures.items(),
+            )
         )
-        for key, outcomes in defined:
+        for key, measure, outcomes in defined:
             if key not in usable:
                 raise ValueError("missing replication counts")
-            if outcomes > usable[key]:
+            if outcomes > usable[key] - at_limit(key, measure):
                 raise ValueError("defined outcomes exceed usable replications")
+        for row in self.rows:
+            expected = at_limit((row.assumption, row.scenario), row.metric)
+            if row.undefined_reasons.get(DEPLOYMENT_LIMIT_REACHED, 0) != expected:
+                raise ValueError("pipeline rows must leave out exactly the runs at the deployment limit")
+        for pair in self.comparisons:
+            for measure, reasons in pair.undefined_reasons.items():
+                if reasons.get(DEPLOYMENT_LIMIT_REACHED, 0) > sum(at_limit(side, measure) for side in pair.sides):
+                    raise ValueError("pairs at the deployment limit need a run that reached it")
         overridden = [(item.assumption, item.origin) for item in self.origin_assumptions or ()]
         if len(set(overridden)) != len(overridden) or {name for name, _ in overridden} - {name for name, _ in usable}:
             raise ValueError("overrides need one entry per simulated set and origin")
@@ -462,6 +492,8 @@ class Summary(Contract):
             for row in self.rows
         ):
             raise ValueError("pipeline values need the settings of a pipeline")
+        if any(count and scenario not in deploying for (_, scenario), count in limited.items()):
+            raise ValueError("the deployment limit needs the settings of a pipeline")
         if {item.scenario for item in self.integration_policies if item.gate == "merge_queue"} != batched & set(queued):
             raise ValueError("the gate merge_queue and the settings of its queue need each other")
         curved = {
@@ -623,24 +655,46 @@ def _probability(probability: Probability) -> str:
     )
 
 
+def _at_limit(count: ReplicationCount) -> str:
+    reached = count.deployment_limit_reached
+    return _cell(None) if reached is None else f"{reached} of {count.usable}"
+
+
 def _replication_counts(summary: Summary) -> str:
     truncated = sum(count.engine_truncated for count in summary.replication_counts)
+    limited = sum(count.deployment_limit_reached or 0 for count in summary.replication_counts)
     runs = sum(count.requested for count in summary.replication_counts)
+    causes = [
+        f"{number} of {runs} runs {cause}"
+        for number, cause in ((truncated, "engine-truncated"), (limited, "at the deployment limit"))
+        if number
+    ]
     ranking = (
-        f"Policy ranking disabled: {truncated} of {runs} runs engine-truncated, "
-        "which marks the whole comparison incomplete."
-        if truncated
+        f"Policy ranking disabled: {' and '.join(causes)}, which marks the whole comparison incomplete."
+        if causes
         else "No policy ranking is produced."
     )
     return (
         f"{ranking}\n\n"
         "Replication counts per assumption/scenario. An engine-truncated run contributes no outcome values, "
-        "including merges before truncation; zero usable runs leave outcomes undefined, never zero.\n\n"
-        "| Assumption | Scenario | Requested | Usable | Engine-truncated |\n"
-        "| --- | --- | --- | --- | --- |\n"
+        "including merges before truncation; zero usable runs leave outcomes undefined, never zero."
+        + (
+            " A run at the deployment limit is usable, but has no deployment measures: one of its increments needed "
+            "more deployment attempts than max&#95;deployment&#95;attempts allows. Its integration, review and "
+            "friction measures are complete."
+            if limited
+            else ""
+        )
+        + "\n\n"
+        "| Assumption | Scenario | Requested | Usable | Engine-truncated |"
+        + (" At the deployment limit |" if limited else "")
+        + "\n| --- | --- | --- | --- | --- |"
+        + (" --- |" if limited else "")
+        + "\n"
         + "\n".join(
             f"| {markdown(count.assumption)} | {markdown(count.scenario)} | "
             f"{count.requested} | {count.usable} | {count.engine_truncated} |"
+            + (f" {_at_limit(count)} |" if limited else "")
             for count in summary.replication_counts
         )
     )
@@ -1260,6 +1314,48 @@ def _schedule(item: PipelineSettings) -> str:
     return "none"
 
 
+def _limited(summary: Summary, runs: Iterable[tuple[str, str]]) -> list[ReplicationCount]:
+    """Return the counts of those runs in which a replication reached the deployment limit."""
+    chosen = set(runs)
+    return [
+        count
+        for count in summary.replication_counts
+        if count.deployment_limit_reached and (count.assumption, count.scenario) in chosen
+    ]
+
+
+def _named(counts: Iterable[ReplicationCount]) -> str:
+    return ", ".join(
+        f"{markdown(count.assumption)} / {markdown(count.scenario)} ({_at_limit(count)})" for count in counts
+    )
+
+
+def _left_out_deployments(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
+    """Say that the deployment values lack the replications with the most failures."""
+    limited = _limited(summary, runs)
+    if not limited:
+        return ""
+    partly = [count for count in limited if count.deployment_limit_reached != count.usable]
+    wholly = [count for count in limited if count.deployment_limit_reached == count.usable]
+    return (
+        (
+            "**Some deployment values below can look better than they are.** They leave out the replications that "
+            "reached the deployment limit, which are those with the most failed or flaky attempts for one increment: "
+            f"{_named(partly)}. If these replications also had more work, counts of deployed increments can look lower "
+            "than they are, and times to deployment can err either way. "
+            if partly
+            else ""
+        )
+        + (
+            "**Some runs have no deployment values, because every usable replication reached the deployment limit**: "
+            f"{_named(wholly)}. That is neither a zero nor a good result. "
+            if wholly
+            else ""
+        )
+        + "The deployment limit also marks the whole comparison incomplete.\n\n"
+    )
+
+
 def _pipeline(summary: Summary, resolved: Mapping[str, _ResolvedIntegration]) -> str:
     """Show the deployments of runs with a pipeline; empty when none has one."""
     scenarios = _deploying(summary)
@@ -1267,9 +1363,17 @@ def _pipeline(summary: Summary, resolved: Mapping[str, _ResolvedIntegration]) ->
         return ""
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
     runs = list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows if row.scenario in scenarios))
+    counts = {(count.assumption, count.scenario): count for count in summary.replication_counts}
+    recorded = all(counts[run].deployment_limit_reached is not None for run in runs)
+
+    def cell(key: tuple[str, str, str]) -> str:
+        assumption, scenario, metric = key
+        if metric == DEPLOYMENT_LIMIT_REACHED:
+            return _at_limit(counts[assumption, scenario])
+        return _reasoned_cell(rows, key)
 
     def table(*columns: tuple[str, str]) -> str:
-        return _run_table(runs, columns, lambda key: _reasoned_cell(rows, key))
+        return _run_table(runs, (("Replications at the deployment limit", DEPLOYMENT_LIMIT_REACHED), *columns), cell)
 
     def settings(scenario: str, item: PipelineSettings) -> str:
         shortest, longest = _exact(item.shortest_attempt_seconds), _exact(item.longest_attempt_seconds)
@@ -1300,11 +1404,21 @@ def _pipeline(summary: Summary, resolved: Mapping[str, _ResolvedIntegration]) ->
         + "\n".join(
             settings(item.scenario, item.pipeline) for item in summary.integration_policies if item.pipeline is not None
         )
-        + "\n\nThe next table accounts for every integrated increment seen in the measurement window. In every run, "
-        "undeployed at the start plus integrated equals deployed plus undeployed at the end. The cells give the median "
-        "[5%, 95%] over the runs where a value is defined, which need not add up. Work that is undeployed at the end "
-        "is neither deployed nor failed. It has no time to deployment, so a slow or blocked pipeline can show short "
-        "times. Times have one sample per deployed increment and are in seconds.\n\n"
+        + "\n\nThe next table accounts for every integrated increment seen in the measurement window. In every run"
+        + (" that has these values" if _limited(summary, runs) else "")
+        + ", undeployed at the start plus integrated equals deployed plus undeployed at the end. The cells give the "
+        "median [5%, 95%] over the runs where a value is defined, which need not add up. Work that is undeployed at "
+        "the end is neither deployed nor failed. It has no time to deployment, so a slow or blocked pipeline can show "
+        "short times. Times have one sample per deployed increment and are in seconds."
+        + (
+            " The column Replications at the deployment limit counts the usable replications in which an increment "
+            "would need more attempts than the limit per increment above. They have no deployment values. The "
+            "integrated increments still include them, because the pipeline cannot change an integration."
+            if recorded
+            else ""
+        )
+        + "\n\n"
+        + _left_out_deployments(summary, runs)
         + table(
             ("Undeployed at the start", "pipeline.undeployed_increments_start"),
             ("Integrated", "integration.integrated_increments"),
@@ -1322,8 +1436,14 @@ def _pipeline(summary: Summary, resolved: Mapping[str, _ResolvedIntegration]) ->
         "run divides the deployed increments by the runs that did not fail. Attempts per deployed increment is a mean "
         "and counts failed runs and flaky retries, also those before the window. Blocked time is the part of the "
         "window that falls in a fix-forward delay, in seconds. Work also waits for runs in progress and, with a "
-        "schedule, for the next time. A replication in which an increment would need more attempts than "
-        "the limit per increment above is engine-truncated. It has no result at all, not even for its integration.\n\n"
+        "schedule, for the next time."
+        + (
+            ""
+            if recorded
+            else " A replication in which an increment would need more attempts than the limit per increment above is "
+            "engine-truncated. It has no result at all, not even for its integration."
+        )
+        + "\n\n"
         + table(
             ("Runs finished", "pipeline.finished_runs"),
             ("Failed for an increment", "pipeline.increment_failure_runs"),
@@ -1501,6 +1621,31 @@ def _extrapolated(summary: Summary, compared: Iterable[tuple[str, str]]) -> str:
     )
 
 
+def _undeployed_pairs(summary: Summary, pairs: list[Comparison]) -> str:
+    """Name the compared runs whose deployment deltas lack the replications with the most failures."""
+    limited = _limited(summary, (side for pair in pairs for side in pair.sides))
+    if not limited:
+        return ""
+    left = any(
+        stats.defined
+        for pair in pairs
+        if _limited(summary, pair.sides)
+        for measure, stats in pair.other_measures.items()
+        if measure in PIPELINE_MEASURES
+    )
+    return (
+        " **Deployment deltas leave out every pair in which a run reached the deployment limit**: "
+        f"{_named(limited)}. "
+        + (
+            "What is left of such a run had fewer failures, and can have had less work, so these deltas can favor "
+            "either run. "
+            if left
+            else ""
+        )
+        + "The deployment limit removes no pair from the other deltas."
+    )
+
+
 def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
     """Show the integrated work without a completed review beside the comparisons that involve such runs."""
     compared = set(runs)
@@ -1632,6 +1777,7 @@ def _integration_comparisons(summary: Summary) -> str:
             else ""
         )
         + _extrapolated(summary, (side for pair in pairs for side in pair.sides))
+        + _undeployed_pairs(summary, pairs)
         + (f" {_ACROSS_ASSUMPTION_SETS}" if any(pair.sides[0][0] != pair.sides[1][0] for pair in pairs) else "")
         + "\n\n"
         "| Assumption | Scenario | Compared with | Measure | Paired delta | Undefined pairs |\n"
@@ -1881,7 +2027,7 @@ def _directions(summary: Summary) -> str:
         )
         + (
             " Truncated runs are missing, so a direction can rest on few pairs; read the defined counts above."
-            if summary.comparison_incomplete
+            if any(count.engine_truncated for count in summary.replication_counts)
             else ""
         )
         + (" Comparisons with an integration policy are not in this table." if summary.integration_policies else "")

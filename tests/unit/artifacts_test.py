@@ -47,6 +47,7 @@ from merge_carlo.simulation.integration import IntegrationWorkflow
 from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.packaging import BoundedPackaging, OneIncrementPerBatch, PackagingBasis
 from merge_carlo.simulation.pipeline import PipelineBasis, PipelinePolicy
+from merge_carlo.simulation.randomness import random_stream
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     Experiment,
@@ -583,6 +584,96 @@ def test_unusable_sides_give_each_measure_its_reason(tmp_path: Path) -> None:
     report = (tmp_path / "out" / "report.md").read_text()
     assert "0/2 defined | no&#95;merges: 2 |" in report
     assert "| relative delta: zero&#95;baseline: 2 |" in report
+
+
+def test_the_deployment_limit_leaves_only_the_pipeline_undefined(tmp_path: Path) -> None:
+    def deploying(limit: int) -> IntegrationWorkflow:
+        sources = PipelineBasis(*("assumed",) * 9)
+        policy = PipelinePolicy("per_integration", (1,), 0.3, 0, 1, 0, sources, max_deployment_attempts=limit)
+        return replace(SINGLE, pipeline=policy)
+
+    def pair(run: tuple[str, str], other: tuple[str, str]) -> PairedRuns:
+        return PairedRuns(RunName(*run), RunName(*other))
+
+    limited, free, plain = ("fast", "limited"), ("fast", "free"), ("fast", "plain")
+    config = replace(
+        experiment(8),
+        scenarios=(
+            Scenario("plain", integration=SINGLE),
+            Scenario("free", integration=deploying(100)),
+            Scenario("limited", integration=deploying(1)),
+        ),
+        assumptions=(
+            AssumptionSet("fast", 10),
+            AssumptionSet("looping", 10, RevisionLoops(max_review_visits=1, first_change_probability=1)),
+        ),
+        comparisons=(
+            pair(limited, free),
+            pair(limited, plain),
+            pair(limited, ("looping", "limited")),
+            pair(free, limited),
+        ),
+        trace_replications=tuple(range(8)),
+    )
+    out = tmp_path / "out"
+    write_experiment(config, evidence(), out)
+    traces = [json.loads(line) for line in (out / "traces.jsonl").open()]
+    # With one attempt allowed, the limit is reached when the first draw of either increment fails.
+    reached = {
+        trace["replication"]: any(
+            random_stream(42, trace["replication"], item["increment_id"], 1, "deployment-failure").random() < 0.3
+            for batch in trace["diagnostics"][1]["batches"]
+            for item in batch["increments"]
+        )
+        for trace in traces
+        if (trace["assumption"], trace["scenario"]) == limited
+    }
+    count = sum(reached.values())
+    assert 0 < count < 8
+
+    summary = Summary.model_validate_json((out / "summary.json").read_bytes())
+    counts = {
+        (c.assumption, c.scenario): (c.usable, c.engine_truncated, c.deployment_limit_reached)
+        for c in summary.replication_counts
+    }
+    assert counts[limited] == (8, 0, count)
+    assert counts[free] == counts[plain] == counts["fast", "baseline"] == (8, 0, 0)
+    # A limit of the integration itself leaves nothing to deploy.
+    assert counts["looping", "limited"] == (0, 8, 0)
+    assert {"engine_truncated", "deployment_limit_reached"} <= set(summary.limitations)
+    rows = {((row.assumption, row.scenario), row.metric): row for row in summary.rows}
+    deployed = rows[limited, "pipeline.deployed_increments"]
+    assert deployed.undefined_reasons == {"deployment_limit_reached": count}
+    assert (deployed.summary.defined, deployed.summary.median.value) == (8 - count, 2)
+    assert rows[limited, "integration.integrated_increments"].summary.defined == 8
+
+    pairs = {comparison.sides: comparison for comparison in summary.comparisons}
+    for sides, reasons in (
+        ((limited, free), {"deployment_limit_reached": count}),
+        ((free, limited), {"deployment_limit_reached": count}),
+        ((limited, plain), {"deployment_limit_reached": count, "no_pipeline": 8 - count}),
+        # The other side has no result at all, so its reason comes first.
+        ((limited, ("looping", "limited")), {"engine_truncated": 8}),
+    ):
+        for measure in PIPELINE_MEASURES:
+            assert pairs[sides].undefined_reasons[measure] == reasons
+    for measure in BATCH_MEASURES:
+        stats = pairs[limited, free].other_measures[measure]
+        assert (stats.defined, stats.low.value, stats.high.value) == (8, 0, 0)
+
+    for line in (out / "replications.jsonl").open():
+        row = json.loads(line)
+        if (row["assumption"], row["scenario"]) == limited:
+            result, at_limit = row["result"], reached[row["replication"]]
+            assert result["engine_truncated"] is False
+            assert result["batch_metrics"]["deployment_limit_reached"] is at_limit
+            assert (result["batch_metrics"]["pipeline"] is None) is at_limit
+    # Without any truncated run, the limit alone marks the comparison incomplete.
+    write_experiment(
+        replace(config, assumptions=config.assumptions[:1], comparisons=()), evidence(), out, overwrite=True
+    )
+    summary = Summary.model_validate_json((out / "summary.json").read_bytes())
+    assert summary.comparison_incomplete and "engine_truncated" not in summary.limitations
 
 
 def test_runs_that_count_different_units_are_never_subtracted(tmp_path: Path) -> None:

@@ -67,3 +67,10 @@ updated_at: "2026-12-24T14:15:28Z"
   with 2 to 20 sets: 160 to 176 and 156 to 162. The low values come from many sets, where one more scenario adds many pairs.
   With 100 characters it is 127 to 129 for one set, and 120 to 130 for 2 to 20 sets. T-110 saves four new rows in every run
   and no paired delta. No test pins these numbers.
+- After T-113 the cap still allows 175 pairs with 10 ASCII characters and 160 with 30, at up to 1,000 replications, in every
+  even split into sets and scenarios up to these totals. For one set the limits are 175 and 162, one less than after T-110,
+  or 173 and 160 if every scenario has a queue of batches, a pipeline and curves. Measured with 2 to 20 sets: 160 to 175 and
+  160 to 162. With 100 characters it is 127 or 128 for one set, and 120 to 130 for 2 to 20 sets.
+- T-113 adds one count per pair of set and scenario, and a third reason, `deployment_limit_reached`, that only `pipeline.*`
+  rows and deltas can have. The inflated summary of the acceptance test needs both. A summary of 26 pairs with every value at
+  its longest took 2,416,659 bytes against a bound of 2,451,456. No committed test fails when the bound leaves out either one.

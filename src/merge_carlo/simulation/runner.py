@@ -360,7 +360,8 @@ class Experiment:
 class RunCounts:
     """Measurement-window merge count; a truncated run has no usable outcome.
 
-    A run with an integration policy merges no single pull requests: it has `batch_metrics` only.
+    A run with an integration policy merges no single pull requests: it has `batch_metrics` only. One that
+    reached the deployment limit is usable, and lacks only the measures of its pipeline.
     """
 
     merges: int | None
@@ -375,6 +376,8 @@ class CountSummary:
 
     valid_replications: int = 0
     engine_truncated_count: int = 0
+    # Valid replications that reached the deployment limit.
+    deployment_limit_count: int = 0
     merges: int | None = None
     unit: WorkUnit = "pull_request"
 
@@ -410,7 +413,9 @@ class ExperimentRun(Iterator[PairedRow]):
 
     @property
     def comparison_incomplete(self) -> bool:
-        return not self._exhausted or any(s.engine_truncated_count for s in self._summaries.values())
+        return not self._exhausted or any(
+            s.engine_truncated_count or s.deployment_limit_count for s in self._summaries.values()
+        )
 
     def __next__(self) -> PairedRow:
         return next(self._rows)
@@ -420,6 +425,8 @@ class ExperimentRun(Iterator[PairedRow]):
         self._summaries[key] = CountSummary(
             old.valid_replications + (not counts.engine_truncated),
             old.engine_truncated_count + counts.engine_truncated,
+            old.deployment_limit_count
+            + (counts.batch_metrics is not None and counts.batch_metrics.deployment_limit_reached),
             old.merges if counts.merges is None else (old.merges or 0) + counts.merges,
             unit,
         )
