@@ -47,7 +47,7 @@ record](#ci-records) with a source, of a CI collection with a scope, or of
 `collection_status` and adds the two tables; the content hashes of all stored extractions stay
 the same. The file stays at 2 when the records are removed, and
 earlier versions of merge-carlo refuse it. A schema 2 file of a development version before the
-merge queue data is refused too; collect it again. Each connection enables foreign keys and
+merge queue data is refused too, and the message says to collect it again. Each connection enables foreign keys and
 checks existing references. Child observations refer to the PR within their extraction; only
 CI records may have none.
 SQL binds all values; interpolated table names come only from source constants.

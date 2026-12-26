@@ -388,6 +388,16 @@ def test_collect_cli_and_resume(runner: CliRunner, tmp_path: Path, monkeypatch: 
     assert (tmp_path / "out" / "dataset.sqlite").is_file()
     assert runner.invoke(app, args).exit_code == 2
     assert runner.invoke(app, [*args, "--resume"]).exit_code == 0
+    assert runner.invoke(app, [*args, "--resume", "--merge-queue"]).exit_code == 0
+    dataset = tmp_path / "out" / "dataset.sqlite"
+    with sqlite3.connect(dataset) as db:
+        db.execute("ALTER TABLE collection_status RENAME COLUMN scope TO other")
+    db.close()
+    inspect = ["inspect", "--dataset", str(dataset), "--out", str(tmp_path / "report")]
+    for command in ([*args, "--resume"], inspect):
+        outdated = runner.invoke(app, command)
+        assert outdated.exit_code == 2
+        assert "collect it again into a new directory." in " ".join(outdated.output.split())
     (tmp_path / "out" / "unrelated").write_text("KEEP")
     assert runner.invoke(app, [*args, "--resume"]).exit_code == 2
     assert (tmp_path / "out" / "unrelated").read_text() == "KEEP"

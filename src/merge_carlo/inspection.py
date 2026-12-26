@@ -40,6 +40,7 @@ from merge_carlo.store import (
     check_parent,
     dataset_content_hash,
     export_extraction,
+    refuse_outdated,
 )
 
 
@@ -269,6 +270,7 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
             versions = db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
             if versions not in SUPPORTED_VERSIONS:
                 raise InspectionError("unsupported dataset schema")
+            refuse_outdated(db)
             page_count = cast(int, db.execute("PRAGMA page_count").fetchone()[0])
             page_size = cast(int, db.execute("PRAGMA page_size").fetchone()[0])
             if page_count * page_size > _MAX_DATASET_BYTES:

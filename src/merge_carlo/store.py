@@ -38,6 +38,10 @@ class StoreError(ValueError):
     """Static diagnostics, never raw input or underlying database errors."""
 
 
+class OutdatedDatasetError(StoreError):
+    """A development version wrote the file in a form that no release ever used."""
+
+
 class WorkspaceKey:
     """Local secret outside datasets; no reversible mapping of actors or check names is retained.
 
@@ -400,6 +404,16 @@ def schema_version(db: sqlite3.Connection) -> int:
     return cast(int, db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
 
 
+def refuse_outdated(db: sqlite3.Connection) -> None:
+    """Refuse a schema 2 file from before collection scopes were stored."""
+    scope = db.execute("SELECT 1 FROM pragma_table_info('collection_status') WHERE name = 'scope'").fetchone()
+    if schema_version(db) == 2 and scope is None:
+        raise OutdatedDatasetError(
+            "a development version of merge-carlo wrote this dataset and this version cannot read it; "
+            "collect it again into a new directory"
+        )
+
+
 def export_extraction(db: sqlite3.Connection, extraction_id: UUID) -> dict[str, object]:
     """Versioned semantic content: no extraction UUID, retrieval time or secret.
 
@@ -554,9 +568,8 @@ class ProjectedStore:
                 raise StoreError("workspace key mismatch")
             if self._db.execute("PRAGMA foreign_key_check").fetchall():
                 raise StoreError("foreign key violation")
-            if self.schema_version == 2:
-                # Development versions wrote a schema 2 without this column. Refuse it now, not after a collection.
-                self._db.execute("SELECT scope FROM collection_status LIMIT 0")
+            # Now, not after a collection.
+            refuse_outdated(self._db)
             self._db.execute("COMMIT")
         except BaseException as error:
             self._db.close()

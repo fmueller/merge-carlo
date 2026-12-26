@@ -15,7 +15,15 @@ from pydantic import ValidationError
 
 from merge_carlo import store as store_module
 from merge_carlo.inspection import InspectionError, read_dataset
-from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey, _CIRecord
+from merge_carlo.store import (
+    Batch,
+    Manifest,
+    OutdatedDatasetError,
+    ProjectedStore,
+    StoreError,
+    WorkspaceKey,
+    _CIRecord,
+)
 
 pytestmark = pytest.mark.unit
 STAMP = "2026-01-02T03:04:05Z"
@@ -603,5 +611,7 @@ def test_a_development_file_without_collection_scopes_is_refused_when_opened(tmp
         store.save(manifest(), [Batch("ci_observations", [ci_record(scope="trunk")], scope="trunk")])
     with sqlite3.connect(path) as db:
         db.execute("ALTER TABLE collection_status RENAME COLUMN scope TO other")
-    with pytest.raises(StoreError, match="cannot open projected store"):
+    with pytest.raises(OutdatedDatasetError, match="collect it again into a new directory"):
         ProjectedStore(path, key, existing_only=True)
+    with pytest.raises(OutdatedDatasetError, match="collect it again into a new directory"):
+        read_dataset(path)
