@@ -181,8 +181,74 @@ def test_incomplete_collection_status_remains_on_human_stdout(
     )
 
     assert result.exit_code == 3
-    assert result.stdout.strip() == "Collection incomplete; resume to reconcile."
+    assert result.stdout.splitlines() == [
+        "Collection incomplete. Parts affected: 1.",
+        "- pull-request list: page_limit",
+        "page_limit (1): There are more pages than --max-pages allows. Repeat the collection with --resume and a "
+        "higher --max-pages.",
+    ]
     assert result.stderr == ""
+
+
+@pytest.mark.unit
+def test_rejected_and_unsupported_records_are_named_without_their_content(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def pull(identifier: object, number: object) -> dict[str, object]:
+        created = "2026-01-05T00:00:00Z"
+        return {"id": identifier, "number": number, "state": "open", "created_at": created, "updated_at": created}
+
+    dismissed = {"review_id": {"MARKER": ["MARKER"]}, "state": "MARKER", "dismissal_message": "MARKER"}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91})
+        if path.endswith("/pulls"):
+            return httpx.Response(200, json=[pull(1001, 11), pull(1002, 12), pull(777123, "MARKER")])
+        if path.endswith("/11/events"):
+            event = {"id": 1, "event": "review_dismissed", "created_at": "2026-01-06T00:00:00Z"}
+            return httpx.Response(200, json=[{"event": "MARKER"}, {**event, "dismissed_review": dismissed}])
+        if path.endswith("/12/reviews"):
+            return httpx.Response(200, json=[{"id": 888456, "state": "MARKER", "user": {"MARKER": "MARKER"}}])
+        return httpx.Response(404 if path.endswith("/12/events") else 200, json=[])
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    out = tmp_path / "out"
+    args = ["--json", "collect", "--repo", "example/repo", "--out", str(out), "--workspace", str(tmp_path / "private")]
+    args += ["--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    named = [
+        "Collection incomplete. Parts affected: 3.",
+        "- pull-request list: invalid_record",
+        "- reviews of pull request 1002 (number 12): invalid_record",
+        "- lifecycle events of pull request 1002 (number 12): unavailable",
+    ]
+    output = ""
+    for extra in ([], ["--resume"]):
+        result = runner.invoke(app, [*args, *extra])
+        output += result.output
+        assert (result.exit_code, result.stderr) == (3, "")
+        records = [json.loads(line) for line in result.stdout.splitlines()]
+        assert {(record["exit_code"], record["status"]) for record in records} == {(3, "error")}
+        messages = [record["message"] for record in records]
+        assert messages[:4] == named
+        assert [message.split(":")[0] for message in messages[4:6]] == ["invalid_record (2)", "unavailable (1)"]
+        assert messages[6:] == ["Dismissals with an unknown original state or review ID: 1."]
+
+    inspected = runner.invoke(
+        app, ["inspect", "--dataset", str(out / "dataset.sqlite"), "--out", str(tmp_path / "inspection")]
+    )
+    assert inspected.exit_code == 0, inspected.output
+    assert inspected.stdout.splitlines()[2:] == messages
+    markdown = (tmp_path / "inspection/report.md").read_text(encoding="utf-8")
+    assert all(line in markdown for line in messages[:6])
+    assert "- Stored dismissals: 1\n- Unknown original state or review ID: 1\n" in markdown
+    report = (tmp_path / "inspection/inspection.json").read_text(encoding="utf-8")
+    assert json.loads(report)["incomplete_collections"]["listed"][1] == {
+        "kind": "reviews", "pr_id": 1002, "pr_number": 12, "status": "partial", "reason": "invalid_record",
+    }  # fmt: skip
+    for text in (output, inspected.output, markdown, report, (out / "dataset.sqlite").read_bytes().decode("latin-1")):
+        assert not any(marker in text for marker in ("MARKER", "777123", "888456"))
 
 
 @pytest.mark.unit
@@ -355,6 +421,16 @@ def _calibrate_args(paths: dict[str, Path], out: Path) -> list[str]:
     return ["--json", "calibrate", *(str(part) for option in options.items() for part in option)]
 
 
+def _update_coverage_hash(paths: dict[str, Path], old: str) -> str:
+    """Let the coverage record name the content of a dataset that a test changed."""
+    dataset, workspace = paths["data/cohort/dataset.sqlite"], paths["/private/path/merge-carlo-key"]
+    with ProjectedStore(dataset, WorkspaceKey(workspace), existing_only=True) as store:
+        new = store.content_hash(store.manifests()[0].id)
+    coverage = paths["configs/calibration-coverage.json"]
+    coverage.write_text(coverage.read_text(encoding="utf-8").replace(old, new))
+    return new
+
+
 def _add_extraction(paths: dict[str, Path]) -> str:
     """Store an empty second extraction ahead of the original one and return the original ID."""
     with sqlite3.connect(paths["data/cohort/dataset.sqlite"]) as database:
@@ -374,7 +450,15 @@ def test_calibrate_selects_an_extraction_and_replaces_a_bundle_only_on_request(
 
     monkeypatch.setattr(httpx, "HTTPTransport", no_network)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    paths, dataset_hash = synthetic_calibration_inputs(tmp_path / "inputs")
+    paths, collected_hash = synthetic_calibration_inputs(tmp_path / "inputs")
+    dismissal = {"id": 99, "event": "review_dismissed", "created_at": "2026-08-05T00:00:00Z"}
+    with sqlite3.connect(paths["data/cohort/dataset.sqlite"]) as database:
+        # The dismissed review is unknown, so it changes neither the fit nor its evidence.
+        database.execute(
+            "INSERT INTO lifecycle_events SELECT extraction_id, id, 99, ? FROM pull_requests",
+            (json.dumps({**dismissal, "dismissed_review": {"review_id": None, "state": None}}),),
+        )
+    dataset_hash = _update_coverage_hash(paths, collected_hash)
     original = _add_extraction(paths)
     out = tmp_path / "model"
     args = [*_calibrate_args(paths, out), "--extraction", original]
@@ -391,6 +475,7 @@ def test_calibrate_selects_an_extraction_and_replaces_a_bundle_only_on_request(
         f"Model: {out / 'model.json'}",
         "Evidence status: synthetic_demonstration",
         *(f"Evidence flag: {flag}" for flag in model["evidence_flags"]),
+        "Dismissals with an unknown original state or review ID: 1.",
     ]
 
     coverage = paths["configs/calibration-coverage.json"]
@@ -418,7 +503,7 @@ def test_calibrate_selects_an_extraction_and_replaces_a_bundle_only_on_request(
         ("unknown timezone", 2, "invalid timezone"),
         ("zero horizon", 2, "--outcome-horizon-days"),
         ("only later pull requests", 2, "known readiness and author from before the training cutoff"),
-        ("partial collection", 3, "complete pull-request collection required"),
+        ("partial collection", 3, "collection required; `merge-carlo inspect` names what is missing and what to do"),
         ("unreadable dataset", 3, "cannot read projected dataset"),
         ("crafted dataset", 3, "invalid dataset"),
         ("dataset without permission", 3, "cannot read projected dataset"),
@@ -466,9 +551,7 @@ def test_calibrate_failures_name_the_cause_and_write_nothing(
         case "partial collection":
             with sqlite3.connect(dataset) as database:
                 database.execute("UPDATE collection_status SET status = 'partial' WHERE kind = 'pull_requests'")
-            with ProjectedStore(dataset, WorkspaceKey(workspace), existing_only=True) as store:
-                changed_hash = store.content_hash(store.manifests()[0].id)
-            coverage.write_text(coverage.read_text(encoding="utf-8").replace(dataset_hash, changed_hash))
+            _update_coverage_hash(paths, dataset_hash)
         case "unreadable dataset":
             dataset.write_bytes(b"private@example.com")
         case "crafted dataset":

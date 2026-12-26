@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from merge_carlo.completeness import describe_incomplete, dismissal_counts, incomplete_collections
 from merge_carlo.store import (
     Count,
     DismissedState,
@@ -348,13 +349,13 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
     )
     eligible = sum(bool(row["fit_eligible"]) for row in features)
     excluded = len(features) - eligible
-    incomplete = any(row["status"] in {"partial", "unavailable"} for row in statuses)
+    incomplete = incomplete_collections(data)
     limitations = [
         "Snapshot reconciliation is not a point-in-time GitHub transaction.",
         "GitHub activity Events are not used as an archive; only allowlisted issue lifecycle events are retained.",
         "Unknown readiness is excluded from ready-based calibration rather than replaced with zero draft time.",
     ]
-    if incomplete:
+    if incomplete["total"]:
         limitations.append(
             "Partial and unavailable endpoint collections are incomplete evidence and must not be interpreted as "
             "empty, complete history."
@@ -377,6 +378,8 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
             "unmerged_pull_requests": {"count": unmerged_count, "fraction": _fraction(unmerged_count, len(pulls))},
         },
         "endpoint_coverage": endpoint_coverage,
+        "incomplete_collections": incomplete,
+        "dismissals": dismissal_counts(data),
         "readiness_basis": _distribution(features, "readiness_basis"),
         "origin_attribution": _distribution(features, "origin"),
         "lifecycle_exclusions": {
@@ -430,6 +433,22 @@ def render_inspection(report: dict[str, object]) -> str:
         lines.append(
             f"| `{family}` | {statuses['complete']} | {statuses['partial']} | {statuses['unavailable']} | "
             f"{statuses['not_requested']} | {reason_text} |"
+        )
+    incomplete = describe_incomplete(cast(dict[str, object], report["incomplete_collections"]))
+    if incomplete:
+        lines.extend(["", "## Incomplete collections", ""])
+        lines.extend(line if line.startswith("- ") else f"- {line}" for line in incomplete)
+    dismissals = cast(dict[str, int], report["dismissals"])
+    if dismissals["stored"]:
+        lines.extend(
+            [
+                "",
+                "## Dismissed reviews",
+                "",
+                f"- Stored dismissals: {dismissals['stored']}",
+                f"- Unknown original state or review ID: {dismissals['unknown_state_or_review_id']}",
+                f"- Collected before these values were stored: {dismissals['collected_without_these_fields']}",
+            ]
         )
     lines.extend(
         [

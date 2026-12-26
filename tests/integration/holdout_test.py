@@ -18,8 +18,8 @@ pytestmark = pytest.mark.integration
 START = datetime(2026, 1, 5, tzinfo=UTC)
 CUTOFF = START + timedelta(weeks=8)
 END = CUTOFF + timedelta(weeks=8)
-# Its fitted approval is dismissed only after the validation interval.
-DISMISSED = 5
+# Their fitted reviews are dismissed only after the validation interval. The second event names no usable review ID.
+DISMISSED, UNMATCHED = 5, 6
 
 
 def _respond(request: httpx.Request) -> httpx.Response:
@@ -53,13 +53,14 @@ def _respond(request: httpx.Request) -> httpx.Response:
     created = START + timedelta(days=number - 1, hours=9)
     if path.endswith("/reviews"):
         submitted = (created + timedelta(days=1)).isoformat()
-        state = "DISMISSED" if number == DISMISSED else "APPROVED"
+        state = "DISMISSED" if number in (DISMISSED, UNMATCHED) else "APPROVED"
         review = {"id": number, "state": state, "submitted_at": submitted, "user": {"id": 7, "type": "User"}}
         return httpx.Response(200, json=[review])
     merged_at = (created + timedelta(days=2)).isoformat()
     events: list[dict[str, object]] = [{"id": number, "event": "merged", "created_at": merged_at}]
-    if number == DISMISSED:
-        dismissed = {"review_id": number, "state": "approved", "dismissal_message": "PRIVATE_MESSAGE"}
+    if number in (DISMISSED, UNMATCHED):
+        review_id = number if number == DISMISSED else "PRIVATE_ID"
+        dismissed = {"review_id": review_id, "state": "approved", "dismissal_message": "PRIVATE_MESSAGE"}
         events.append(
             {"id": 900, "event": "review_dismissed", "created_at": END.isoformat(), "dismissed_review": dismissed}
         )
@@ -120,8 +121,9 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
     code, output = run("prepare-validation", *prepare, "--timezone", "UTC", "--out", prepared)
     assert code == 0, output
     assert "56 held-out arrivals; 0 excluded for unknown readiness" in output
-    # 49 of the 56 fitted pull requests have seven-day follow-up.
-    assert json.loads((prepared / "model/calibration.json").read_text())["substantive_decisions"] == 49
+    assert "Dismissals with an unknown original state or review ID: 1." in output
+    # 49 of the 56 fitted pull requests have seven-day follow-up, and the decision of one is unknown.
+    assert json.loads((prepared / "model/calibration.json").read_text())["substantive_decisions"] == 48
     assert b"PRIVATE" not in (tmp_path / "data/dataset.sqlite").read_bytes()
     with ProjectedStore(tmp_path / "data/dataset.sqlite", WorkspaceKey(key), existing_only=True) as store:
         dataset_hash = store.content_hash(store.manifests()[0].id)
@@ -166,4 +168,5 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
     partial = ("--dataset", tmp_path / "partial/dataset.sqlite", *prepare[2:])
     code, output = run("prepare-validation", *partial, "--timezone", "UTC", "--out", tmp_path / "bad")
     assert code == 3, output
+    assert "`merge-carlo inspect` names what is missing and what to do" in output
     assert not (tmp_path / "bad").exists()

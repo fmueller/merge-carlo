@@ -33,6 +33,7 @@ from merge_carlo.calibration import (
     write_calibration,
 )
 from merge_carlo.cohort import SourceError, collect_cohort
+from merge_carlo.completeness import describe_unknown_dismissals, dismissal_counts
 from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
 from merge_carlo.github import GitHubTransport, TransportLimits
@@ -376,10 +377,16 @@ def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) 
             dataset_hash = store.content_hash(manifest.id)
     except (OSError, SourceError, StoreError, ValueError) as error:
         return _blocked(repository, slug, "collection", error, dataset=dataset_path)
+    for line in describe_unknown_dismissals(dismissal_counts(data)):
+        print(f"{repository}: {line}")
 
     inspection_dir = repo_dir / "inspection"
     try:
         _assert_safe_path(inspection_dir)
+        if options.resume:
+            # The reports of the earlier run describe the dataset that was just replaced.
+            for name in ("inspection.json", "report.md"):
+                (inspection_dir / name).unlink(missing_ok=True)
         write_inspection(dataset_path, inspection_dir)
     except (OSError, ValueError) as error:
         return _blocked(repository, slug, "inspection", error, dataset=dataset_path)
@@ -412,7 +419,10 @@ def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) 
             repository,
             slug,
             "collection",
-            RunnerInputError("source collection incomplete; calibration and simulation were not run"),
+            RunnerInputError(
+                "source collection incomplete; calibration and simulation were not run. "
+                "inspection/report.md names what is missing and what to do"
+            ),
             dataset=dataset_path,
             inspection=inspection_dir / "report.md",
             coverage=coverage_path,

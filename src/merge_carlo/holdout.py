@@ -31,6 +31,7 @@ from merge_carlo.calibration import (
 from merge_carlo.configuration import ScenarioConfig
 from merge_carlo.experiment import build_experiment, load_model
 from merge_carlo.features import (
+    INCOMPLETE_HINT,
     READINESS_BASES,
     SUBSTANTIVE_REVIEW_STATES,
     IncompleteCollectionError,
@@ -345,7 +346,9 @@ def _require_complete(data: Mapping[str, object], end: datetime) -> None:
     pulls = _rows(data, "pull_requests")
     required = {(kind, row["id"]) for row in pulls for kind in _SOURCE_FAMILIES[1:]}
     if not {("pull_requests", None), *required} <= complete:
-        raise IncompleteCollectionError("pull-request, review and lifecycle collections must all be complete")
+        raise IncompleteCollectionError(
+            f"pull-request, review and lifecycle collections must all be complete; {INCOMPLETE_HINT}"
+        )
     if {row["id"] for row in pulls} != {row["pr_id"] for row in _rows(data, "derived_features")}:
         raise ValueError("dataset must hold one derived attribution per pull request")
     # Children are fetched after the pull-request list, so its time bounds theirs.

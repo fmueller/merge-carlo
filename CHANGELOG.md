@@ -116,6 +116,13 @@ Notable user-facing changes are recorded here using
   different calibrated model. Simulate the prepared `model/model.json` when you
   want one combined report.
 
+- See what an incomplete collection is missing. `collect` and `inspect` name up to 20 affected
+  parts by kind, pull request and reason, and say what to do for each reason. They suggest
+  `--resume` only where a new attempt can help. With `--json`, `collect` now prints one object
+  per line of this message. If you have an incomplete dataset with the reason
+  `invalid_payload`, repeat `collect` with `--resume` once. See
+  [incomplete collections](docs/cohort-collection.md#when-a-collection-is-incomplete).
+
 ### Changed
 
 - `simulate` refuses a run before it starts when its saved summary could become too
@@ -179,8 +186,12 @@ Notable user-facing changes are recorded here using
   to a later review. `collect` records what the review decided, so a dismissal after the
   training cutoff no longer changes the fitted model. A decision dismissed before the
   cutoff leaves requested-change prevalence, and a dismissed review recorded as
-  comment-only does not count as a decision. Collect again to add this to an existing
-  dataset. See [dismissed reviews](docs/feature-builder.md#dismissed-reviews).
+  comment-only does not count as a decision. Repeat `collect` with `--resume` to add this to
+  an existing dataset. If GitHub sends an original state or review ID that merge-carlo does not
+  support, it is stored as unknown, the collection stays complete, and the commands print how many
+  dismissals are affected. See [dismissed reviews](docs/feature-builder.md#dismissed-reviews).
+- The [live workflow script](docs/live-workflow.md) can continue with `--resume` after it
+  reported an incomplete collection. Before, it then stopped at the inspection.
 - `collect` now records conversions to draft. GitHub's event name was not
   recognized, so they were dropped silently. Collect again to add them to an
   existing dataset.

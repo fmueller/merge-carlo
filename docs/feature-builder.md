@@ -81,20 +81,39 @@ says when that happened and what the review was before. `calibrate`,
 - A review recorded as comment-only is never a substantive review, whenever it was
   dismissed.
 - When a review has several dismissal events with its ID, only the first counts.
-- When the original state is not recorded, the review counts as substantive at its
+- When the original state is not known, the review counts as substantive at its
   submission time, without a decision, even if it was only a comment. This applies to
   an event without the review ID or state, and to a review without a matching event in
-  its pull request. An event that matches no stored review has no effect.
-- An event with an unsupported state or ID makes the history of its pull request
-  incomplete; see [projected fields](projected-store.md#projection-and-schema-contract).
+  its pull request.
+- A dismissal without a review ID cannot be matched to a review, so it changes none. If
+  the same review was dismissed again with its ID, that later dismissal counts as the
+  first. The same holds for an ID that no stored review has.
+
+For example, a change request is submitted on 28 June and dismissed at exactly
+`2026-07-01T00:00:00Z`, which is also the cutoff:
+
+- Collected in September, the history is [rebuilt](#datasets-collected-after-the-cutoff)
+  from events before the cutoff. The dismissal is not one of them. It is read only to
+  restore the original state, so the review counts as a change request.
+- If every pull request and review had been observed by the cutoff, nothing is rebuilt and
+  an event at the cutoff still counts. The review is stored as dismissed, so it keeps its
+  submission time but has no decision.
+
+`collect` stores a state or ID that it does not support, or that GitHub left out, as
+unknown. The collection stays complete, and the unsupported value is not kept. `collect`,
+`inspect`, `calibrate`, `prepare-validation` and the live workflow script print how many
+dismissals in the whole dataset have an unknown value, if any do. A dismissal with both
+values unknown counts once. If it is dated at or after the cutoff, the decision that was
+known at the cutoff is lost.
 
 A review dismissed while `collect` was running can still be stored with its decision,
 which then counts.
 
 Datasets collected with version 0.1.1 or earlier lack the review ID and state. They
 stay readable with an unchanged content hash, but a dismissal after the cutoff still
-removes the decision, and a dismissed comment counts as substantive. Collect again to
-avoid both.
+removes the decision, and a dismissed comment counts as substantive. To avoid both, repeat
+the same `collect` command with `--resume`, which adds the original decisions. These
+dismissals are not in the printed count; `inspect` lists them separately.
 
 ## Datasets collected after the cutoff
 

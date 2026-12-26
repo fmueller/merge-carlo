@@ -24,8 +24,8 @@ Last updated: 2026-10-31 (T-067 first PyPI release, v0.1.1, published and verifi
 `prepare-validation`, `validate`, `simulate`, and `report`, plus
 `--help`, `--version`, and global `--json` console output. Every implemented
 command has option help. Human errors are concise and machine mode emits one
-JSON object per operational result or error with `status`, `exit_code`, and
-`message`; help remains human-readable.
+JSON object per console message with `status`, `exit_code`, and `message`, so one
+result can span several lines; help remains human-readable.
 
 Stable process exit codes are:
 
