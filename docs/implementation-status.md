@@ -176,8 +176,8 @@ Open work, tracked against the active v0.2.0 spec unless noted, includes:
 
 - T-102 mutation testing of decorated functions such as `@property` methods and
   Pydantic validators, which waits for a mutmut release.
-- T-103 weekly mutation runtime. The v0.2.0 code may bring the hosted run close to
-  or past its 90-minute limit.
+- T-117 weekly mutation runtime. The v0.2.0 code is estimated to need 7 to 10 hours
+  on the hosted runner, far past the 180-minute limit of the weekly job.
 - T-020 optional CI enrichment. v0.1.0 collection does not gather check-run or
   commit-status observations, so CI-derived estimates are unavailable.
 - T-036 Taskrail reopening support. Taskrail 0.4.0 can unblock blocked tasks

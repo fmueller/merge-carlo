@@ -36,6 +36,7 @@ dependencies:
     - T-114-warn-about-reviewers-missing-from-dataset
     - T-115-ignore-pipeline-times-in-held-out-validation
     - T-116-close-gaps-in-configuration-file-checks
+    - T-117-finish-weekly-mutation-run
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
