@@ -243,6 +243,25 @@ def test_documented_review_policies_run_as_shipped(tmp_path: Path) -> None:
         ("short_lived_pull_request", "blocking_review", True),
         ("direct_to_trunk", "blocking_review", True),
     }
+    # The section promises debt that grows in any model with weekly arrivals; this one has a single arrival a week.
+    rows = {(row["scenario"], row["metric"]): row["summary"]["median"]["value"] for row in summary["rows"]}
+
+    def debt(scenario: str, name: str) -> float:
+        value = rows[scenario, f"post_integration_review.{name}"]
+        assert isinstance(value, int | float)
+        return value
+
+    away = "away-trunk-then-review"
+    assert debt(away, "review_debt_start") == 0 and debt("trunk-then-review", "review_debt_end") == 0
+    # At least one item for each of the three weeks without a reviewer, of which the oldest waits longest.
+    assert debt(away, "unreviewed_increments_end") >= debt(away, "review_debt_end") >= 3
+    assert 7 * 86_400 < debt(away, "review_debt_age_median") < debt(away, "review_debt_age_p95") < 21 * 86_400
+    assert rows["away-review-first", "integration.open_increments_end"] >= 3
+    text = (ROOT / "examples" / "review-policies.yaml").read_text(encoding="utf-8")
+    guide = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    section = guide.split("\n## Choose when work is reviewed\n")[1].split("\n## ")[0]
+    assert text.startswith("# Every number in this file is invented.")
+    assert "All numbers in both files are invented" in section and f"`{away}`" in section
 
 
 @pytest.mark.unit

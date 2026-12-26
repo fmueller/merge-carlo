@@ -204,9 +204,11 @@ verification, conflicts or curves, the rows about them have the reason `no_flaky
 `no_response_curve`. A run of pull requests has `no_integration_policy` in every `friction.*` row except
 `attempts_per_integrated_increment`.
 
-Two settings are only in `resolved-scenarios.json`: `max_deployment_attempts` and the points of a curve. If a scenario
-has a pipeline or a curve, the report reads that file too, to show the limit and whether the curve rises or falls. If the
-file is missing or larger than 16 MiB, the report names it in place of the limit and leaves out the direction. The
+Some settings are only in `resolved-scenarios.json`: `max_deployment_attempts`, the points of a curve and the inputs of
+each assumption set. If a scenario has a pipeline or a curve, the report reads that file too, to show the limit and
+whether the curve rises or falls. If several sets compare runs with an integration policy, it reads the file to name the
+inputs that differ between them. If the file is missing or larger than 16 MiB, the report names it in place of the limit,
+leaves out the direction of the curve and gives general advice on what to measure. The
 reader rejects a file that it cannot read, that is not valid JSON, or that has an unknown schema version or a missing or
 invalid value in these settings.
 
@@ -223,6 +225,12 @@ median paired merge delta is positive under one set and negative under another. 
 reversal and suggests what to measure. It derives this from the saved comparisons,
 covers merge counts only, and does not test whether a small median could be
 chance.
+
+Comparisons with an integration policy have [a direction table of their
+own](limitations.md#directions-of-comparisons-with-an-integration-policy), with one row
+per measure and the number of pairs behind each direction. In every report with an
+integration policy, a table of [trade-offs](limitations.md#trade-offs-of-each-scenario)
+shows the parts of each scenario's result together. Both use only saved values.
 
 Each row in `summary.json` counts in `undefined_reasons` why runs have no value:
 `engine_truncated`, `deployment_limit_reached`, or the metric's own reason such as `no_reviewed_merges`. The

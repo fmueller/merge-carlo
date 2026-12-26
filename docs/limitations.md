@@ -388,7 +388,8 @@ assumption uncertainty across named assumption sets. Hand-picked low, base, and
 high assumption sets are not a probability distribution and not a posterior.
 More replications reduce numerical sampling error; they do not make an
 unsupported assumption more valid. The report names a scenario whose median paired
-merge delta changes sign between sets. No reversal among the tested sets does not
+merge delta changes sign between sets, and does the same for [some measures of
+batches](#directions-of-comparisons-with-an-integration-policy). No reversal among the tested sets does not
 establish robustness to other assumptions.
 
 ## Random streams
@@ -1376,6 +1377,55 @@ If both runs have a merge queue, `merge_queue.enqueue_to_merge_median` and
 `friction.attempts_per_integrated_increment` join them. Two runs with an integration policy have no merges to compare
 either, and give `not_a_pull_request_run`. Batch counts are not compared at all: batches of
 different size are different units, and smaller batches would look like more output.
+
+### Trade-offs of each scenario
+
+A report with an integration policy puts the parts of the trade-off into one table per assumption set, with one
+column for each scenario, also for runs of pull requests. It repeats saved values and computes nothing new:
+
+| Part | Measures |
+| --- | --- |
+| Integration speed | `ready_to_integration_median` and `open_increments_end` |
+| Deployment speed | `ready_to_deployment_median` and `undeployed_increments_end` |
+| Deployment failure and fix-forward | `run_failure_rate` and `blocked_seconds` |
+| Review debt | `review_debt_end`, `unreviewed_increments_end` and `review_debt_age_median` |
+| Review bypass, if a scenario declares one or pull requests merge without one in more than about 5% of the runs | `bypassed_increments`, or `unreviewed_merges` for pull requests |
+| Verification rework | `attempts_per_integrated_increment` |
+| Queue builds | `merge_queue.builds` |
+| Conflicts | `conflict_delay_per_integrated_increment` |
+
+- **The table names no winner.** Scenarios are in alphabetical order, and nothing adds the rows up. A scenario
+  that integrates sooner can leave more work without a review.
+- **A missing value has its reason.** Measures that no scenario has are listed below the table.
+- **Reviews and builds are counts of a whole run.** Batches differ in size, so compare unreviewed increments, not
+  unfinished reviews, between runs that package differently. A build also takes as long for a large batch as for a
+  small one.
+- **Trunk breakage is missing from every column.** The table shows the builds of a queue as a cost, but not what
+  they prevent.
+
+### Directions of comparisons with an integration policy
+
+If at least two assumption sets compare the same two scenarios, the report shows the sign of the median paired delta
+per set for these measures: integrated increments, time from ready to integration, attempts and conflict delay per
+integrated increment, deployed increments, time from ready to deployment and blocked time. They are the parts of the
+trade-off that have a paired delta. Attempts need declared friction in one of the two runs, conflict delay needs
+declared conflicts in both, and the last three need a pipeline in both.
+
+- **Left out because another measure covers them:** open and undeployed increments at the end mostly mirror the
+  integrated and deployed ones, and branch lifetime and the time from integration to deployment are parts of the times
+  above. Utilization and review service describe the use of the declared duty, not a side of the trade-off.
+- **Left out because no paired delta is saved:** review debt, bypassed increments, queue builds and
+  the run failure rate.
+- **More is not better.** Each measure keeps its own direction, and the report never combines them.
+- **Each set shows its pairs**, such as `3 of 10 pairs, 7 lost to a limit`. A direction can rest on few pairs. Pairs
+  lost to a limit had a run that was engine-truncated or, for deployment measures, reached the deployment limit. Such
+  runs tend to have the most repeated work, so the other pairs can point another way.
+
+If a measure is higher under one set and lower under another, the report calls it a reversal and names the inputs
+that differ between those sets, such as `active_service` or `loops.verification_seconds`. Measure these before you rely
+on either direction. If the sets differ only in safety limits, such as `loops.max_review_visits`, the report says to
+raise the limits instead. If several inputs differ, the report cannot tell which one caused the reversal; add a set that
+changes one of them alone. A reversal ranks no policy, and no reversal does not mean that a result is robust.
 
 ## Validation
 

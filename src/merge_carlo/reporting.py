@@ -8,7 +8,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.metrics import Metric, MetricSummary, WorkUnit
@@ -64,6 +64,38 @@ BATCH_MEASURES = (
 FRICTION_MEASURES = tuple(name for name in COMPARED_MEASURES if name.startswith("friction."))
 # Compared measures that have a value for a run with a pipeline.
 PIPELINE_MEASURES = tuple(name for name in COMPARED_MEASURES if name.startswith("pipeline."))
+
+# Compared measures of batches whose direction the report follows across assumption sets: one for each part of the
+# trade-off that has a paired delta. The others repeat one of these, are a part of it, or describe the reviewers.
+DIRECTION_MEASURES = (
+    "integration.integrated_increments",
+    "integration.ready_to_integration_median",
+    "friction.attempts_per_integrated_increment",
+    "friction.conflict_delay_per_integrated_increment",
+    "pipeline.deployed_increments",
+    "pipeline.ready_to_deployment_median",
+    "pipeline.blocked_seconds",
+)
+# Part of the trade-off, label and saved measure, in the order in which work passes through.
+TRADE_OFFS = (
+    ("Integration speed", "Ready to integration, median (s)", "integration.ready_to_integration_median"),
+    ("Integration speed", "Increments open at the end", "integration.open_increments_end"),
+    ("Deployment speed", "Ready to deployment, median (s)", "pipeline.ready_to_deployment_median"),
+    ("Deployment speed", "Integrated increments not in production at the end", "pipeline.undeployed_increments_end"),
+    ("Deployment failure and fix-forward", "Run failure rate", "pipeline.run_failure_rate"),
+    ("Deployment failure and fix-forward", "Time blocked by fix-forward (s)", "pipeline.blocked_seconds"),
+    ("Review debt", "Unfinished reviews at the end", "post_integration_review.review_debt_end"),
+    ("Review debt", "Unreviewed increments at the end", "post_integration_review.unreviewed_increments_end"),
+    ("Review debt", "Debt age, median (s)", "post_integration_review.review_debt_age_median"),
+    ("Review bypass", "Increments that bypassed review", "integration.bypassed_increments"),
+    ("Verification rework", "Attempts per integrated increment, mean", "friction.attempts_per_integrated_increment"),
+    ("Queue builds", "Builds started", "merge_queue.builds"),
+    (
+        "Conflicts",
+        "Conflict delay per integrated increment, mean (s)",
+        "friction.conflict_delay_per_integrated_increment",
+    ),
+)
 
 # Label, saved name without its `_median` or `_p95` ending, and the saved count of its sample.
 CLOCKS = (
@@ -603,8 +635,35 @@ class _ResolvedScenario(BaseModel):
     integration: _ResolvedIntegration | None = None
 
 
+class _ResolvedAssumptions(BaseModel):
+    name: str
+    service_distribution: JsonValue = None
+    service_seconds: JsonValue = None
+    effort_multiplier: JsonValue = None
+    abandonment: JsonValue = None
+    loops: dict[str, JsonValue] = {}
+
+    @property
+    def inputs(self) -> dict[str, JsonValue]:
+        """Name what could be measured as the assumptions file does, so without the safety limits.
+
+        Coordination delay and origin overrides are missing because runs with an integration policy reject them.
+        """
+        return {
+            "active_service": [self.service_distribution, self.service_seconds],
+            "effort_multiplier": self.effort_multiplier,
+            "abandonment": self.abandonment,
+            **{f"loops.{name}": value for name, value in self.loops.items() if not name.startswith("max_")},
+        }
+
+
 class _ResolvedExperiment(BaseModel):
     scenarios: list[_ResolvedScenario]
+    assumptions: list[_ResolvedAssumptions] = []
+
+    @property
+    def integrations(self) -> dict[str, _ResolvedIntegration]:
+        return {item.name: item.integration for item in self.scenarios if item.integration is not None}
 
 
 class _Resolved(BaseModel):
@@ -614,19 +673,19 @@ class _Resolved(BaseModel):
     experiment: _ResolvedExperiment
 
 
-def _resolved_integrations(results: Path, summary: Summary) -> dict[str, _ResolvedIntegration]:
+def _resolved_experiment(results: Path, summary: Summary) -> _ResolvedExperiment:
     """Read the declared settings that summary.json lacks; empty if none are shown or the file is missing or large."""
-    if not summary.curve_uses and not _deploying(summary):
-        return {}
+    several = len({count.assumption for count in summary.replication_counts}) > 1
+    if not (summary.curve_uses or _deploying(summary) or (several and _batch_pairs(summary))):
+        return _ResolvedExperiment(scenarios=[])
     try:
         with (results / "resolved-scenarios.json").open("rb") as source:
             payload = source.read(MAX_SUMMARY_BYTES + 1)
     except FileNotFoundError:
-        return {}
+        return _ResolvedExperiment(scenarios=[])
     if len(payload) > MAX_SUMMARY_BYTES:
-        return {}
-    scenarios = _Resolved.model_validate_json(payload).experiment.scenarios
-    return {item.name: item.integration for item in scenarios if item.integration is not None}
+        return _ResolvedExperiment(scenarios=[])
+    return _Resolved.model_validate_json(payload).experiment
 
 
 def markdown(value: str) -> str:
@@ -1646,6 +1705,71 @@ def _undeployed_pairs(summary: Summary, pairs: list[Comparison]) -> str:
     )
 
 
+def _trade_offs(summary: Summary) -> str:
+    """Show every part of the trade-off of a scenario in one column; empty when none has an integration policy."""
+    if not summary.integration_policies:
+        return ""
+    batched = _batched(summary)
+    bypassed, unreviewed = "integration.bypassed_increments", "all_work.unreviewed_merges"
+    rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    scenarios = sorted({row.scenario for row in summary.rows})
+
+    def table(assumption: str) -> str:
+        lines, missing = [], []
+        for part, label, metric in TRADE_OFFS:
+            # A pull request is one increment, so its merge without a review is an increment that bypassed it.
+            keys = [
+                (assumption, scenario, unreviewed if metric == bypassed and scenario not in batched else metric)
+                for scenario in scenarios
+            ]
+            found = [rows.get(key) for key in keys]
+            if metric == bypassed and not (_bypassing(summary) or any(row and row.summary.high.value for row in found)):
+                continue
+            if any(row and row.summary.defined for row in found):
+                lines.append(f"| {part} | {label} | {' | '.join(_reasoned_cell(rows, key) for key in keys)} |")
+            else:
+                reasons = {reason for row in found for reason in (row and row.undefined_reasons) or ("not_recorded",)}
+                missing.append(f"{label}: {', '.join(map(markdown, sorted(reasons)))}")
+        return (
+            f"Assumption set {markdown(assumption)}:\n\n"
+            f"| Trade-off | Measure | {' | '.join(map(markdown, scenarios))} |\n"
+            f"| --- | --- |{' --- |' * len(scenarios)}\n"
+            + "\n".join(lines)
+            + ("\n\nNo scenario has a value for these measures:\n\n- " + "\n- ".join(missing) if missing else "")
+        )
+
+    return (
+        "\n\n### Trade-offs of each scenario\n\n"
+        + (_trunk_breakage(summary) or _batch_trunk_breakage(summary))
+        + "Read down a column to see every part of the trade-off of one scenario. A scenario that is lower in one row "
+        "can be higher in another, so no row decides on its own, and nothing here adds them up. Every value depends on "
+        "the declared workflow, review capacity, gate and other assumptions. Scenarios are in alphabetical order. The "
+        "cells give the median [5%, 95%] over the runs where a value is defined, or the reason why there is none, "
+        "which is not a zero.\n\n"
+        "A time covers only the work that got that far, so read it beside the work that did not. Review debt is "
+        "integrated work whose review is unfinished. With blocking review, the wait for a review and its "
+        "rework are part of the time to integration instead. "
+        + (
+            "Rework after a post-integration finding is not modeled, so it is missing from the attempts of runs with "
+            "review after integration. "
+            if _reviewed_after(summary)
+            else ""
+        )
+        + "Attempts per integrated increment say how often work was verified until it integrated; one means once. "
+        + (
+            "With the gate merge&#95;queue, they are the builds with a result that included its batch. For "
+            "pull requests with a merge queue, they are only the checks outside it. Builds started count every build "
+            "of the queue in the window. "
+            if summary.merge_queues
+            else ""
+        )
+        + "The sections above define each measure."
+        + _extrapolated(summary, ((row.assumption, row.scenario) for row in summary.rows))
+        + "\n\n"
+        + "\n\n".join(table(assumption) for assumption in dict.fromkeys(row.assumption for row in summary.rows))
+    )
+
+
 def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
     """Show the integrated work without a completed review beside the comparisons that involve such runs."""
     compared = set(runs)
@@ -1694,6 +1818,17 @@ def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
             lambda key: _reasoned_cell(rows, key),
         )
     )
+
+
+def _compared_measures(summary: Summary, pair: Comparison) -> list[str]:
+    """List the measures that the report compares for a pair with an integration policy."""
+    names = {scenario for _, scenario in pair.sides}
+    measures = (
+        *BATCH_MEASURES,
+        *(FRICTION_MEASURES if _frictional(summary) & names else ()),
+        *(PIPELINE_MEASURES if _deploying(summary) & names else ()),
+    )
+    return [measure for measure in measures if measure in pair.other_measures]
 
 
 def _integration_comparisons(summary: Summary) -> str:
@@ -1785,12 +1920,7 @@ def _integration_comparisons(summary: Summary) -> str:
         + "\n".join(
             row(pair, measure, pair.other_measures[measure])
             for pair in pairs
-            for measure in (
-                *BATCH_MEASURES,
-                *(FRICTION_MEASURES if frictional & {scenario for _, scenario in pair.sides} else ()),
-                *(PIPELINE_MEASURES if deploying & {scenario for _, scenario in pair.sides} else ()),
-            )
-            if measure in pair.other_measures
+            for measure in _compared_measures(summary, pair)
         )
         + _unreviewed_work(summary, (side for pair in pairs for side in pair.sides))
     )
@@ -1973,15 +2103,24 @@ def _overrides(summary: Summary) -> str:
     )
 
 
-def _directions(summary: Summary) -> str:
-    """Compare each pair of scenarios between sets; empty unless several sets ran one."""
-    found: dict[tuple[str, str], dict[str, list[str]]] = {}
+_Directions = dict[tuple[str, str], dict[str, dict[str, str]]]
+
+
+def _by_direction(
+    pairs: Iterable[Comparison], measure: str, label: Callable[[Comparison, str], str]
+) -> tuple[_Directions, bool]:
+    """Group the assumption sets of each pair of scenarios by the sign of the median delta, if several ran one.
+
+    Each set comes with its label. The flag says that a comparison was declared the other way round.
+    """
+    found: _Directions = {}
     mirrored: set[tuple[str, str]] = set()
-    for pair in _pull_request_pairs(summary):
+    for pair in pairs:
         (assumption, scenario), (other_assumption, other) = pair.sides
         if assumption != other_assumption or scenario == other:
             continue
-        key, median = (scenario, other), pair.absolute.median.value
+        stats = pair.absolute if measure == pair.measure else pair.other_measures[measure]
+        key, median = (scenario, other), stats.median.value
         if (other, scenario) in found:
             key, median = (other, scenario), None if median is None else -median
             mirrored.add(key)
@@ -1993,15 +2132,21 @@ def _directions(summary: Summary) -> str:
             direction = "fewer"
         else:
             direction = "unchanged"
-        names_found = found.setdefault(key, {}).setdefault(direction, [])
-        if markdown(assumption) not in names_found:
-            names_found.append(markdown(assumption))
+        found.setdefault(key, {}).setdefault(direction, {})[assumption] = label(pair, measure)
     directions = {key: sets for key, sets in found.items() if sum(map(len, sets.values())) > 1}
+    return directions, bool(mirrored & directions.keys())
+
+
+def _directions(summary: Summary) -> str:
+    """Compare each pair of scenarios between sets; empty unless several sets ran one."""
+    directions, mirrored = _by_direction(
+        _pull_request_pairs(summary), "all_work.merges", lambda pair, _: markdown(pair.assumption)
+    )
     if not directions:
         return ""
 
     def names(key: tuple[str, str], direction: str) -> str:
-        return ", ".join(directions[key].get(direction, ["-"]))
+        return ", ".join(directions[key].get(direction, {"": "-"}).values())
 
     def label(key: tuple[str, str]) -> str:
         scenario, other = key
@@ -2009,8 +2154,8 @@ def _directions(summary: Summary) -> str:
 
     reversals = [
         f"- Reversal: {markdown(scenario)} merges more than "
-        f"{'the baseline' if other == 'baseline' else markdown(other)} under {', '.join(sets['more'])} "
-        f"and less under {', '.join(sets['fewer'])}. Measure the inputs that differ between these sets, "
+        f"{'the baseline' if other == 'baseline' else markdown(other)} under {', '.join(sets['more'].values())} "
+        f"and less under {', '.join(sets['fewer'].values())}. Measure the inputs that differ between these sets, "
         "such as active review effort or requested-change rates, before relying on either direction."
         for (scenario, other), sets in directions.items()
         if "more" in sets and "fewer" in sets
@@ -2020,11 +2165,7 @@ def _directions(summary: Summary) -> str:
         + _trunk_breakage(summary)
         + "Direction is the sign of the median paired merge delta above. It covers merge counts only, "
         "and a small median can change sign by chance."
-        + (
-            " A comparison declared the other way round counts with its sign reversed."
-            if mirrored & directions.keys()
-            else ""
-        )
+        + (" A comparison declared the other way round counts with its sign reversed." if mirrored else "")
         + (
             " Truncated runs are missing, so a direction can rest on few pairs; read the defined counts above."
             if any(count.engine_truncated for count in summary.replication_counts)
@@ -2052,6 +2193,108 @@ def _directions(summary: Summary) -> str:
     )
 
 
+def _batch_directions(summary: Summary, assumptions: list[_ResolvedAssumptions]) -> str:
+    """Do the same for pairs with an integration policy, measure by measure, and name what to measure."""
+    inputs = {item.name: item.inputs for item in assumptions}
+    conflicting = {
+        item.scenario for item in summary.integration_policies if item.friction and item.friction.conflict_probability
+    }
+
+    def applies(pair: Comparison, measure: str) -> bool:
+        """Tell whether both runs declare what the measure needs; if not, no higher limit would give it a value."""
+        names = {scenario for _, scenario in pair.sides}
+        if measure in PIPELINE_MEASURES and not names <= _deploying(summary):
+            return False
+        if measure == "friction.conflict_delay_per_integrated_increment" and not names <= conflicting:
+            return False
+        return measure in _compared_measures(summary, pair)
+
+    def label(pair: Comparison, measure: str) -> str:
+        stats, reasons = pair.other_measures[measure], pair.undefined_reasons.get(measure, {})
+        lost = reasons.get("engine_truncated", 0) + reasons.get(DEPLOYMENT_LIMIT_REACHED, 0)
+        return (
+            f"{markdown(pair.assumption)} ({stats.defined} of {stats.total} pairs"
+            + (f", {lost} lost to a limit" if lost else "")
+            + ")"
+        )
+
+    found: dict[tuple[str, str], dict[str, dict[str, dict[str, str]]]] = {}
+    mirrored = False
+    for measure in DIRECTION_MEASURES:
+        directions, flipped = _by_direction(
+            (pair for pair in _batch_pairs(summary) if applies(pair, measure)),
+            measure,
+            label,
+        )
+        mirrored |= flipped
+        for key, sets in directions.items():
+            found.setdefault(key, {})[measure] = sets
+    if not found:
+        return ""
+
+    def advice(sets: dict[str, dict[str, str]]) -> str:
+        known = [(inputs[a], inputs[b]) for a in sets["more"] for b in sets["fewer"] if a in inputs and b in inputs]
+        names = sorted({name for a, b in known for name in a if a[name] != b.get(name)})
+        if names:
+            verb = "differs" if len(names) == 1 else "differ"
+            what = f"{', '.join(map(markdown, names))}, which {verb} between these sets"
+        elif known:
+            return "These sets differ only in safety limits. Raise them until no run reaches one, then compare again."
+        else:
+            what = "the inputs that differ between these sets, such as active review effort or failure rates"
+        return f"Measure {what}, before relying on either direction."
+
+    rows = [
+        (f"{markdown(scenario)} vs. {markdown(other)}", f"{markdown(measure)} ({COMPARED_MEASURES[measure]})", sets)
+        for (scenario, other), measures in found.items()
+        for measure, sets in measures.items()
+    ]
+    reversals = [
+        f"- Reversal: {compared}, {measure}: higher under {', '.join(sets['more'].values())} and lower under "
+        f"{', '.join(sets['fewer'].values())}. {advice(sets)}"
+        for compared, measure, sets in rows
+        if "more" in sets and "fewer" in sets
+    ]
+    table = "\n".join(
+        f"| {compared} | {measure} | "
+        + " | ".join(
+            ", ".join(sets.get(direction, {"": "-"}).values())
+            for direction in ("more", "fewer", "unchanged", "undefined")
+        )
+        + " |"
+        for compared, measure, sets in rows
+    )
+    return (
+        "\n\n### Direction of comparisons with an integration policy\n\n"
+        + (_trunk_breakage(summary) or _batch_trunk_breakage(summary))
+        + "Direction is the sign of the median paired delta above, for each measure on its own. **Higher does not mean "
+        "better.** Higher times, attempts, conflict delay and blocked time mean more waiting or repeated work. More "
+        "integrated or deployed increments say nothing about review debt, bypassed reviews or queue builds, which "
+        "have no paired delta; see Trade-offs of each scenario. Each set shows how many pairs its direction rests on. "
+        "With few pairs or a small median, the sign can change by chance. Conflict delay is here only if both "
+        "runs declare conflicts, and measures of deployments only if both have a pipeline. The comparisons above "
+        "give the reasons for undefined pairs."
+        + (
+            " Pairs lost to a limit had a run that was engine-truncated or, for deployment measures, reached the "
+            "deployment limit. Such runs tend to have the most repeated work, so the pairs that are left can point "
+            "another way than all of them would."
+            if " lost to a limit)" in table
+            else ""
+        )
+        + (" A comparison declared the other way round counts with its sign reversed." if mirrored else "")
+        + "\n\n"
+        "| Scenarios | Measure | Higher | Lower | Median unchanged | Undefined |\n"
+        "| --- | --- | --- | --- | --- | --- |\n"
+        + table
+        + "\n\n"
+        + (
+            "A reversal is a reason to measure, not a ranking of policies.\n\n" + "\n".join(reversals)
+            if reversals
+            else "No measure in this table is higher under one set and lower under another."
+        )
+    )
+
+
 def render_report(
     results: Path,
     *,
@@ -2069,7 +2312,8 @@ def render_report(
             update={"evidence": summary.evidence.model_copy(update={"validation_status": validation_status})}
         )
     batched = _batched(summary)
-    resolved = _resolved_integrations(results, summary)
+    declared = _resolved_experiment(results, summary)
+    resolved = declared.integrations
     clocked = {f"{name}_{quantile}" for _, name, _ in CLOCKS for quantile in ("median", "p95")}
     label = "SYNTHETIC" if summary.evidence.synthetic else "CONDITIONAL MODEL OUTPUT"
     sections = [
@@ -2117,7 +2361,8 @@ def render_report(
         + _integration(summary)
         + _friction(summary, resolved)
         + _post_integration_review(summary)
-        + _pipeline(summary, resolved),
+        + _pipeline(summary, resolved)
+        + _trade_offs(summary),
         f"## Uncertainty and robustness — {label}\n\n"
         "Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. "
         "Named assumption sets are not a probability distribution. All probabilities below are conditional "
@@ -2141,7 +2386,8 @@ def render_report(
             if row.event_probability is not None and row.scenario not in batched
         )
         + _added_arrivals(summary)
-        + _directions(summary),
+        + _directions(summary)
+        + _batch_directions(summary, declared.assumptions),
         f"## Assumptions and data coverage — {label}\n\n"
         f"Training cutoff: {markdown(summary.evidence.training_cutoff or 'not supplied')}. "
         "See model-card.json for provenance and resolved-scenarios.json for exact parameters, calendars, "
@@ -2189,6 +2435,12 @@ def render_report(
             "A pipeline then deploys integrated batches, one run at a time. It has no rollback, no runner capacity and "
             "no feature activation, and its fix-forward delay is not coding effort. "
             if _deploying(summary)
+            else ""
+        )
+        + (
+            "The results do not establish defect escape, security risk, policy safety, business value or the "
+            "performance of any person. "
+            if summary.integration_policies
             else ""
         )
         + "Latencies are completion-conditioned; read them alongside "

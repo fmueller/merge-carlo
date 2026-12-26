@@ -92,6 +92,12 @@ Notable user-facing changes are recorded here using
   is declared in one place. Trunk breakage is still not modeled, so no comparison of the gates shows the main benefit of a queue. Start
   from [`examples/batch-merge-queue.yaml`](examples/batch-merge-queue.yaml); see
   [put batches through a merge queue](docs/configuration.md#put-batches-through-a-merge-queue).
+- See what each integration policy costs in one place. A report with an integration policy now has one table with a
+  column per scenario: integration and deployment speed, failed deployments, review debt, repeated verification, queue
+  builds and conflict delay, or the reason why a value is missing. It names no winner. With several assumption sets,
+  the report also says which measures of speed, rework and blocked time change direction between sets, how many paired
+  runs each direction rests on, and which of your inputs to measure. `examples/review-policies.yaml` now shows review
+  debt that grows while nobody reviews. See [trade-offs of each scenario](docs/limitations.md#trade-offs-of-each-scenario).
 - See how many checks each merged pull request needed: every pull-request run reports
   verification attempts per merge, and comparisons include it.
 - Calibrate a collected dataset offline with `merge-carlo calibrate`. It writes the
