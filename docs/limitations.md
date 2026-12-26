@@ -194,6 +194,21 @@ pull-request size or writing style. There is no AI-authorship classifier and no
 estimate of the fraction of AI-written code. A count of AI-authored pull
 requests measures neither business value nor developer productivity.
 
+## Quality signals
+
+`inspect --quality-signals` [describes signals](quality-signals.md) in six separate evidence tiers. It
+estimates no defect rate, escape rate, risk or safety, and `defect_escape_rate`, `security_risk_change` and
+`policy_safety` stay `null`.
+
+- merge-carlo cannot check your file. A wrong link, a missed signal or a finding that you list as a
+  confirmed defect goes unnoticed.
+- The counts are too low when signals have no link, are found after the window, or were missed.
+- Failed checks come only from the last known head commit and may be flaky or caused by infrastructure. A success
+  may follow failures that nobody recorded.
+- Size, complexity, tests and task type are not taken into account. A difference between work origins therefore
+  does not show that the origin caused it.
+- No simulation, calibration or validation uses these signals.
+
 ## Censoring and selection
 
 Pull requests still open at the horizon are right-censored. A

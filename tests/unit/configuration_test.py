@@ -59,6 +59,7 @@ def test_export_is_deterministic_and_documents_effort_composition(tmp_path: Path
     assert (first / "assumptions.schema.json").read_bytes() == (second / "assumptions.schema.json").read_bytes()
     assert {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in first.iterdir()} == {
         "assumptions.schema.json": "4f3e00cd4332dc32a9004914529d866f4394198187f05c494a90406dbd494337",
+        "quality-signals.schema.json": "709810457010d30f0111fe3e9e35f74fe4db91ae8886705f47a67ad926040a60",
         "scenarios.schema.json": "f8c967f25e59e282e475e89f3f24f2c4bba23644e286910f1df990feab6e49ea",
     }
     scenarios = json.loads((first / "scenarios.schema.json").read_text(encoding="utf-8"))

@@ -1,0 +1,54 @@
+# Synthetic signals for `merge-carlo inspect --quality-signals`. Replace every value, also `basis: synthetic`.
+schema_version: 1
+repository_id: 91  # dataset.repository_id in inspection.json
+
+static_analysis_finding:
+  window: {start: 2026-01-01T00:00:00Z, end: 2026-04-01T00:00:00Z}
+  completeness: complete
+  basis: synthetic
+  examined_pull_requests: [11, 12, 13]
+  signals:
+    - {id: 1, at: 2026-01-19T00:00:00Z, pull_request: {number: 12, basis: synthetic}}
+
+confirmed_defect:
+  window: {start: 2026-01-01T00:00:00Z, end: 2026-04-01T00:00:00Z}
+  completeness: partial
+  basis: synthetic
+  signals:
+    - id: 2
+      at: 2026-01-20T00:00:00Z
+      pull_request: {number: 11, basis: synthetic}  # the pull request that introduced it
+      severity: high
+      detected_by: user_report
+    - id: 3
+      at: 2026-01-09T00:00:00Z
+      pull_request: {number: 11, basis: synthetic}
+      severity: medium
+      detected_by: test
+    - {id: 4, at: 2026-02-01T00:00:00Z}  # nobody knows which pull request introduced it
+
+production_incident:
+  window: {start: 2026-01-01T00:00:00Z, end: 2026-04-01T00:00:00Z}
+  completeness: complete
+  basis: synthetic
+  signals:
+    - {id: 5, at: 2026-03-01T00:00:00Z, pull_request: {number: 99, basis: synthetic}, severity: critical}
+
+revert:
+  window: {start: 2026-01-01T00:00:00Z, end: 2026-04-01T00:00:00Z}
+  completeness: complete
+  basis: synthetic
+  signals:
+    - {id: 6, at: 2026-01-21T00:00:00Z, pull_request: {number: 12, basis: synthetic}}  # the reverted one
+
+remediation_change:
+  window: {start: 2026-01-01T00:00:00Z, end: 2026-04-01T00:00:00Z}
+  completeness: partial
+  basis: synthetic
+  signals:
+    - id: 7
+      at: 2026-01-22T00:00:00Z
+      pull_request: {number: 11, basis: synthetic}  # the repaired one, not the repair
+      remediates: 2
+      active_work: {seconds: 7200, basis: synthetic}
+    - {id: 8, at: 2026-02-02T00:00:00Z, pull_request: {number: 16, basis: synthetic}}

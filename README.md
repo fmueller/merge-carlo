@@ -118,6 +118,11 @@ asks for:
 merge-carlo inspect --dataset data/cohort/dataset.sqlite --out out/inspection
 ```
 
+Unreleased versions after 0.1.1 can also describe static-analysis findings, confirmed defects, incidents,
+reverts and remediation that you list in a file, beside failed CI checks. Each kind of evidence stays separate,
+and none becomes a defect rate; see
+[quality signals](https://github.com/fmueller/merge-carlo/blob/main/docs/quality-signals.md).
+
 ### Calibrate, validate, and compare
 
 Follow the [Python calibration guide](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/calibration.md)
@@ -187,7 +192,7 @@ over the same work. A scenario that integrates work this way can also follow it 
 to production, add [flaky verification and merge conflicts](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-verification-retries-and-conflicts),
 or send its batches through a [merge queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#put-batches-through-a-merge-queue).
 
-Export the assumption and scenario schemas before authoring configuration:
+Export the assumption, scenario and quality-signal schemas before authoring configuration:
 
 ```bash
 merge-carlo schema --out out/schemas

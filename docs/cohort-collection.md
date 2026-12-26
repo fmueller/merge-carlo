@@ -152,6 +152,8 @@ What the stored checks can and cannot show:
   matched with another. You cannot select a check by its name later. See [check
   codes](projected-store.md#check-codes) for what GitHub's answer cannot separate.
 - **A commit status has no runtime.** GitHub states only when it was reported.
+- **A failed check is not a defect.** `inspect --quality-signals` counts it only as a [pre-merge
+  failure](quality-signals.md#failed-checks-from-the-dataset).
 - If a commit has more than 1,000 check suites, GitHub returns check runs of the latest
   1,000 only and `collect` does not notice.
 

@@ -148,6 +148,12 @@ Notable user-facing changes are recorded here using
   the exit code. GitHub deletes earlier deployment statuses after 90 days, so collect in time. No
   simulation assumption uses this history yet. See
   [delivery history](docs/cohort-collection.md#delivery-history).
+- Describe quality signals with `inspect --quality-signals`: list static-analysis findings, confirmed defects,
+  production incidents, reverts and remediation changes in a file, and the report shows each kind on its own beside
+  failed CI checks of the dataset. It gives the time covered, the number of pull requests that could have had a
+  signal, how signals are linked, and what is missing. Nothing is turned into a defect, a rate or a ranking, and a
+  kind without evidence is unavailable, not zero. `schema` now also exports `quality-signals.schema.json`. Start from
+  [`examples/quality-signals.yaml`](examples/quality-signals.yaml); see [quality signals](docs/quality-signals.md).
 - See what an incomplete collection is missing. `collect` and `inspect` name up to 20 affected
   parts by kind, pull request and reason, and say what to do for each reason. They suggest
   `--resume` only where a new attempt can help. With `--json`, `collect` now prints one object

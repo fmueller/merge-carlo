@@ -29,6 +29,7 @@ from pydantic import (
 )
 
 from merge_carlo.calibration import Basis, DurationDistribution, LognormalDuration, service_distribution
+from merge_carlo.quality import QualitySignals, dated
 from merge_carlo.simulation.calendars import WeeklySchedule, WeeklyTime
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import ReviewBypass
@@ -597,14 +598,7 @@ class PipelineConfig(_ConfigModel):
         )
 
 
-def _dated(value: object) -> object:
-    """Reject numbers, also quoted ones, which would be read as seconds since 1970."""
-    if isinstance(value, (int, float)) or (isinstance(value, str) and ":" not in value):
-        raise ValueError("must be a date and time with an offset, such as 2026-01-31T00:00:00Z")
-    return value
-
-
-_DateTime = Annotated[datetime, BeforeValidator(_dated)]
+_DateTime = Annotated[datetime, BeforeValidator(dated)]
 
 
 class CurveFitConfig(_ConfigModel):
@@ -869,7 +863,11 @@ type _Pair = tuple[yaml.Node, yaml.Node]
 
 
 class _FileError(yaml.YAMLError):
-    """A problem whose message tells the author what to change."""
+    """A problem whose message tells the author what to change; `unquoted` says it without text from the file."""
+
+    def __init__(self, cause: str, unquoted: str | None = None) -> None:
+        super().__init__(cause)
+        self.unquoted = unquoted or cause
 
 
 class _Loader(yaml.SafeLoader):
@@ -926,10 +924,13 @@ class _Loader(yaml.SafeLoader):
             if key in own:
                 lines = f"line {_line(own[key][0])} and again on line {_line(pair[0])}"
                 fix = "write one list, as in <<: [*first, *second]" if is_merge else "join them or delete one"
-                raise _FileError(f"the key {_name(pair[0])} is set on {lines}; {fix}")
+                raise _FileError(
+                    f"the key {_name(pair[0])} is set on {lines}; {fix}", f"a key is set on {lines}; {fix}"
+                )
             if not is_merge and not is_set and not isinstance(key, str):
                 raise _FileError(
-                    f"line {_line(pair[0])}: the key {_name(pair[0])} is not text, and every known key is; remove it"
+                    f"line {_line(pair[0])}: the key {_name(pair[0])} is not text, and every known key is; remove it",
+                    f"line {_line(pair[0])}: a key is not text, and every known key is; remove it",
                 )
             own[key] = pair
         merge = own.pop(_MERGE, None)
@@ -953,7 +954,8 @@ class _Loader(yaml.SafeLoader):
                 if key not in own and not same:
                     raise _FileError(
                         f"line {_line(merge[0])}: more than one mapping after << sets the key "
-                        f"{_name(pair[0])}; set it beside << to choose its value"
+                        f"{_name(pair[0])}; set it beside << to choose its value",
+                        f"line {_line(merge[0])}: more than one mapping after << sets the same key; set it beside <<",
                     )
                 copied[key] = pair
         return copied
@@ -1019,7 +1021,9 @@ def _number_as_text(kind: str, value: object) -> str | None:
     return yaml.safe_dump(number).split()[0]
 
 
-def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT]) -> ConfigT:
+def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT], *, quote: bool = True) -> ConfigT:
+    """Load one file. Without `quote`, messages hold no key or value of it, only the names the contract knows."""
+
     def invalid(cause: str) -> ValueError:
         message = f"invalid configuration {path.name}: {cause}"
         # Keys and tags come from the file, so they may hold terminal controls or be very long.
@@ -1037,7 +1041,7 @@ def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT]) -> Config
     except RecursionError:
         raise invalid("nested too deeply") from None
     except _FileError as exc:
-        raise invalid(str(exc)) from None
+        raise invalid(str(exc) if quote else exc.unquoted) from None
     # PyYAML leaks lookup, attribute and arithmetic errors for a tag whose value does not fit.
     except (yaml.YAMLError, ValueError, LookupError, AttributeError, ArithmeticError):
         raise invalid("not valid YAML") from None
@@ -1048,6 +1052,12 @@ def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT]) -> Config
     except ValidationError as exc:
         first = exc.errors(include_url=False, include_context=False)[0]
         location, cause = _location(first["type"], first["loc"]), first["msg"]
+        if not quote:
+            if first["type"] == "extra_forbidden":
+                # The last part of the location is the unknown key itself.
+                location = _location(first["type"], first["loc"][:-1])
+                cause = "unknown key; merge-carlo schema exports the known ones"
+            raise invalid(f"{location}: {cause}" if location else cause) from None
         number = _number_as_text(first["type"], first["input"])
         if number is not None:
             cause = f"write {number} without quotes; YAML reads {first['input']} as text"
@@ -1066,6 +1076,11 @@ def load_scenario_config(path: Path) -> ScenarioConfig:
     return _load_config(path, ScenarioConfig)
 
 
+def load_quality_signals(path: Path) -> QualitySignals:
+    """Load bounded, data-only quality signals. Unlike the other files, they come from records about real work."""
+    return _load_config(path, QualitySignals, quote=False)
+
+
 def _schema(model: type[BaseModel], identity: str) -> str:
     schema = model.model_json_schema()
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
@@ -1082,6 +1097,7 @@ def export_schemas(out: Path) -> None:
     try:
         (stage / "assumptions.schema.json").write_text(_schema(AssumptionConfig, "assumptions"), encoding="utf-8")
         (stage / "scenarios.schema.json").write_text(_schema(ScenarioConfig, "scenarios"), encoding="utf-8")
+        (stage / "quality-signals.schema.json").write_text(_schema(QualitySignals, "quality-signals"), encoding="utf-8")
         if out.exists():
             out.rmdir()
         stage.rename(out)

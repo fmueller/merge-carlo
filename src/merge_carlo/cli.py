@@ -27,14 +27,15 @@ from merge_carlo.completeness import (
     incomplete_collections,
     queue_summary,
 )
-from merge_carlo.configuration import export_schemas, load_scenario_config
+from merge_carlo.configuration import export_schemas, load_quality_signals, load_scenario_config
 from merge_carlo.demo import demo_experiment
 from merge_carlo.experiment import report as render_saved_report
 from merge_carlo.experiment import simulate as run_simulation
 from merge_carlo.features import IncompleteCollectionError, build_features
 from merge_carlo.github import GitHubTransport, TransportLimits
 from merge_carlo.holdout import prepare_holdout, read_assumptions, read_coverage, read_human_reviewers
-from merge_carlo.inspection import ExtractionError, InspectionError, read_dataset, write_inspection
+from merge_carlo.inspection import ExtractionError, InspectionError, SignalsError, read_dataset, write_inspection
+from merge_carlo.quality import describe_quality
 from merge_carlo.store import DatasetVersionError, ProjectedStore, StoreError, WorkspaceKey, dataset_content_hash
 from merge_carlo.validation import load_validation_evidence, run_validation, write_validation
 
@@ -110,7 +111,7 @@ def schema(
     ctx: typer.Context,
     out: Annotated[Path, typer.Option(help="Empty or absent directory for versioned JSON Schemas.")],
 ) -> None:
-    """Export the assumption and scenario configuration JSON Schemas."""
+    """Export the JSON Schemas of assumption, scenario and quality-signal files."""
     try:
         export_schemas(out)
     except (OSError, ValueError):
@@ -301,11 +302,20 @@ def inspect(
     extraction: Annotated[
         UUID | None, typer.Option(help="Extraction ID; required when the dataset holds several.")
     ] = None,
+    quality_signals: Annotated[
+        Path | None,
+        typer.Option(help="Versioned YAML of quality signals to describe by evidence tier, beside stored CI checks."),
+    ] = None,
 ) -> None:
     """Report dataset coverage, quality and content hash without the private workspace key."""
     try:
-        inspected = write_inspection(dataset, out, extraction)
-    except (ExtractionError, DatasetVersionError) as exc:
+        signals = load_quality_signals(quality_signals) if quality_signals else None
+    except ValueError as exc:
+        _emit(ctx, f"Cannot inspect: {exc}.", 2)
+        raise typer.Exit(code=2) from None
+    try:
+        inspected = write_inspection(dataset, out, extraction, signals)
+    except (ExtractionError, DatasetVersionError, SignalsError) as exc:
         _emit(ctx, f"Cannot inspect: {exc}.", 2)
         raise typer.Exit(code=2) from None
     except (InspectionError, OSError):
@@ -323,6 +333,7 @@ def inspect(
         *queue,
         *delivery,
         *describe_unknown_dismissals(cast(dict[str, int], inspected["dismissals"])),
+        *(describe_quality(cast(dict[str, object], inspected["quality_signals"])) if signals else []),
     ]:
         _emit(ctx, line)
 

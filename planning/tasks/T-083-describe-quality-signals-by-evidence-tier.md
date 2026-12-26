@@ -1,12 +1,12 @@
 ---
 id: T-083-describe-quality-signals-by-evidence-tier
 title: Describe quality signals by evidence tier
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#quality-adjusted-workflow-simulation
 dependencies:
     - T-020-ci-enrichment
-updated_at: "2026-12-23T19:07:53Z"
+updated_at: "2026-12-26T20:41:45Z"
 ---
 
 # T-083-describe-quality-signals-by-evidence-tier Describe quality signals by evidence tier
@@ -39,3 +39,5 @@ A new contract module, `src/merge_carlo/inspection.py` and `store.py`. Datasets 
 - Opening an older dataset must not change its content hash.
 
 ## Implementation Notes
+
+- 2026-12-26T20:41:39Z: verification pass

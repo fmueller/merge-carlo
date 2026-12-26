@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-26T19:20:42Z"
+updated_at: "2026-12-26T20:41:45Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,8 +10,8 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
-next_action: 'Start task T-083-describe-quality-signals-by-evidence-tier: Describe quality signals by evidence tier'
-last_verification_result: pass for T-125-say-to-upgrade-for-newer-datasets at 2026-12-26T19:20:41Z
+next_action: 'Start task T-087-calibrate-pipeline-timing-from-collected: Calibrate pipeline timing from collected deployments'
+last_verification_result: pass for T-083-describe-quality-signals-by-evidence-tier at 2026-12-26T20:41:39Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -39,11 +39,11 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-125-say-to-upgrade-for-newer-datasets at 2026-12-26T19:20:41Z
+- pass for T-083-describe-quality-signals-by-evidence-tier at 2026-12-26T20:41:39Z
 
 ## Next Action
 
-- Start task T-083-describe-quality-signals-by-evidence-tier: Describe quality signals by evidence tier
+- Start task T-087-calibrate-pipeline-timing-from-collected: Calibrate pipeline timing from collected deployments
 
 ## Relevant Artifacts
 
@@ -55,8 +55,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 17
+- todo: 16
 - in_progress: 0
-- completed: 105
+- completed: 106
 - blocked: 3
 - cancelled: 0

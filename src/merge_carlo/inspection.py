@@ -22,6 +22,7 @@ from merge_carlo.completeness import (
     incomplete_collections,
     queue_summary,
 )
+from merge_carlo.quality import QualitySignals, quality_summary, render_quality
 from merge_carlo.store import (
     DELIVERY_KINDS,
     PARENTLESS_KINDS,
@@ -57,6 +58,10 @@ class InspectionError(ValueError):
 
 class ExtractionError(InspectionError):
     """The dataset is readable, but the requested extraction is not a single one in it."""
+
+
+class SignalsError(InspectionError):
+    """The quality signals do not belong to the dataset."""
 
 
 _FAMILIES = ("pull_requests", "reviews", "lifecycle_events", "ci_observations", "derived_features")
@@ -418,10 +423,14 @@ def _distribution(rows: list[dict[str, object]], field: str) -> dict[str, object
     }
 
 
-def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, object]:
+def inspect_dataset(
+    path: Path, extraction: UUID | None = None, signals: QualitySignals | None = None
+) -> dict[str, object]:
     """Build a deterministic, de-identified summary from one projected extraction."""
     data = read_dataset(path, extraction, content_hash=True)
     manifest = cast(dict[str, object], data["manifest"])
+    if signals and signals.repository_id != manifest["repository_id"]:
+        raise SignalsError("repository_id of the quality signals is not that of the dataset")
     pulls = _records(data, "pull_requests")
     features = _records(data, "derived_features")
     statuses = _records(data, "collection_status")
@@ -539,6 +548,7 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
             "reasons": dict(sorted(exclusions.items())),
         },
         "limitations": limitations,
+        **({"quality_signals": quality_summary(data, signals)} if signals else {}),
     }
 
 
@@ -672,16 +682,20 @@ def render_inspection(report: dict[str, object]) -> str:
             f"| `{family}` | {field} | {value['count']} | {_percent(value['fraction'])} |"
             for field, value in missingness[family].items()
         )
+    if "quality_signals" in report:
+        lines.extend(["", *render_quality(cast(dict[str, object], report["quality_signals"]))])
     lines.extend(["", "## Extraction limitations", ""])
     lines.extend(f"- {item}" for item in cast(list[str], report["limitations"]))
     return "\n".join(lines) + "\n"
 
 
-def write_inspection(dataset: Path, out: Path, extraction: UUID | None = None) -> dict[str, object]:
+def write_inspection(
+    dataset: Path, out: Path, extraction: UUID | None = None, signals: QualitySignals | None = None
+) -> dict[str, object]:
     """Stage both report forms, publish them together into an empty destination and return the machine report."""
     if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
         raise InspectionError("output must be an empty directory or absent")
-    report = inspect_dataset(dataset, extraction)
+    report = inspect_dataset(dataset, extraction, signals)
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
     try:

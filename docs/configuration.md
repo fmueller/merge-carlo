@@ -1,7 +1,7 @@
 # Configuration contracts
 
 `merge-carlo schema --out out/schemas` writes versioned Draft 2020-12 JSON
-Schemas for assumption and scenario YAML. The destination must be empty or
+Schemas for assumption and scenario YAML, and for [quality signals](quality-signals.md). The destination must be empty or
 absent; publication is staged so a failure does not leave a partial schema set.
 Repeated exports from the same application version are byte-identical.
 
@@ -993,8 +993,8 @@ capacity explicitly.
 
 ## When a file version changes
 
-Scenario and assumption files are inputs that people write and keep. This rule
-decides when their `schema_version` changes. What a run saves follows the
+Scenario, assumption and [quality signals](quality-signals.md) files are inputs that people write
+and keep. This rule decides when their `schema_version` changes. What a run saves follows the
 [artifact rule](artifacts.md#reading-older-artifacts) instead, and the two versions
 are independent.
 
@@ -1015,7 +1015,7 @@ are independent.
    memory or file size and stay far above normal use, like the
    [summary size limit](artifacts.md#summary-size-limit). It may not restrict what a
    file can express. Name the change in `CHANGELOG.md`.
-5. The two files have separate versions. Changing one does not change the other.
+5. The three files have separate versions. Changing one does not change the others.
 
 Older versions of merge-carlo reject a key they do not know, so a file with new keys
 never runs without them. Version 0.1.1 reports only `invalid configuration`; later

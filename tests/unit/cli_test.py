@@ -56,7 +56,11 @@ def test_schema_command_exports_configuration_contracts(runner: CliRunner, tmp_p
 
     assert result.exit_code == 0, result.output
     assert result.stdout.strip() == f"Configuration schemas: {out}"
-    assert sorted(path.name for path in out.iterdir()) == ["assumptions.schema.json", "scenarios.schema.json"]
+    assert sorted(path.name for path in out.iterdir()) == [
+        "assumptions.schema.json",
+        "quality-signals.schema.json",
+        "scenarios.schema.json",
+    ]
 
 
 @pytest.mark.unit
