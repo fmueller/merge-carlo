@@ -142,6 +142,12 @@ Notable user-facing changes are recorded here using
   measured verification times. Missing history is unavailable, never "no queue", and does not
   change the exit code. This needs a token, and no model parameter uses the history yet. See
   [merge queue history](docs/cohort-collection.md#merge-queue-history).
+- Collect deployments and changes of the default branch with `collect --delivery-history`.
+  Declare each production environment with `--production-environment`; no name counts on its
+  own. Missing history is reported as unavailable, never as "no pipeline", and does not change
+  the exit code. GitHub deletes earlier deployment statuses after 90 days, so collect in time. No
+  simulation assumption uses this history yet. See
+  [delivery history](docs/cohort-collection.md#delivery-history).
 - See what an incomplete collection is missing. `collect` and `inspect` name up to 20 affected
   parts by kind, pull request and reason, and say what to do for each reason. They suggest
   `--resume` only where a new attempt can help. With `--json`, `collect` now prints one object

@@ -364,6 +364,60 @@ def test_queue_history_is_never_reported_as_no_queue(
 
 
 @pytest.mark.unit
+def test_delivery_history_never_guesses_production_and_never_changes_the_exit_code(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    created = "2026-01-05T00:00:00Z"
+    deployment = {"id": 2, "sha": "a" * 40, "environment": "production", "task": "deploy", "created_at": created}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91, "default_branch": "main"})
+        if request.url.path.endswith("/deployments"):
+            return httpx.Response(200, json=[deployment])
+        return httpx.Response(403 if request.url.path.endswith(("/activity", "/statuses")) else 200, json=[])
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    args = ["collect", "--repo", "example/repo", "--workspace", str(tmp_path / "private")]
+    args += ["--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    declared = ["--production-environment", "Production"]
+    refused = runner.invoke(app, [*args, "--out", str(tmp_path / "refused"), *declared])
+    assert (refused.exit_code, (tmp_path / "refused").exists()) == (2, False)
+    assert "needs --delivery-history" in refused.output
+
+    lines: dict[str, list[str]] = {}
+    for name, options in (("undeclared", []), ("declared", declared)):
+        out = tmp_path / name
+        result = runner.invoke(app, [*args, "--out", str(out), "--delivery-history", *options])
+        assert (result.exit_code, result.stderr) == (0, "")
+        lines[name] = result.stdout.splitlines()
+        assert "--resume" not in result.stdout
+        inspection = tmp_path / f"{name}-inspection"
+        inspected = runner.invoke(app, ["inspect", "--dataset", str(out / "dataset.sqlite"), "--out", str(inspection)])
+        assert inspected.stdout.splitlines()[2:] == lines[name][1:]
+        markdown = (inspection / "report.md").read_text(encoding="utf-8")
+        assert all(f"- {line}" in markdown for line in lines[name][1:])
+        assert "a declared environment counts as production" in markdown
+    unstated = "conflict work (not_stated), review tool metadata (not_stated)"
+    trunk = "trunk updates (permission), trunk checks (permission)"
+    assert lines["undeclared"] == [
+        "Collection complete.",
+        "Production deployment history: unavailable. Deployments stored: 1, none to an environment declared with "
+        "--production-environment. This does not show that there is no pipeline.",
+        "Updates of the default branch: none stored. Checks on it: 0.",
+        "Direct commits to the default branch: unavailable. Pushes stored: 0.",
+        f"Optional delivery history that is not complete: {trunk}, {unstated}. This does not affect the other "
+        "collections.",
+    ]
+    assert lines["declared"][1] == (
+        "Production deployment history: partial. Deployments: 1. With a success: 0. With a failure or error: 0. "
+        "Redeployments: 0. Rollbacks: 0. Not comparable with earlier ones: 0."
+    )
+    assert "deployment statuses (permission), trunk updates" in lines["declared"][-1]
+
+
+@pytest.mark.unit
 def test_collect_cli_and_resume(runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"id": 91} if request.url.path == "/repos/example/repo" else [])

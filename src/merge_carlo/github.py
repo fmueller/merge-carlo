@@ -157,6 +157,8 @@ class GitHubTransport:
         self._sleep, self._clock, self._jitter = sleep, clock, jitter
         self._lock = threading.Lock()
         self._ready_at = 0.0
+        # All requests so far, with retries, redirects and pages, so a caller can bound several collections together.
+        self.requests_sent = 0
 
     def _url(self, value: str) -> httpx.URL:
         try:
@@ -299,6 +301,7 @@ class GitHubTransport:
                 if wait:
                     self._sleep(wait)
                 requests += 1
+                self.requests_sent += 1
                 body: dict[str, object] | None = None
                 if query:
                     after = {"after": cursor} if cursor else {}

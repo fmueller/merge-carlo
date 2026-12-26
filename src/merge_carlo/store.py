@@ -98,6 +98,13 @@ class WorkspaceKey:
             return self._code(f"github-commit-status:{name.lower()}")
         return None if app_id is None else self._code(f"github-check-run:{app_id}:{name}")
 
+    def environment(self, name: str) -> str:
+        """Code a deployment environment, whose case GitHub ignores."""
+        return self._code(f"github-environment:{name.lower()}")
+
+    def task(self, name: str) -> str:
+        return self._code(f"github-deployment-task:{name}")
+
 
 Identifier = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
 DismissedState = Literal["approved", "changes_requested", "commented"]
@@ -112,12 +119,22 @@ Kind = Literal[
     "derived_features",
     "merge_queue_events",
     "merge_queue_configuration",
+    "deployments",
+    "deployment_statuses",
+    "trunk_updates",
+    "conflict_work",
+    "review_tool_metadata",
 ]
 Status = Literal["complete", "partial", "unavailable", "not_requested"]
 CISource = Literal["check_run", "commit_status"]
 CIScope = Literal["pull_request_head", "merge_group", "trunk"]
 # The scope of a CI collection. Without one it covers pull-request heads, as in every older dataset.
 CollectedScope = Literal["merge_group", "trunk"]
+DeploymentState = Literal["error", "failure", "inactive", "in_progress", "queued", "pending", "success"]
+# How a deployment relates to earlier ones to its environment. It says nothing about why.
+Repeat = Literal["none", "redeployment", "rollback"]
+# GitHub's activity types for one branch.
+TrunkUpdate = Literal["push", "force_push", "pr_merge", "merge_queue_merge", "branch_creation", "branch_deletion"]
 NodeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_=+/-]{1,200}$")]
 # GitHub documents the reason as free text. These are the values seen in practice; any other is unknown.
 RemovalReason = Literal[
@@ -145,11 +162,17 @@ Reason = Literal[
     "unsafe_url",
     "invalid_response",
     "interrupted",
+    "not_stated",
 ]
 
 
+# Only extractions that asked for them have these collections. The export of any other stays as it was.
+QUEUE_KINDS: tuple[Kind, ...] = ("merge_queue_events", "merge_queue_configuration")
+DELIVERY_KINDS: tuple[Kind, ...] = ("deployments", "deployment_statuses", "trunk_updates")
+# GitHub states neither of these, so they have a status but never a record.
+UNSTATED_KINDS: tuple[Kind, ...] = ("conflict_work", "review_tool_metadata")
 # These belong to the repository, not to a pull request.
-PARENTLESS_KINDS = ("pull_requests", "merge_queue_configuration")
+PARENTLESS_KINDS = ("pull_requests", "merge_queue_configuration", *DELIVERY_KINDS, *UNSTATED_KINDS)
 
 
 def check_parent(kind: Kind, pr_id: int | None, scope: CollectedScope | None) -> None:
@@ -378,6 +401,49 @@ class _QueueConfiguration(_Projection):
     merging_strategy: Literal["ALLGREEN", "HEADGREEN"] | None = None
 
 
+class _Environment(_Projection):
+    """`save` replaces the transient name with a code. An already coded environment is refused."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[str, StringConstraints(strict=True, min_length=1)] = Field(repr=False)
+    # Whether the operator declared it. Neither the name nor GitHub's own flag, which follows from the name, counts.
+    production: Annotated[bool, Field(strict=True)]
+
+
+class _Deployment(_Projection):
+    id: Identifier
+    sha: Sha
+    environment: _Environment
+    # Transient too: `save` stores a code. The length constraint makes pydantic refuse invalid Unicode here.
+    task: Annotated[str, StringConstraints(strict=True, min_length=0)] = Field(repr=False)
+    created_at: Timestamp
+    # None is unknown.
+    repeat: Repeat | None = None
+    # The completeness of its own status history.
+    statuses: Status = "not_requested"
+    observed_at: Timestamp
+
+
+class _DeploymentStatus(_Projection):
+    id: Identifier
+    deployment_id: Identifier
+    state: DeploymentState
+    environment: _Environment | None = None
+    created_at: Timestamp
+    observed_at: Timestamp
+
+
+class _TrunkUpdate(_Projection):
+    id: Identifier
+    update: TrunkUpdate
+    before_sha: Sha
+    sha: Sha
+    created_at: Timestamp
+    # The completeness of the checks on `sha`.
+    checks: Status = "not_requested"
+    observed_at: Timestamp
+
+
 _MODELS: dict[str, type[_Projection]] = {
     "pull_requests": _Pull,
     "reviews": _Review,
@@ -386,9 +452,10 @@ _MODELS: dict[str, type[_Projection]] = {
     "derived_features": _Feature,
     "merge_queue_events": _QueueEvent,
     "merge_queue_configuration": _QueueConfiguration,
+    "deployments": _Deployment,
+    "deployment_statuses": _DeploymentStatus,
+    "trunk_updates": _TrunkUpdate,
 }
-# Only extractions that asked for them have these collections. The export of any other stays as it was.
-QUEUE_KINDS = ("merge_queue_events", "merge_queue_configuration")
 
 
 def _canonical(value: object) -> str:
@@ -427,7 +494,7 @@ def export_extraction(db: sqlite3.Connection, extraction_id: UUID) -> dict[str, 
     metadata = json.loads(row[0])
     del metadata["id"], metadata["retrieved_at"]
     result: dict[str, object] = {"schema_version": 1, "manifest": metadata}
-    scope_column = "scope" if schema_version(db) == 2 else "''"
+    scope_column = "scope" if schema_version(db) >= 2 else "''"
     statuses = db.execute(
         f"SELECT kind, pr_id, {scope_column} AS scope, status, reason FROM collection_status "
         "WHERE extraction_id = ? ORDER BY kind, pr_id, scope",
@@ -435,7 +502,7 @@ def export_extraction(db: sqlite3.Connection, extraction_id: UUID) -> dict[str, 
     ).fetchall()
     collected = {kind for kind, *_ in statuses}
     for name in _MODELS:
-        if name in QUEUE_KINDS and name not in collected:
+        if name in (*QUEUE_KINDS, *DELIVERY_KINDS) and name not in collected:
             continue
         parentless = name in PARENTLESS_KINDS
         columns = "payload" if parentless else "pr_id, payload"
@@ -468,7 +535,7 @@ def known_from(row: Mapping[str, object]) -> object:
 
 
 def project_observation(kind: Kind, raw: dict[str, object]) -> dict[str, object]:
-    """Validate and allowlist a transient record; actors and check names are coded at save."""
+    """Validate and allowlist a transient record; actors and names are coded at save."""
     model = _CIRecord if kind == "ci_observations" and "source" in raw else _MODELS[kind]
     try:
         return model.model_validate(raw).model_dump(mode="json")
@@ -529,7 +596,16 @@ _MIGRATION_2 = (
     "ON DELETE CASCADE, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (extraction_id, id))",
     "INSERT INTO schema_migrations VALUES (2)",
 )
-SUPPORTED_VERSIONS = ([(1,)], [(1,), (2,)])
+# Applied by the first save with a delivery collection. Files of version 2 stay readable as they are.
+_MIGRATION_3 = (
+    *(
+        f"CREATE TABLE {name} (extraction_id TEXT NOT NULL REFERENCES extractions(id) ON DELETE CASCADE, "
+        "id INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (extraction_id, id))"
+        for name in DELIVERY_KINDS
+    ),
+    "INSERT INTO schema_migrations VALUES (3)",
+)
+SUPPORTED_VERSIONS = ([(1,)], [(1,), (2,)], [(1,), (2,), (3,)])
 
 
 class ProjectedStore:
@@ -612,6 +688,12 @@ class ProjectedStore:
                         assert isinstance(check, dict)
                         code = self._key.check(data["source"], check["name"], check["app_id"])
                         data["check"] = {"code": code, "suite_id": check["suite_id"]}
+                    environment = data.get("environment")
+                    if environment is not None:
+                        assert isinstance(environment, dict)
+                        environment["code"] = self._key.environment(environment.pop("name"))
+                    if "task" in data:
+                        data["task"] = self._key.task(cast(str, data["task"]))
                     scope, source = (cast(str, data.get(name, "")) for name in ("scope", "source"))
                     if batch.kind == "ci_observations" and (scope or "pull_request_head") != (
                         batch.scope or "pull_request_head"
@@ -630,13 +712,18 @@ class ProjectedStore:
         try:
             self._db.execute("BEGIN IMMEDIATE")
             version = self.schema_version
-            if version == 1 and (
-                any(source for _, _, _, source, _ in projected)
-                or any(scope or kind in QUEUE_KINDS for kind, _, scope in statuses)
+            needed = 1
+            if any(source for _, _, _, source, _ in projected) or any(
+                scope or kind in QUEUE_KINDS for kind, _, scope in statuses
             ):
-                for statement in _MIGRATION_2:
-                    self._db.execute(statement)
-                version = 2
+                needed = 2
+            if any(kind in (*DELIVERY_KINDS, *UNSTATED_KINDS) for kind, _, _ in statuses):
+                needed = 3
+            for number, migration in ((2, _MIGRATION_2), (3, _MIGRATION_3)):
+                if version < number <= needed:
+                    for statement in migration:
+                        self._db.execute(statement)
+                    version = number
             self._db.execute("DELETE FROM extractions WHERE id = ?", (extraction_id,))
             self._db.execute(
                 "INSERT INTO extractions VALUES (?, ?)",
@@ -649,7 +736,7 @@ class ProjectedStore:
                         continue
                     if kind in PARENTLESS_KINDS:
                         self._db.execute(f"INSERT INTO {name} VALUES (?, ?, ?)", (extraction_id, identifier, payload))
-                    elif kind == "ci_observations" and version == 2:
+                    elif kind == "ci_observations" and version >= 2:
                         self._db.execute(
                             "INSERT INTO ci_observations VALUES (?, ?, ?, ?, ?, ?)",
                             (extraction_id, parent or None, scope, source, identifier, payload),
@@ -666,7 +753,7 @@ class ProjectedStore:
                     ).fetchone()
                 ):
                     raise StoreError("missing collection parent")
-                key = (extraction_id, kind, parent, *([scope] if version == 2 else []))
+                key = (extraction_id, kind, parent, *([scope] if version >= 2 else []))
                 values = (*key, status, reason)
                 self._db.execute(f"INSERT INTO collection_status VALUES ({', '.join('?' * len(values))})", values)
             self._db.execute("COMMIT")

@@ -1,14 +1,14 @@
 ---
 id: T-082-collect-deployment-and-integration-history-read
 title: Collect deployment and integration history read-only
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#data-and-calibration
 dependencies:
     - T-020-ci-enrichment
     - T-077-collect-merge-queue-history-read-only
     - T-122-tell-ci-checks-apart
-updated_at: "2026-12-23T19:07:53Z"
+updated_at: "2026-12-26T18:29:48Z"
 ---
 
 # T-082-collect-deployment-and-integration-history-read Collect deployment and integration history read-only
@@ -40,3 +40,5 @@ Collect deployment and integration history read-only, with collection completene
 - Trunk checks use the T-020 record, which allows a check without a parent pull request.
 
 ## Implementation Notes
+
+- 2026-12-26T18:29:39Z: verification pass

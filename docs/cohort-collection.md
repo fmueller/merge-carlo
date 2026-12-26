@@ -77,8 +77,8 @@ deletions can still prevent reconstructing an exact historical repository state.
 collection (payload bytes per page), not to the whole extraction. A limit or
 failed child collection cannot become empty complete history. Exit codes are
 0 for complete core collections, 3 for incomplete core data or a source or access
-failure, and 2 for invalid input. Missing [CI checks](#ci-checks) and
-missing [merge queue history](#merge-queue-history) do not change the code.
+failure, and 2 for invalid input. Missing [CI checks](#ci-checks), [merge queue
+history](#merge-queue-history) and [delivery history](#delivery-history) do not change the code.
 
 A first extraction writes an incomplete manifest before enumerating PRs. Final
 replacement is transactional; an interruption before it preserves that partial marker or
@@ -227,6 +227,106 @@ What the history cannot show:
 - **No simulation assumption is derived from this history.** Set the queue policy of a scenario
   yourself.
 
+## Delivery history
+
+Add `--delivery-history` to also read deployments with their statuses, how the default branch
+(trunk) changed, and the checks of those changes. It works alone or with `--ci-checks` and
+`--merge-queue`. Name each environment that counts as production:
+
+```bash
+uv run merge-carlo collect --repo OWNER/REPO \
+  --start 2026-01-01T00:00:00Z --end 2026-02-01T00:00:00Z \
+  --out out/cohort --workspace /private/path/merge-carlo-key \
+  --delivery-history --production-environment live --production-environment live-eu
+```
+
+**No environment counts as production unless you declare it**, not even one called
+`production`. GitHub's own `production_environment` flag is not used, because GitHub sets it
+from the name by default. The case of a name does not matter, because GitHub [ignores
+it](https://docs.github.com/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
+The names you declare are not stored, so repeat them with `--resume`.
+
+The rules for optional data are those of [CI checks](#ci-checks): it comes last, a denied request
+leaves the rest complete and the exit code at 0, and `--resume` replaces the whole dataset, so
+repeat every option whose data you want to keep.
+
+Collect after the interval has ended. Before that, later deployments and updates are missing, and
+nothing in the dataset but its dates shows it.
+
+**Cost.** One request per 100 deployments and one per 100 updates of trunk that GitHub has ever
+recorded, because neither list can be limited to a past interval. Then one request per production
+deployment and two per updated trunk commit in the interval, or more for long lists.
+`--max-requests` also limits all requests for deployment statuses together, and all for trunk
+checks together. By default that is 1,000 deployments and 500 commits. The newest are read first.
+At the limit no further one is started, but the last one is finished, so its retries and further
+pages can exceed the limit. Each deployment or update that was left out says `not_requested`, and
+the collection is never `complete`.
+
+**Access.** For a private repository, a [fine-grained
+token](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
+needs read access to deployments, contents (for the updates of trunk) and Actions, and access to
+checks, which a fine-grained personal token may not offer. A classic token needs the `repo` scope.
+
+What is stored, each with its own completeness:
+
+| Collection | Source | What it holds |
+| --- | --- | --- |
+| `deployments` | [Deployments](https://docs.github.com/en/rest/deployments/deployments#list-deployments) | Those created in the interval: commit, time, a code of the environment and of the task, and whether you declared the environment. |
+| `deployment_statuses` | [Deployment statuses](https://docs.github.com/en/rest/deployments/statuses#list-deployment-statuses) | State and time, only for production deployments |
+| `trunk_updates` | [Repository activities](https://docs.github.com/en/rest/repos/repos#list-repository-activities) | Each change of trunk in the interval, with the commit before and after it: a direct `push` or `force_push`, a `pr_merge`, a `merge_queue_merge`, or the creation or deletion of the branch |
+| `ci_observations` of trunk | [Check runs](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) and [workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository) | GitHub Actions checks on the commit after each change |
+| `conflict_work`, `review_tool_metadata` | None | Always `unavailable` with the reason `not_stated` |
+
+- **An empty list of deployments is `unavailable`, never "no pipeline".** GitHub Actions can
+  [use an environment without a
+  deployment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/control-deployments),
+  and other tools need not report one.
+- **GitHub deletes deployment statuses after 90 days, except the current one.** The statuses of an
+  older deployment are therefore `partial`, whatever arrives. Collect within 90 days.
+- **The updates of trunk are `complete` only if they form a chain.** Each update must start at the
+  commit where the one before it ended, back to one before the interval. GitHub does not document
+  how long it keeps these updates.
+- **Trunk is the branch that is the default when you collect.** If the default changed, updates of
+  the earlier default branch are missing. This shows as `partial` if the present one was created or
+  missing during the interval, also in a new repository. If it is older, its updates from before
+  the change are stored as updates of trunk, and nothing shows it.
+- **Trunk checks come only from workflow runs that a `push` to trunk started.** A merge queue moves
+  trunk to the commit of a merge group, and this tells the checks of both apart. Checks of other
+  CI services, commit statuses, and runs started by a schedule, by hand or by another workflow are
+  left out. A commit without such a run is `unavailable`, never successful.
+- **Direct commits** follow from the updates and are `partial` as soon as there is a push. GitHub
+  names only the last commit of a push, and a pull request merged on a computer and then pushed is
+  a push too. Commit messages are never read.
+- **Conflict work** is unavailable because GitHub states only whether a pull request conflicts now.
+  **Review-tool metadata** is unavailable because GitHub does not state with which tool a review
+  was made.
+
+Redeployments and rollbacks are recognized only by comparing commits. Each production deployment
+is compared with all earlier ones to the same environment, also those before the interval:
+
+- `rollback`: a commit that was deployed before, after a different one.
+- `redeployment`: the commit of the deployment just before it, with a task that already ran since
+  that commit came or returned.
+- `none`: neither. Another task on the same commit, such as a migration, is no redeployment.
+- Unknown, if the list of deployments is incomplete, or if the answer may depend on the order of
+  deployments in the same second, which GitHub does not state.
+
+They are kept but not modeled. One of them, or an unknown answer, makes the deployment history in
+`inspect` `partial`.
+What this comparison cannot show:
+
+- A retry after a failure looks like a redeployment, and so do two jobs of one workflow that
+  deploy the same commit to one environment one after the other. The stored statuses show whether
+  the first one failed.
+- A rollback by a new commit, such as a revert, is an ordinary deployment.
+- A rollback to a commit that GitHub never listed for that environment is not recognized.
+- A deployment counts for the environment that GitHub names now. If a status moved it to another
+  one, that status keeps its own environment.
+
+**A failed deployment is an observation of the pipeline, not a defect.** `inspect` summarizes the
+history in `delivery` of `inspection.json` and in `report.md`. No simulation assumption is derived
+from it.
+
 ## When a collection is incomplete
 
 `collect` then exits 3 and names what is missing. `inspect` prints the same lines at any
@@ -262,6 +362,7 @@ pull requests that the dataset already holds.
 | `invalid_response`, `network_error` | An answer broke off, or the connection failed | Use `--resume` |
 | `interrupted` | The first run stopped before it was saved | Use `--resume` |
 
+`not_stated` is used only in the optional [delivery history](#delivery-history).
 `not_modified` and `invalid_validator` exist for callers of the
 [transport](github-transport.md); `collect` does not cause them.
 

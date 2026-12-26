@@ -2,10 +2,14 @@
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
+from collections.abc import Collection as AbstractCollection
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import groupby, pairwise
 from typing import Literal, cast, get_args
+from urllib.parse import quote
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -14,7 +18,9 @@ from merge_carlo.attribution import AttributionConfig, resolve_attribution
 from merge_carlo.completeness import reason_to_keep
 from merge_carlo.github import Collection, GitHubTransport
 from merge_carlo.store import (
+    DELIVERY_KINDS,
     QUEUE_KINDS,
+    UNSTATED_KINDS,
     Batch,
     CIScope,
     CollectedScope,
@@ -23,6 +29,7 @@ from merge_carlo.store import (
     ProjectedStore,
     Reason,
     RemovalReason,
+    Repeat,
     Status,
     StoreError,
     project_dismissal,
@@ -51,6 +58,8 @@ _QUEUE_SETTINGS = {
     "merge_method": "mergeMethod",
     "merging_strategy": "mergingStrategy",
 }
+# GitHub deletes older deployment statuses, except the current one.
+_STATUS_RETENTION = timedelta(days=90)
 _EVENTS = {"ready_for_review", "converted_to_draft", "closed", "reopened", "merged", "review_dismissed"}
 
 
@@ -193,18 +202,33 @@ def _gap(transport: GitHubTransport, status: Status, reason: str | None) -> Coll
     )
 
 
-def _group_checks(transport: GitHubTransport, base: str, sha: object) -> list[Collection]:
-    """Read the checks that GitHub Actions ran for the merge group with this commit.
+def _quote(name: str) -> str:
+    """Encode a branch name. One that is no valid Unicode then names no branch instead of raising."""
+    return quote(name, safe="", errors="replace")
+
+
+def _run_checks(
+    transport: GitHubTransport, base: str, sha: object, scope: CollectedScope, branch: str = ""
+) -> list[Collection]:
+    """Read the checks that GitHub Actions ran for a merge group, or for a push to trunk, with this commit.
 
     A workflow run states the event that started it. That shows that the commit belongs to
     a merge group, and tells the checks of the group from those of trunk, which can move to
     the same commit. Checks of other services state no event, so they are left out. A run
     without a rerun shows that its checks are first attempts, so runs are read last.
+    A commit can be pushed to several branches, so trunk checks also need the `branch`.
     """
+    event = "merge_group" if scope == "merge_group" else "push"
     checks = transport.collect(f"{base}/commits/{sha}/check-runs?filter=all&per_page=100", records_key="check_runs")
-    query = f"head_sha={sha}&event=merge_group&per_page=100"
+    query = f"head_sha={sha}&event={event}&per_page=100"
+    if branch:
+        query += f"&branch={_quote(branch)}"
     runs = transport.collect(f"{base}/actions/runs?{query}", records_key="workflow_runs")
-    found = [run for run in runs.records if run.get("event") == "merge_group" and run.get("head_sha") == sha]
+    found = [
+        run
+        for run in runs.records
+        if run.get("event") == event and run.get("head_sha") == sha and branch in ("", run.get("head_branch"))
+    ]
     if not found:
         missing = _gap(transport, "unavailable", runs.reason or "unavailable")
         return [missing, _gap(transport, checks.status, checks.reason)]
@@ -220,7 +244,7 @@ def _group_checks(transport: GitHubTransport, base: str, sha: object) -> list[Co
     if checks.status == "complete" and not (ended and attempts.keys() <= set(suites)):
         results.append(_gap(transport, "unavailable", "unavailable"))
     rows = [
-        _check_run(raw, sha, "merge_group", attempts[suite])
+        _check_run(raw, sha, scope, attempts[suite])
         for raw, suite in zip(checks.records, suites, strict=True)
         if suite is not None and suite in attempts
     ]
@@ -253,7 +277,7 @@ def _collect_queue(
         if sha is None:
             results.append(_gap(transport, "unavailable", "unavailable"))
         else:
-            results.extend(_group_checks(transport, f"/repos/{repository}", sha))
+            results.extend(_run_checks(transport, f"/repos/{repository}", sha, "merge_group"))
     return [events, _batch("ci_observations", results, clock(), pr_id, "merge_group")]
 
 
@@ -270,6 +294,206 @@ def _collect_queue_configuration(transport: GitHubTransport, repository: str, cl
     return _batch("merge_queue_configuration", [answer], clock())
 
 
+def _time(row: dict[str, object]) -> datetime:
+    return datetime.fromisoformat(str(row["created_at"]))
+
+
+def _mark_repeats(deployments: list[dict[str, object]]) -> None:
+    """Compare each deployment with all earlier ones to the same environment, by commit and task only.
+
+    `rollback`: a commit deployed before, after another one. `redeployment`: the commit of the
+    deployment just before, with a task that already ran since that commit came or returned.
+    Neither says why, nor whether an attempt worked. GitHub states no order within one second,
+    so an answer that may depend on it is None, for unknown.
+    """
+    seen: set[object] = set()
+    # The commits that may be the latest one, and its tasks since it came or returned, if they are `known`.
+    latest: set[object] = set()
+    tasks: set[object] = set()
+    known = True
+    for _, instant in groupby(sorted(deployments, key=_time), key=_time):
+        rows = list(instant)
+        commits = Counter(row["sha"] for row in rows)
+        new_tasks = {row["task"] for row in rows}
+        # One commit with different tasks gives the same answers in any order, unless it returns.
+        any_order = len(commits) == 1 and len(new_tasks) == len(rows)
+        for row in rows:
+            sha = row["sha"]
+            repeat: Repeat | None = None
+            if sha not in seen:
+                if any_order or commits[sha] == 1:
+                    repeat = "none"
+            elif sha not in latest:
+                if len(rows) == 1:
+                    repeat = "rollback"
+            elif any_order and known:
+                repeat = "redeployment" if row["task"] in tasks else "none"
+            row["repeat"] = repeat
+        if len(commits) > 1:
+            known = False
+        elif commits.keys() <= latest:
+            tasks |= new_tasks
+        else:
+            tasks, known = new_tasks, True
+        latest = set(commits)
+        seen |= latest
+
+
+def _collect_each(
+    transport: GitHubTransport,
+    parent: Batch,
+    rows: list[dict[str, object]],
+    kind: Kind,
+    field: str,
+    read: Callable[[dict[str, object]], Batch],
+    scope: CollectedScope | None = None,
+) -> Batch:
+    """Read one collection for all `rows` of `parent` and store in `field` how complete each part is.
+
+    The requests share the budget of one collection. The newest rows come first, because
+    GitHub deletes the oldest data first, so a limit leaves out what is least likely to exist.
+    """
+    if not rows:
+        if parent.status == "complete":
+            return Batch(kind, [], scope=scope, status="not_requested")
+        return Batch(kind, [], scope=scope, status="unavailable", reason=parent.reason)
+    reasons = [parent.reason] if parent.reason else []
+    records: dict[object, dict[str, object]] = {}
+    done: dict[object, Status] = {}
+    first = transport.requests_sent
+    for row in sorted(rows, key=_time, reverse=True):
+        # One commit can be the result of several updates.
+        part = row["sha"] if scope else row["id"]
+        if part not in done:
+            if transport.requests_sent - first >= transport.limits.max_requests:
+                reasons.append("request_limit")
+                continue
+            batch = read(row)
+            done[part] = batch.status
+            if batch.reason:
+                reasons.append(batch.reason)
+            for record in batch.records:
+                if records.setdefault(record["id"], record) is not record:
+                    # An ID that GitHub also gave to another part. The store accepts only one of them.
+                    reasons.append("conflicting_records")
+                    done[part] = "partial"
+        row[field] = done[part]
+    status: Status = "partial" if reasons else "complete"
+    if set(done.values()) == {"unavailable"}:
+        status = "unavailable"
+    return Batch(kind, list(records.values()), scope=scope, status=status, reason=reason_to_keep(reasons))
+
+
+def _collect_deployments(
+    transport: GitHubTransport,
+    base: str,
+    manifest: Manifest,
+    production: AbstractCollection[str],
+    clock: Callable[[], datetime],
+) -> list[Batch]:
+    """Read the deployments of the interval, and the statuses of those to a declared production environment."""
+    declared = {name.lower() for name in production}
+
+    def environment(name: object) -> dict[str, object] | None:
+        return {"name": name, "production": str(name).lower() in declared} if name else None
+
+    def prepare(raw: dict[str, object]) -> dict[str, object]:
+        kept = {name: raw.get(name) for name in ("id", "sha", "task", "created_at")}
+        return {**kept, "environment": environment(raw.get("environment"))}
+
+    def statuses(row: dict[str, object]) -> Batch:
+        answer = transport.collect(f"{base}/deployments/{row['id']}/statuses?per_page=100")
+        found = [
+            {
+                **{name: raw.get(name) for name in ("id", "state", "created_at")},
+                "deployment_id": row["id"],
+                "environment": environment(raw.get("environment")),
+            }
+            for raw in answer.records
+        ]
+        fetched_at = clock()
+        results = [replace(answer, records=found)]
+        if answer.status == "complete" and _time(row) < fetched_at - _STATUS_RETENTION:
+            results.append(_gap(transport, "partial", "unavailable"))
+        return _batch("deployment_statuses", results, fetched_at)
+
+    answer = transport.collect(f"{base}/deployments?per_page=100")
+    if answer.status == "complete" and not answer.records:
+        answer = _gap(transport, "unavailable", "unavailable")
+    deployments = _batch("deployments", [replace(answer, records=[prepare(raw) for raw in answer.records])], clock())
+    # A missing deployment could turn any of these into another.
+    if deployments.status == "complete":
+        by_environment: dict[str, list[dict[str, object]]] = {}
+        for row in deployments.records:
+            place = cast(dict[str, object], row["environment"])
+            if place["production"]:
+                by_environment.setdefault(str(place["name"]).lower(), []).append(row)
+        for rows in by_environment.values():
+            _mark_repeats(rows)
+    deployments.records[:] = [
+        row for row in deployments.records if manifest.analysis_start <= _time(row) < manifest.analysis_end
+    ]
+    chosen = [row for row in deployments.records if cast(dict[str, object], row["environment"])["production"]]
+    return [
+        deployments,
+        _collect_each(transport, deployments, chosen, "deployment_statuses", "statuses", statuses),
+    ]
+
+
+def _collect_trunk(
+    transport: GitHubTransport, base: str, manifest: Manifest, branch: object, clock: Callable[[], datetime]
+) -> list[Batch]:
+    """Read how the default branch changed in the interval, and the checks of each new state.
+
+    Each update names the commit before and after it. So an unbroken chain from an update
+    before the interval shows that none is missing, even if the list breaks off earlier.
+    It must exist all the time, because without it another branch was the default. So its
+    creation is no such start, and a deletion breaks the chain.
+    """
+    if not isinstance(branch, str) or not branch:
+        missing = Batch("trunk_updates", [], status="unavailable", reason="unavailable")
+        return [missing, Batch("ci_observations", [], scope="trunk", status="unavailable", reason="unavailable")]
+    answer = transport.collect(f"{base}/activity?ref={_quote(f'refs/heads/{branch}')}&per_page=100")
+    # GitHub sends the newest first. Reversed, updates of the same second keep their order.
+    rows = [
+        {
+            "id": raw.get("id"),
+            "update": raw.get("activity_type"),
+            "before_sha": raw.get("before"),
+            "sha": raw.get("after"),
+            "created_at": raw.get("timestamp"),
+        }
+        for raw in reversed(answer.records)
+    ]
+    # Here only a record that cannot be used makes the list incomplete, because the chain covers a list that breaks off.
+    listed = _batch("trunk_updates", [replace(answer, records=rows, status="complete")], clock())
+    history = sorted(listed.records, key=_time)
+    inside = [row for row in history if manifest.analysis_start <= _time(row) < manifest.analysis_end]
+    earlier = [row for row in history if _time(row) < manifest.analysis_start]
+    later = [row for row in history if _time(row) >= manifest.analysis_end]
+    chain = [*earlier[-1:], *inside, *later[:1]]
+    unbroken = all(old["sha"] == new["before_sha"] for old, new in pairwise(chain)) and all(
+        row["update"] != "branch_deletion" for row in chain
+    )
+    # A leaked token must be reported, whatever else is known.
+    leaked = answer.reason == "credential_in_response"
+    if earlier and unbroken and listed.status == "complete" and not leaked:
+        updates = Batch("trunk_updates", inside)
+    else:
+        status: Status = "partial" if history else "unavailable"
+        reasons = [cast(Reason, reason) for reason in (answer.reason, listed.reason) if reason]
+        updates = Batch("trunk_updates", inside, status=status, reason=reason_to_keep(reasons) or "unavailable")
+
+    def checks(row: dict[str, object]) -> Batch:
+        return _batch(
+            "ci_observations", _run_checks(transport, base, row["sha"], "trunk", branch), clock(), scope="trunk"
+        )
+
+    # A deletion leaves no commit to check.
+    chosen = [row for row in updates.records if row["update"] != "branch_deletion"]
+    return [updates, _collect_each(transport, updates, chosen, "ci_observations", "checks", checks, "trunk")]
+
+
 def collect_cohort(
     transport: GitHubTransport,
     store: ProjectedStore,
@@ -281,6 +505,8 @@ def collect_cohort(
     attribution: AttributionConfig | None = None,
     ci: bool = False,
     merge_queue: bool = False,
+    delivery: bool = False,
+    production: AbstractCollection[str] = (),
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Manifest:
     """Always start at page one; no update-time cutoff or stored offset.
@@ -289,7 +515,9 @@ def collect_cohort(
     whose latest close does not precede it. Snapshot reconciliation is not a
     point-in-time GitHub transaction. Checks on head commits are requested only
     with `ci`, and merge queue history with the checks of its groups only with
-    `merge_queue`. A failed request for them leaves the other collections unaffected.
+    `merge_queue`. Deployments, updates of trunk and its checks are requested only with
+    `delivery`; `production` declares the names of the production environments. A failed
+    request for any of them leaves the other collections unaffected.
     """
     if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository) or repository.split("/")[1] in {".", ".."}:
         raise StoreError("invalid repository")
@@ -377,18 +605,29 @@ def collect_cohort(
             pr_id = cast(int, row["id"])
             queue.append(Batch("merge_queue_events", [], pr_id=pr_id, **interrupted))
             queue.append(Batch("ci_observations", [], pr_id=pr_id, scope="merge_group", **interrupted))
-    if ci or merge_queue:
+    unstated = [Batch(kind, [], status="unavailable", reason="not_stated") for kind in UNSTATED_KINDS]
+    history: list[Batch] = []
+    if delivery:
+        history = [Batch(kind, [], **interrupted) for kind in DELIVERY_KINDS]
+        history += [Batch("ci_observations", [], scope="trunk", **interrupted), *unstated]
+    if ci or merge_queue or delivery:
         # Optional requests come last, after a save of the core data. If optional data is already stored, the whole
         # earlier dataset stays until its replacements are here, because GitHub may have deleted it.
         stored = store.export(manifest.id)
-        if not any(stored.get(kind) for kind in ("ci_observations", *QUEUE_KINDS)):
-            store.save(manifest.model_copy(update={"retrieved_at": clock()}), [*batches, *checks, *queue])
+        if not any(stored.get(kind) for kind in ("ci_observations", *QUEUE_KINDS, *DELIVERY_KINDS)):
+            store.save(manifest.model_copy(update={"retrieved_at": clock()}), [*batches, *checks, *queue, *history])
     if ci:
         checks = [_collect_ci(transport, base, row, clock) for row in pulls.records]
     if merge_queue:
         queue = [_collect_queue_configuration(transport, repository, clock)]
         for row in pulls.records:
             queue.extend(_collect_queue(transport, repository, row, clock))
+    if delivery:
+        history = [
+            *_collect_deployments(transport, base, manifest, production, clock),
+            *_collect_trunk(transport, base, manifest, metadata.records[0].get("default_branch"), clock),
+            *unstated,
+        ]
     manifest = manifest.model_copy(update={"retrieved_at": clock()})
-    store.save(manifest, [*batches, *checks, *queue])
+    store.save(manifest, [*batches, *checks, *queue, *history])
     return manifest

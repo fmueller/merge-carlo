@@ -38,6 +38,9 @@ that resource; these conditional headers are removed on pagination/redirects.
 A `304` yields `unavailable` with `not_modified`, requiring the caller's cached
 representation, rather than silently fabricating an empty complete result.
 
+`requests_sent` counts all requests of the transport, including retries, redirects and pages. A
+caller can use it to bound several collections together.
+
 ## GraphQL queries
 
 GitHub documents the history of merge queue events only in GraphQL, where a query is also a

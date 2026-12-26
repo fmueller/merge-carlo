@@ -17,7 +17,9 @@ from merge_carlo.calibration import calibrate_model, write_calibration
 from merge_carlo.cohort import SourceError, collect_cohort
 from merge_carlo.completeness import (
     ci_summary,
+    delivery_summary,
     describe_ci,
+    describe_delivery,
     describe_incomplete,
     describe_queue,
     describe_unknown_dismissals,
@@ -195,6 +197,17 @@ def collect(
             help="Also request merge queue events, current queue settings and GitHub Actions checks of merge groups.",
         ),
     ] = False,
+    delivery_history: Annotated[
+        bool,
+        typer.Option(
+            "--delivery-history",
+            help="Also request deployments, updates of the default branch and GitHub Actions checks of its pushes.",
+        ),
+    ] = False,
+    production_environment: Annotated[
+        list[str] | None,
+        typer.Option(help="Deployment environment that counts as production; repeatable. No name is assumed."),
+    ] = None,
     api_version: Annotated[str, typer.Option(help="GitHub REST API version.")] = "2022-11-28",
     max_pages: Annotated[int, typer.Option(min=1, help="Page budget per collection.")] = 100,
     max_requests: Annotated[int, typer.Option(min=1, help="Request budget per collection.")] = 1000,
@@ -202,6 +215,9 @@ def collect(
     max_payload_bytes: Annotated[int, typer.Option(min=1, help="Payload byte budget per page.")] = 8_000_000,
 ) -> None:
     """Collect read-only metadata using GITHUB_TOKEN; never infer work origin."""
+    if production_environment and not delivery_history:
+        _emit(ctx, "Cannot collect: --production-environment needs --delivery-history.", 2)
+        raise typer.Exit(code=2)
     try:
         if workspace.resolve().is_relative_to(out.resolve()):
             raise ValueError
@@ -243,6 +259,8 @@ def collect(
                         attribution=attribution,
                         ci=ci_checks,
                         merge_queue=merge_queue,
+                        delivery=delivery_history,
+                        production=production_environment or (),
                     )
                     data = store.export(manifest.id)
                 finally:
@@ -267,6 +285,7 @@ def collect(
         *(incomplete or ["Collection complete."]),
         *describe_ci(ci_summary(data)),
         *describe_queue(queue_summary(data)),
+        *describe_delivery(delivery_summary(data)),
         *describe_unknown_dismissals(dismissal_counts(data)),
     ]:
         _emit(ctx, line, exit_code, err=False)
@@ -297,7 +316,14 @@ def inspect(
     incomplete = describe_incomplete(cast(dict[str, object], inspected["incomplete_collections"]))
     ci = describe_ci(cast(dict[str, object], inspected["ci_checks"]))
     queue = describe_queue(cast(dict[str, object], inspected["merge_queue"]))
-    for line in [*incomplete, *ci, *queue, *describe_unknown_dismissals(cast(dict[str, int], inspected["dismissals"]))]:
+    delivery = describe_delivery(cast(dict[str, object], inspected["delivery"]))
+    for line in [
+        *incomplete,
+        *ci,
+        *queue,
+        *delivery,
+        *describe_unknown_dismissals(cast(dict[str, int], inspected["dismissals"])),
+    ]:
         _emit(ctx, line)
 
 

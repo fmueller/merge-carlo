@@ -13,7 +13,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 
 from merge_carlo.completeness import (
     ci_summary,
+    delivery_summary,
     describe_ci,
+    describe_delivery,
     describe_incomplete,
     describe_queue,
     dismissal_counts,
@@ -21,13 +23,16 @@ from merge_carlo.completeness import (
     queue_summary,
 )
 from merge_carlo.store import (
+    DELIVERY_KINDS,
     PARENTLESS_KINDS,
     QUEUE_KINDS,
     SUPPORTED_VERSIONS,
+    UNSTATED_KINDS,
     CIScope,
     CISource,
     CollectedScope,
     Count,
+    DeploymentState,
     DismissedState,
     Identifier,
     Kind,
@@ -35,8 +40,10 @@ from merge_carlo.store import (
     NodeId,
     Reason,
     RemovalReason,
+    Repeat,
     Sha,
     Status,
+    TrunkUpdate,
     check_parent,
     dataset_content_hash,
     export_extraction,
@@ -52,8 +59,9 @@ class ExtractionError(InspectionError):
     """The dataset is readable, but the requested extraction is not a single one in it."""
 
 
-# The queue families follow for the extractions that asked for them.
 _FAMILIES = ("pull_requests", "reviews", "lifecycle_events", "ci_observations", "derived_features")
+# These follow for the extractions that asked for them.
+_OPTIONAL_FAMILIES = (*QUEUE_KINDS, *DELIVERY_KINDS, *UNSTATED_KINDS)
 _STATUSES = ("complete", "partial", "unavailable", "not_requested")
 _MAX_DATASET_BYTES = 1_000_000_000
 _MAX_RECORDS = 1_000_000
@@ -67,6 +75,8 @@ _DATES: dict[str, tuple[str, ...]] = {
     "derived_features": ("ready_at",),
     "merge_queue_events": ("created_at", "observed_at"),
     "merge_queue_configuration": ("observed_at",),
+    **{kind: ("created_at", "observed_at") for kind in DELIVERY_KINDS},
+    **{kind: () for kind in UNSTATED_KINDS},
 }
 _MISSING: dict[str, dict[str, tuple[str, ...]]] = {
     "pull_requests": {
@@ -83,8 +93,7 @@ _MISSING: dict[str, dict[str, tuple[str, ...]]] = {
         "revision": ("head_sha",),
     },
     "derived_features": {"ready_time": ("ready_at",)},
-    "merge_queue_events": {},
-    "merge_queue_configuration": {},
+    **{kind: {} for kind in _OPTIONAL_FAMILIES},
 }
 
 
@@ -220,6 +229,44 @@ class _StoredQueueConfiguration(_StoredModel):
     merging_strategy: Literal["ALLGREEN", "HEADGREEN"] | None
 
 
+Code = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class _StoredEnvironment(_StoredModel):
+    code: Code
+    production: Annotated[bool, Field(strict=True)]
+
+
+class _StoredDeployment(_StoredModel):
+    id: Identifier
+    sha: Sha
+    environment: _StoredEnvironment
+    task: Code
+    created_at: AwareDatetime
+    repeat: Repeat | None
+    statuses: Status
+    observed_at: AwareDatetime
+
+
+class _StoredDeploymentStatus(_StoredModel):
+    id: Identifier
+    deployment_id: Identifier
+    state: DeploymentState
+    environment: _StoredEnvironment | None
+    created_at: AwareDatetime
+    observed_at: AwareDatetime
+
+
+class _StoredTrunkUpdate(_StoredModel):
+    id: Identifier
+    update: TrunkUpdate
+    before_sha: Sha
+    sha: Sha
+    created_at: AwareDatetime
+    checks: Status
+    observed_at: AwareDatetime
+
+
 class _StoredStatus(_StoredModel):
     kind: Kind
     pr_id: Identifier | None
@@ -243,6 +290,9 @@ _STORED_MODELS: dict[str, type[_StoredModel]] = {
     "derived_features": _StoredFeature,
     "merge_queue_events": _StoredQueueEvent,
     "merge_queue_configuration": _StoredQueueConfiguration,
+    "deployments": _StoredDeployment,
+    "deployment_statuses": _StoredDeploymentStatus,
+    "trunk_updates": _StoredTrunkUpdate,
 }
 
 
@@ -295,8 +345,9 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
             manifest = manifests[extraction].model_dump(mode="json")
             result: dict[str, object] = {"manifest": manifest}
             record_count = 0
-            upgraded = versions == SUPPORTED_VERSIONS[-1]
-            for family in (*_FAMILIES, *(QUEUE_KINDS if upgraded else ())):
+            upgraded = (2,) in versions
+            delivery = DELIVERY_KINDS if (3,) in versions else ()
+            for family in (*_FAMILIES, *(QUEUE_KINDS if upgraded else ()), *delivery):
                 parentless = family in PARENTLESS_KINDS
                 count, largest = db.execute(
                     f"SELECT COUNT(*), COALESCE(MAX(LENGTH(payload)), 0) FROM {family} WHERE extraction_id = ?",
@@ -376,10 +427,10 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
     statuses = _records(data, "collection_status")
 
     collected = {row["kind"] for row in statuses}
-    families = (*_FAMILIES, *(kind for kind in QUEUE_KINDS if kind in collected))
+    families = (*_FAMILIES, *(kind for kind in _OPTIONAL_FAMILIES if kind in collected))
     # Checks of each scope are a collection of their own, because one can be complete without the other.
     scopes = sorted({str(row["scope"]) for row in statuses if row.get("scope")})
-    records = {family: _records(data, family) for family in families}
+    records = {family: [] if family in UNSTATED_KINDS else _records(data, family) for family in families}
     checks = records["ci_observations"]
     records["ci_observations"] = [row for row in checks if row.get("scope") not in scopes]
     for scope in scopes:
@@ -451,6 +502,14 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
             "includes waiting and is no verification time. No simulation assumption is derived from either."
         )
 
+    if "deployments" in collected:
+        limitations.append(
+            "Only a declared environment counts as production. A failed deployment is an observation of the pipeline, "
+            "not a defect. A redeployment is the same commit and task again, and a rollback is a return to an earlier "
+            "commit; neither is modeled. Trunk checks are those of GitHub Actions runs that a push to the default "
+            "branch started. No simulation assumption is derived from this history."
+        )
+
     return {
         "schema_version": 1,
         "dataset_content_hash": data["dataset_content_hash"],
@@ -469,6 +528,7 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
         "incomplete_collections": incomplete,
         "ci_checks": ci,
         "merge_queue": queue_summary(data),
+        "delivery": delivery_summary(data),
         "dismissals": dismissal_counts(data),
         "readiness_basis": _distribution(features, "readiness_basis"),
         "origin_attribution": _distribution(features, "origin"),
@@ -541,6 +601,9 @@ def render_inspection(report: dict[str, object]) -> str:
                 f"{times['median_seconds']}, maximum {times['maximum_seconds']}."
             )
         lines.extend(["", "## Merge queue", "", *(f"- {line}" for line in queue_lines)])
+    delivery_lines = describe_delivery(cast(dict[str, object], report["delivery"]))
+    if delivery_lines:
+        lines.extend(["", "## Delivery history", "", *(f"- {line}" for line in delivery_lines)])
     dismissals = cast(dict[str, int], report["dismissals"])
     if dismissals["stored"]:
         lines.extend(

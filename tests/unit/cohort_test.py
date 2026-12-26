@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from merge_carlo.attribution import AttributionConfig, OriginDeclaration
-from merge_carlo.cohort import _batch, _check_run, collect_cohort
+from merge_carlo.cohort import _batch, _check_run, _mark_repeats, collect_cohort
 from merge_carlo.features import build_features
 from merge_carlo.github import Collection, GitHubTransport, TransportLimits
 from merge_carlo.inspection import inspect_dataset, read_dataset, render_inspection
@@ -936,7 +936,7 @@ def test_a_removal_without_a_commit_leaves_group_checks_incomplete(
     assert [row["attempt"] for row in rows(data, "ci_observations")] == [None]
 
 
-@pytest.mark.parametrize("option", ["ci", "merge_queue"])
+@pytest.mark.parametrize("option", ["ci", "merge_queue", "delivery"])
 def test_an_interruption_keeps_core_data_and_any_stored_optional_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
 ) -> None:
@@ -946,11 +946,13 @@ def test_an_interruption_keeps_core_data_and_any_stored_optional_data(
 
     def respond(request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        if path == "/graphql" or "/commits/" in path:
+        if path == "/graphql" or "/commits/" in path or path.endswith("/deployments"):
             if interrupt:
                 raise KeyboardInterrupt
             if path == "/graphql":
                 return graphql_answer(answers, request)
+            if path.endswith("/deployments"):
+                return httpx.Response(200, json=DEPLOYMENTS)
             return httpx.Response(200, json=CHECKS[path.rsplit("/", 1)[1]])
         if path == "/repos/example/repo":
             return httpx.Response(200, json={"id": 91})
@@ -973,6 +975,7 @@ def test_an_interruption_keeps_core_data_and_any_stored_optional_data(
                 resume=resume,
                 ci=chosen == "ci",
                 merge_queue=chosen == "merge_queue",
+                delivery=chosen == "delivery",
                 clock=lambda: NOW,
             )
 
@@ -980,12 +983,362 @@ def test_an_interruption_keeps_core_data_and_any_stored_optional_data(
             collect(option, resume=False)
         statuses = optional_statuses(store.export(store.manifests()[0].id))
         assert ("unavailable", "interrupted") in statuses.values()
+        assert COMPLETE not in statuses.values()
 
         # GitHub may have deleted the stored data, so it goes only once a run with either option has ended.
         interrupt = False
         stored = store.export(collect(option).id)
         interrupt = True
-        for other in ("ci", "merge_queue"):
+        for other in ("ci", "merge_queue", "delivery"):
             with pytest.raises(KeyboardInterrupt):
                 collect(other)
             assert store.export(store.manifests()[0].id) == stored
+
+
+A, B = "1" * 40, "2" * 40
+MERGED, PUSHED, QUEUED = "3" * 40, "4" * 40, "5" * 40
+
+
+def deployment(identifier: int, created: str, sha: str, environment: str, **fields: object) -> dict[str, object]:
+    return {
+        "id": identifier,
+        "created_at": created,
+        "sha": sha,
+        "environment": environment,
+        "task": "deploy",
+        "ref": "PRIVATE-ref",
+        "description": "PRIVATE text",
+        # GitHub sets this from the name unless told otherwise, so it is no declaration.
+        "production_environment": True,
+        **fields,
+    }
+
+
+def deployed(identifier: int, state: str, environment: str = "Live") -> dict[str, object]:
+    created = "2026-01-08T00:00:00Z"
+    return {
+        "id": identifier,
+        "state": state,
+        "environment": environment,
+        "created_at": created,
+        "description": "PRIVATE",
+    }
+
+
+def activity(identifier: int, day: str, kind: str, before: str, after: str) -> dict[str, object]:
+    timestamp = f"{day}T00:00:00Z"
+    return {"id": identifier, "timestamp": timestamp, "activity_type": kind, "before": before, "after": after}
+
+
+DEPLOYMENTS = [
+    deployment(4, "2026-01-07T00:00:00Z", A, "live"),
+    deployment(5, "2026-01-08T00:00:00Z", B, "production"),
+    deployment(6, "2026-02-01T00:00:00Z", B, "Live"),
+    # The second task of the same return to an earlier commit is no redeployment.
+    deployment(8, "2026-01-07T01:00:00Z", A, "Live", task="PRIVATE-migrate"),
+    deployment(9, "2026-01-07T02:00:00Z", B, "Live", task="PRIVATE-migrate"),
+    deployment(10, "2026-01-07T03:00:00Z", B, "Live"),
+    deployment(3, "2026-01-06T00:00:00Z", B, "LIVE"),
+    deployment(7, "2026-01-05T12:00:00Z", B, "Live", task="PRIVATE-migrate"),
+    deployment(2, "2026-01-01T00:00:00Z", B, "Live"),
+    # The first deployment to another declared environment repeats nothing.
+    deployment(12, "2026-01-06T12:00:00Z", B, "live-eu"),
+    deployment(1, "2025-12-20T00:00:00Z", A, "Live"),
+]
+ACTIVITY = [
+    activity(24, "2026-02-01", "push", QUEUED, A),
+    activity(23, "2026-01-08", "merge_queue_merge", PUSHED, QUEUED),
+    activity(22, "2026-01-01", "push", MERGED, PUSHED),
+    activity(21, "2026-01-01", "pr_merge", B, MERGED),
+    activity(20, "2025-12-31", "pr_merge", A, B),
+]
+
+
+def trunk_run(sha: str, **fields: object) -> dict[str, object]:
+    return {**ACTIONS_RUN, "event": "push", "head_sha": sha, "head_branch": "release/main", **fields}
+
+
+def collect_delivery(
+    tmp_path: Path,
+    answers: dict[str, httpx.Response] | None = None,
+    *,
+    limits: TransportLimits | None = None,
+    now: datetime = NOW,
+) -> tuple[dict[str, object], list[httpx.URL]]:
+    """Answer by the last part of the path, or by commit or deployment and that part."""
+    urls: list[httpx.URL] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        urls.append(request.url)
+        *_, parent, name = request.url.path.split("/")
+        sha = request.url.params.get("head_sha", parent)
+        name += request.url.params.get("page", "")
+        found = (answers or {}).get(f"{sha[0]}/{name}") or (answers or {}).get(name)
+        if found:
+            return found
+        if name == "repo":
+            return httpx.Response(200, json={"id": 91, "default_branch": "release/main"})
+        if name == "check-runs":
+            suites = [{"id": 9}, {"id": 8}]
+            checks = [
+                {**RUN, "id": int(sha[0]) * 10 + i, "head_sha": sha, "check_suite": s} for i, s in enumerate(suites)
+            ]
+            return httpx.Response(200, json={"check_runs": checks})
+        if name == "runs":
+            return httpx.Response(200, json={"workflow_runs": [trunk_run(sha)]})
+        if name == "statuses":
+            number, other = int(parent) * 10, "PRIVATE-staging" if parent == "3" else "Live"
+            return httpx.Response(200, json=[deployed(number, "success"), deployed(number + 1, "failure", other)])
+        lists = {"pulls": [pull(1)], "deployments": DEPLOYMENTS, "activity": ACTIVITY}
+        return httpx.Response(200, json=lists.get(name, []))
+
+    with (
+        GitHubTransport(transport=httpx.MockTransport(respond), limits=limits) as transport,
+        ProjectedStore(tmp_path / "data.sqlite", WorkspaceKey.create(tmp_path / "key")) as store,
+    ):
+        manifest = collect_cohort(
+            transport,
+            store,
+            "example/repo",
+            START,
+            END,
+            delivery=True,
+            production={"Live", "Live-EU"},
+            clock=lambda: now,
+        )
+        return store.export(manifest.id), urls
+
+
+def by_id(data: dict[str, object], kind: str, *fields: str) -> dict[object, tuple[object, ...]]:
+    return {row["id"]: tuple(row[name] for name in fields) for row in rows(data, kind)}
+
+
+def test_delivery_history_keeps_declared_production_repeats_and_trunk_checks(tmp_path: Path) -> None:
+    data, urls = collect_delivery(tmp_path)
+    # Deployment 1 precedes the interval, but shows that 4 returns to an earlier commit. 7 is another task on the
+    # commit of 2. The name "production" alone means nothing.
+    assert by_id(data, "deployments", "sha", "repeat", "statuses") == {
+        2: (B, "none", "complete"),
+        3: (B, "redeployment", "complete"),
+        4: (A, "rollback", "complete"),
+        5: (B, None, "not_requested"),
+        7: (B, "none", "complete"),
+        8: (A, "none", "complete"),
+        9: (B, "rollback", "complete"),
+        10: (B, "none", "complete"),
+        12: (B, "none", "complete"),
+    }
+    environments = {row["id"]: cast(dict[str, object], row["environment"]) for row in rows(data, "deployments")}
+    assert [number for number, value in environments.items() if not value["production"]] == [5]
+    assert environments[2] == environments[3] == environments[4]
+    assert environments[5]["code"] != environments[2]["code"]
+    tasks = by_id(data, "deployments", "task")
+    assert tasks[2] == tasks[3] != tasks[7] == tasks[8]
+    assert by_id(data, "deployment_statuses", "deployment_id", "state") == {
+        number * 10 + offset: (number, state)
+        for number in (2, 3, 4, 7, 8, 9, 10, 12)
+        for offset, state in enumerate(("success", "failure"))
+    }
+    assert by_id(data, "trunk_updates", "update", "before_sha", "sha", "checks") == {
+        21: ("pr_merge", B, MERGED, "complete"),
+        22: ("push", MERGED, PUSHED, "complete"),
+        23: ("merge_queue_merge", PUSHED, QUEUED, "complete"),
+    }
+    # The second check of each commit belongs to a workflow run of another event, such as merge_group.
+    assert by_id(data, "ci_observations", "scope", "pr_id", "head_sha", "attempt") == {
+        30: ("trunk", None, MERGED, 1),
+        40: ("trunk", None, PUSHED, 1),
+        50: ("trunk", None, QUEUED, 1),
+    }
+    assert optional_statuses(data) == {
+        "deployments": COMPLETE,
+        "deployment_statuses": COMPLETE,
+        "trunk_updates": COMPLETE,
+        "trunk": COMPLETE,
+        "conflict_work": ("unavailable", "not_stated"),
+        "review_tool_metadata": ("unavailable", "not_stated"),
+        "ci_observations": ("not_requested", None),
+    }
+    stored = (tmp_path / "data.sqlite").read_bytes()
+    assert not any(text in stored for text in (b"PRIVATE", b"Live", b"LIVE", b"release/main"))
+    assert all(url.path.startswith("/repos/example/repo") for url in urls)
+    asked = [url.params for url in urls if url.path.endswith("/actions/runs")]
+    assert {(params["event"], params["branch"]) for params in asked} == {("push", "release/main")}
+    assert next(url.params["ref"] for url in urls if url.path.endswith("/activity")) == "refs/heads/release/main"
+    summary = cast(dict[str, dict[str, object]], inspect_dataset(tmp_path / "data.sqlite")["delivery"])
+    assert summary["deployments"] == {
+        "status": "partial",
+        "stored": 9,
+        "production": 8,
+        "succeeded": 8,
+        # One failure names another environment.
+        "failed": 7,
+        "redeployments": 1,
+        "rollbacks": 2,
+        "unknown_repeats": 0,
+    }
+    assert summary["direct_mainline"] == {"status": "partial", "pushes": 1}
+
+
+@pytest.mark.parametrize(
+    "history,expected",
+    [
+        # Each word is one second, and each pair a commit and a task.
+        ("Ad Am Ad", ["none", "none", "redeployment"]),
+        ("Ad Bd Am Ad Am", ["none", "none", "rollback", "none", "redeployment"]),
+        # GitHub states no order within a second, so A may have come back after B or not.
+        ("Ad Am,Bd Ax Cd Ad", ["none", None, "none", None, "none", "rollback"]),
+        ("Ad,Am,Bd", [None, None, "none"]),
+        ("Ad Bd Ad,Am", ["none", "none", None, None]),
+        ("Ad,Bd Am Ad", ["none", "none", None, None]),
+        # Two tasks of one commit give the same answer in any order.
+        ("Ad,Am Ad,Am Bd", ["none", "none", "redeployment", "redeployment", "none"]),
+        ("Ad,Ad Ad", [None, None, "redeployment"]),
+    ],
+)
+def test_repeats_compare_commits_and_tasks_only_where_the_order_is_known(
+    history: str, expected: list[str | None]
+) -> None:
+    found: list[dict[str, object]] = [
+        {"sha": pair[0], "task": pair[1], "created_at": (START + timedelta(seconds=second)).isoformat()}
+        for second, pairs in enumerate(history.split())
+        for pair in pairs.split(",")
+    ]
+    _mark_repeats(found)
+    assert [row["repeat"] for row in found] == expected
+
+
+NONE = "0" * 40
+DELETED = activity(25, "2025-12-31", "branch_deletion", A, NONE)
+ABSENT = httpx.Response(200, json=[])
+BROKEN = httpx.Response(200, json=ACTIVITY[1:], headers={"Link": '<?page=2>; rel="next"'})
+
+
+@pytest.mark.parametrize(
+    "answers,expected",
+    [
+        ({"deployments": httpx.Response(403)}, {"deployments": REFUSED, "deployment_statuses": REFUSED}),
+        # An empty list does not say that nothing is deployed.
+        ({"deployments": ABSENT}, {"deployments": UNKNOWN, "deployment_statuses": UNKNOWN}),
+        ({"deployments": httpx.Response(200, json=DEPLOYMENTS[1:2])}, {"deployment_statuses": ("not_requested", None)}),
+        ({"statuses": httpx.Response(403)}, {"deployment_statuses": REFUSED}),
+        ({"4/statuses": httpx.Response(403)}, {"deployment_statuses": ("partial", "permission")}),
+        ({"activity": httpx.Response(403)}, {"trunk_updates": REFUSED, "trunk": REFUSED}),
+        ({"activity": ABSENT}, {"trunk_updates": UNKNOWN, "trunk": UNKNOWN}),
+        ({"activity": httpx.Response(200, json=ACTIVITY[4:])}, {"trunk": ("not_requested", None)}),
+        # Nothing shows that the list reaches back to the start of the interval, or an update in between is missing.
+        (
+            {"activity": httpx.Response(200, json=ACTIVITY[:4])},
+            {"trunk_updates": ("partial", "unavailable"), "trunk": ("partial", "unavailable")},
+        ),
+        (
+            {"activity": httpx.Response(200, json=ACTIVITY[:2] + ACTIVITY[3:])},
+            {"trunk_updates": ("partial", "unavailable"), "trunk": ("partial", "unavailable")},
+        ),
+        # The list breaks off, but only after it has passed the start of the interval.
+        ({"activity": BROKEN, "activity2": httpx.Response(403)}, {}),
+        # An update is missing at the end of the interval, as the next one shows.
+        (
+            {"activity": httpx.Response(200, json=ACTIVITY[:1] + ACTIVITY[2:])},
+            {"trunk_updates": ("partial", "unavailable"), "trunk": ("partial", "unavailable")},
+        ),
+        # The branch was deleted and created again, inside the interval or only after it.
+        (
+            {"activity": httpx.Response(200, json=[activity(26, "2026-01-08", "branch_creation", NONE, A), DELETED])},
+            {"trunk_updates": ("partial", "unavailable"), "trunk": ("partial", "unavailable")},
+        ),
+        (
+            {"activity": httpx.Response(200, json=[activity(26, "2026-02-01", "branch_creation", NONE, A), DELETED])},
+            {"trunk_updates": ("partial", "unavailable"), "trunk": UNKNOWN},
+        ),
+        # Before this branch existed, another one may have been the default.
+        (
+            {"activity": httpx.Response(200, json=[{**ACTIVITY[1], "activity_type": "branch_creation"}])},
+            {"trunk_updates": ("partial", "unavailable"), "trunk": ("partial", "unavailable")},
+        ),
+        (
+            {
+                "deployments": httpx.Response(200, json=DEPLOYMENTS, headers={"Link": '<?page=2>; rel="next"'}),
+                "deployments2": httpx.Response(403),
+            },
+            {"deployments": ("partial", "permission"), "deployment_statuses": ("partial", "permission")},
+        ),
+        # One ID for two deployments or commits, and text that is no valid Unicode, must not stop the save.
+        (
+            {"statuses": httpx.Response(200, json=[deployed(1, "success")])},
+            {"deployment_statuses": ("partial", "conflicting_records")},
+        ),
+        (
+            {"deployments": httpx.Response(200, text=json.dumps([*DEPLOYMENTS, {**DEPLOYMENTS[0], "task": "\ud800"}]))},
+            {"deployments": ("partial", "invalid_record"), "deployment_statuses": ("partial", "invalid_record")},
+        ),
+        ({"repo": httpx.Response(200, text='{"id": 91, "default_branch": "\\ud800"}')}, {"trunk": UNKNOWN}),
+        # The rest is a chain without a break, but the newest update cannot be read, or the answer held the token.
+        (
+            {"activity": httpx.Response(200, json=[{**ACTIVITY[1], "activity_type": "new"}, *ACTIVITY[2:]])},
+            {"trunk_updates": ("partial", "invalid_record"), "trunk": ("partial", "invalid_record")},
+        ),
+        (
+            {"activity": BROKEN, "activity2": httpx.Response(200, text="private-token")},
+            {
+                "trunk_updates": ("partial", "credential_in_response"),
+                "trunk": ("partial", "credential_in_response"),
+            },
+        ),
+        ({"4/runs": httpx.Response(200, json={"workflow_runs": []})}, {"trunk": ("partial", "unavailable")}),
+        (
+            {"runs": httpx.Response(200, json={"workflow_runs": [trunk_run(MERGED, head_branch="other")]})},
+            {"trunk": UNKNOWN},
+        ),
+        ({"check-runs": httpx.Response(403)}, {"trunk": REFUSED}),
+        ({"repo": httpx.Response(200, json={"id": 91})}, {"trunk_updates": UNKNOWN, "trunk": UNKNOWN}),
+    ],
+)
+def test_missing_delivery_data_is_never_an_empty_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: dict[str, httpx.Response],
+    expected: dict[str, tuple[str, str | None]],
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    data, _ = collect_delivery(tmp_path, answers)
+    found = optional_statuses(data)
+    kinds = ("deployments", "deployment_statuses", "trunk_updates", "trunk")
+    assert {kind: found[kind] for kind in kinds} == {**dict.fromkeys(kinds, COMPLETE), **expected}
+    if found["deployment_statuses"] == ("partial", "conflicting_records"):
+        assert sorted(str(row["statuses"]) for row in rows(data, "deployments")) == [
+            "complete",
+            "not_requested",
+            *["partial"] * 7,
+        ]
+    if found["deployments"] != COMPLETE:
+        assert {row["repeat"] for row in rows(data, "deployments")} <= {None}
+
+
+def test_delivery_limits_and_retention_leave_a_visible_gap(tmp_path: Path) -> None:
+    data, urls = collect_delivery(tmp_path, limits=TransportLimits(max_requests=2))
+    limited = ("partial", "request_limit")
+    found = optional_statuses(data)
+    assert (found["deployment_statuses"], found["trunk"]) == (limited, limited)
+    # The newest come first, because GitHub deletes the oldest first. A commit takes two requests.
+    assert {row["id"] for row in rows(data, "deployments") if row["statuses"] == "complete"} == {10, 9}
+    assert {row["id"] for row in rows(data, "trunk_updates") if row["checks"] == "complete"} == {23}
+    assert sum("/deployments/" in url.path for url in urls) == 2
+
+    # GitHub deletes statuses after 90 days: deployment 7 is exactly that old, and 2 is older.
+    later = datetime.fromisoformat("2026-04-05T12:00:00Z")
+    (tmp_path / "later").mkdir()
+    data, _ = collect_delivery(tmp_path / "later", now=later)
+    assert by_id(data, "deployments", "statuses") == {
+        2: ("partial",),
+        3: ("complete",),
+        4: ("complete",),
+        5: ("not_requested",),
+        7: ("complete",),
+        8: ("complete",),
+        9: ("complete",),
+        10: ("complete",),
+        12: ("complete",),
+    }
+    assert optional_statuses(data)["deployment_statuses"] == ("partial", "unavailable")

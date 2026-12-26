@@ -20,7 +20,12 @@ head commit. They show neither which attempt a result came from nor whether GitH
 deleted earlier checks, so they give no first-attempt failure rate. [Merge queue
 history](cohort-collection.md#merge-queue-history) states few removal reasons and finds only
 the last merge group of each queue attempt, and only if GitHub Actions checked it. Turning
-its durations into a simulation assumption is unsupported.
+its durations into a simulation assumption is unsupported. [Delivery
+history](cohort-collection.md#delivery-history) covers only deployments reported to GitHub and
+environments you declare. GitHub deletes all but the current status of a deployment after 90
+days. A rollback is recognized only if an earlier commit is deployed again, and the commits of a
+direct push are not counted. Only the present default branch is read. GitHub states neither
+conflict work nor the review tool. No simulation assumption is derived from this history.
 The store persists extraction manifests and allowlisted observations with
 workspace-scoped actor pseudonyms and [check codes](projected-store.md#check-codes).
 API-version metadata accompanies every transport result for the extraction writer. Raw

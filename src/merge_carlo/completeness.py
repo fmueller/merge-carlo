@@ -6,12 +6,12 @@ from datetime import datetime
 from statistics import median
 from typing import Literal, cast
 
-from merge_carlo.store import CollectedScope, Kind, Reason
+from merge_carlo.store import DELIVERY_KINDS, UNSTATED_KINDS, CollectedScope, Kind, Reason
 
 LISTED_COLLECTIONS = 20
 
-# The core collections. CI and merge queue history are optional: without them a dataset is still complete, and the
-# exit code stays the same.
+# The core collections. CI, merge queue history and delivery history are optional: without them a dataset is still
+# complete, and the exit code stays the same.
 _KINDS = {
     "pull_requests": "pull-request list",
     "reviews": "reviews",
@@ -73,6 +73,7 @@ _ADVICE: dict[Reason, str] = {
     "invalid_response": f"A response broke off or could not be read. {_AGAIN}",
     "network_error": f"The connection to GitHub failed. {_AGAIN}",
     "interrupted": f"The collection stopped before it was saved. {_AGAIN}",
+    "not_stated": "GitHub does not state this, so a new attempt does not help.",
 }
 _RANK = {reason: rank for rank, reason in enumerate(_ADVICE)}
 
@@ -272,6 +273,102 @@ def describe_queue(summary: Mapping[str, object]) -> list[str]:
         "credential_in_response" in cast(dict[str, int], part["incomplete_reasons"])
         for part in (history, settings, checks)
     ):
+        lines.append(_LEAKED)
+    return lines
+
+
+def delivery_summary(data: Mapping[str, object]) -> dict[str, object]:
+    """Describe the stored delivery history. Without a production deployment it is unavailable, never "no pipeline".
+
+    Redeployments and rollbacks are not modeled, so they make the history partial. An unknown
+    repeat could be one. A failed deployment is an observation of the pipeline, not a defect.
+    """
+
+    def stored(name: str) -> list[dict[str, object]]:
+        return cast(list[dict[str, object]], data.get(name, []))
+
+    def is_production(row: Mapping[str, object]) -> bool:
+        return cast(dict[str, object], row["environment"])["production"] is True
+
+    requested: dict[object, dict[str, object]] = {
+        (row["kind"], row.get("scope")): {"status": row["status"], "reason": row["reason"]}
+        for row in _rows(data, "collection_status")
+    }
+    # Each is one collection of the repository. None was not asked for.
+    collections: dict[str, dict[str, object] | None] = {
+        **{kind: requested.get((kind, None)) for kind in DELIVERY_KINDS},
+        "trunk_checks": requested.get(("ci_observations", "trunk")),
+        **{kind: requested.get((kind, None)) for kind in UNSTATED_KINDS},
+    }
+
+    def complete(*names: str) -> bool:
+        return all((collections[name] or {}).get("status") == "complete" for name in names)
+
+    production = {row["id"]: row for row in stored("deployments") if is_production(row)}
+    repeats = Counter(row["repeat"] for row in production.values())
+    states: dict[object, set[object]] = {}
+    for row in stored("deployment_statuses"):
+        # A status can name another environment than its deployment.
+        if row["environment"] is None or is_production(row):
+            states.setdefault(row["deployment_id"], set()).add(row["state"])
+    status = "unavailable"
+    if production:
+        whole = complete("deployments", "deployment_statuses") and repeats["none"] == len(production)
+        status = "complete" if whole else "partial"
+    updates = Counter(cast(str, row["update"]) for row in stored("trunk_updates"))
+    pushes = updates["push"] + updates["force_push"]
+    # A push or a new branch names only its last commit, so it does not say how many commits came with it.
+    direct = "partial" if updates else "unavailable"
+    if complete("trunk_updates") and not pushes and not updates["branch_creation"]:
+        direct = "complete"
+    return {
+        "collections": collections,
+        "deployments": {
+            "status": status,
+            "stored": len(stored("deployments")),
+            "production": len(production),
+            "succeeded": sum("success" in found for found in states.values()),
+            "failed": sum(bool(found & {"failure", "error"}) for found in states.values()),
+            "redeployments": repeats["redeployment"],
+            "rollbacks": repeats["rollback"],
+            "unknown_repeats": repeats[None],
+        },
+        "trunk_updates": dict(sorted(updates.items())),
+        "trunk_checks": sum(row.get("scope") == "trunk" for row in _rows(data, "ci_observations")),
+        "direct_mainline": {"status": direct, "pushes": pushes},
+    }
+
+
+def describe_delivery(summary: Mapping[str, object]) -> list[str]:
+    """Render `delivery_summary` as message lines, or none if the history was not requested."""
+    collections = cast(dict[str, dict[str, object] | None], summary["collections"])
+    if collections["deployments"] is None:
+        return []
+    deployments, direct = (cast(dict[str, object], summary[name]) for name in ("deployments", "direct_mainline"))
+    lines = []
+    if deployments["status"] == "unavailable":
+        lines.append(
+            f"Production deployment history: unavailable. Deployments stored: {deployments['stored']}, none to an "
+            "environment declared with --production-environment. This does not show that there is no pipeline."
+        )
+    else:
+        lines.append(
+            f"Production deployment history: {deployments['status']}. Deployments: {deployments['production']}. With a "
+            f"success: {deployments['succeeded']}. With a failure or error: {deployments['failed']}. Redeployments: "
+            f"{deployments['redeployments']}. Rollbacks: {deployments['rollbacks']}. Not "
+            f"comparable with earlier ones: {deployments['unknown_repeats']}."
+        )
+    updates = ", ".join(f"{name} {count}" for name, count in cast(dict[str, int], summary["trunk_updates"]).items())
+    lines.append(f"Updates of the default branch: {updates or 'none stored'}. Checks on it: {summary['trunk_checks']}.")
+    lines.append(f"Direct commits to the default branch: {direct['status']}. Pushes stored: {direct['pushes']}.")
+    incomplete = {
+        name: row["reason"] for name, row in collections.items() if row and row["status"] in ("partial", "unavailable")
+    }
+    named = ", ".join(f"{name.replace('_', ' ')} ({reason or _NO_REASON})" for name, reason in incomplete.items())
+    lines.append(
+        f"Optional delivery history that is not complete: {named}. This does not affect the other collections."
+    )
+    if "credential_in_response" in incomplete.values():
         lines.append(_LEAKED)
     return lines
 

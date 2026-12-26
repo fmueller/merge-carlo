@@ -525,17 +525,21 @@ def test_one_check_stays_separate_by_source_and_scope_and_needs_a_parent_only_as
         # Computed for the same records by the last commit before checks had codes.
         before = "14fa24e61a0b14dfe8dd29f6b3d7119370694e53587c230ed08512270bc3b0df"
         assert store.content_hash(manifest().id) == before
+        # Delivery history needs new tables, which leave the stored extractions as they are.
+        assert store.schema_version == 2
+        store.save(manifest(2), [Batch("conflict_work", [], status="unavailable", reason="not_stated")])
+        assert (store.schema_version, store.content_hash(manifest().id)) == (3, before)
         old_shape = {"id": 13, "status": "queued"}
         for bad in (ci_record(), old_shape, group[0], ci_record(scope="trunk", head_sha=None)):
             with pytest.raises(StoreError):
                 store.save(manifest(), [Batch("ci_observations", [bad], scope="trunk")])
         with pytest.raises(StoreError, match="scope mismatch"):
             store.save(manifest(), [Batch("pull_requests", [pull()]), Batch("ci_observations", group, pr_id=7)])
-    assert len(cast(list[object], read_dataset(path)["ci_observations"])) == 6
+    assert len(cast(list[object], read_dataset(path, manifest().id)["ci_observations"])) == 6
     with sqlite3.connect(path) as db:
         db.execute("UPDATE ci_observations SET pr_id = NULL")
     with pytest.raises(InspectionError, match="invalid dataset"):
-        read_dataset(path)
+        read_dataset(path, manifest().id)
 
 
 def test_a_check_code_tells_checks_apart_without_the_name(tmp_path: Path, key: WorkspaceKey) -> None:

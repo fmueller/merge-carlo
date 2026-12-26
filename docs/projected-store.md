@@ -39,14 +39,16 @@ with ProjectedStore(Path("observations.sqlite"), key) as store:
 The schema holds `schema_migrations`, `workspace` (key fingerprint only),
 `extractions`, `pull_requests`, `reviews`, `lifecycle_events`, `ci_observations`,
 `derived_features`, and `collection_status`; schema 2 adds `merge_queue_events` and
-`merge_queue_configuration`. Initialization and schema recording
+`merge_queue_configuration`, and schema 3 adds `deployments`, `deployment_statuses` and
+`trunk_updates`. Initialization and schema recording
 are one write transaction. Reopening is idempotent; unknown versions
 are rejected, never downgraded. A new file has schema 1. The first save of a [CI
 record](#ci-records) with a source, of a CI collection with a scope, or of
 [merge queue data](#merge-queue-records) raises it to 2. This rebuilds `ci_observations` and
 `collection_status` and adds the two tables; the content hashes of all stored extractions stay
-the same. The file stays at 2 when the records are removed, and
-earlier versions of merge-carlo refuse it. A schema 2 file of a development version before the
+the same. The first save of [delivery history](#delivery-records) raises it to 3, which only adds
+tables, so a file of schema 2 opens as it is. The file keeps its schema when the records are removed,
+and earlier versions of merge-carlo refuse it. A schema 2 file of a development version before the
 merge queue data is refused too, and the message says to collect it again. Each connection enables foreign keys and
 checks existing references. Child observations refer to the PR within their extraction; only
 CI records may have none.
@@ -90,9 +92,9 @@ A CI record is one check run or one commit status, never a summary of a commit:
 | Field | Value |
 |---|---|
 | `source` | `check_run` or `commit_status`. The two can share an `id`. |
-| `scope` | `pull_request_head`, `merge_group` or `trunk`. `collect` stores the first two. |
+| `scope` | `pull_request_head`, `merge_group` or `trunk` |
 | `head_sha` | The commit the check belongs to |
-| `attempt` | A positive number, or null for unknown. `collect` stores 1 for a check of a merge group whose workflow run was never repeated, and otherwise null, because GitHub states no attempt for a check. |
+| `attempt` | A positive number, or null for unknown. `collect` stores 1 for a check of a merge group or of trunk whose workflow run was never repeated, and otherwise null, because GitHub states no attempt for a check. |
 | `status`, `conclusion` | As GitHub states them for a check run. For a status, `pending` has no conclusion; `success`, `failure` and `error` are the conclusion of a `completed` one. |
 | `started_at`, `completed_at` | Check runs only |
 | `created_at` | Commit statuses only: when the status was reported |
@@ -197,6 +199,25 @@ time it was read as `observed_at`, and its limits, waits in minutes, `merge_meth
 
 An export has these two arrays only if the extraction has a status for them, so the content
 hash of every other extraction stays the same.
+
+## Delivery records
+
+These records come from the [delivery history](cohort-collection.md#delivery-history) and have no
+`pr_id`. Each has GitHub's numeric `id`, a `created_at` and an `observed_at`.
+
+| Collection | Other fields |
+|---|---|
+| `deployments` | `sha`; `environment`; `task`, a code; `repeat`, which is `none`, `redeployment`, `rollback` or null for unknown; `statuses`, the completeness of its status history |
+| `deployment_statuses` | `deployment_id`; `state`, one of GitHub's seven; `environment` or null |
+| `trunk_updates` | `update`, GitHub's activity type; `before_sha`; `sha`, the commit after it; `checks`, the completeness of the checks on that commit |
+
+`environment` holds a `code` and `production`, which is true only if the operator declared the
+name. `save` takes the plain name and task and stores an HMAC-SHA256 with the workspace key, over
+the name in lower case and the exact task. Names of environments can hold branch or customer names,
+so they are not stored, and neither are refs, descriptions, payloads, URLs and the people involved.
+The commit identifies what was deployed.
+
+`conflict_work` and `review_tool_metadata` have a status but no table and no record.
 
 ## Atomicity and semantic hashes
 

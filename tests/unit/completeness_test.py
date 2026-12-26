@@ -7,7 +7,9 @@ import pytest
 
 from merge_carlo.completeness import (
     ci_summary,
+    delivery_summary,
     describe_ci,
+    describe_delivery,
     describe_incomplete,
     describe_queue,
     describe_unknown_dismissals,
@@ -43,6 +45,7 @@ FIXES: dict[str, str | None] = {
     "retry_limit": "",
     "network_error": "",
     "interrupted": "",
+    "not_stated": None,
 }
 
 
@@ -237,7 +240,7 @@ def test_group_time_comes_only_from_complete_first_attempts_on_the_group_commit(
     assert "are stored, but incomplete (permission). They may" in describe_queue(queue_summary(data))[1]
 
 
-def test_a_token_leaked_through_queue_settings_is_still_urgent() -> None:
+def test_a_token_leaked_through_queue_or_delivery_history_is_still_urgent() -> None:
     data = dataset(
         ("merge_queue_events", 1001, "permission"), ("merge_queue_configuration", None, "credential_in_response")
     )
@@ -251,3 +254,27 @@ def test_a_token_leaked_through_queue_settings_is_still_urgent() -> None:
         row for row in cast(list[dict[str, object]], data["collection_status"]) if row["pr_id"] is None
     ]
     assert "Revoke the token" in describe_queue(queue_summary(data))[-1]
+    delivery = dataset(("deployments", None, "permission"), ("trunk_updates", None, "credential_in_response"))
+    delivery["ci_observations"] = []
+    assert "Revoke the token" in describe_delivery(delivery_summary(delivery))[-1]
+
+
+@pytest.mark.parametrize(
+    "status,updates,expected",
+    [
+        ("complete", ["pr_merge"], "complete"),
+        # A new branch can bring commits that no pull request holds, and GitHub names only the last one.
+        ("complete", ["branch_creation", "pr_merge"], "partial"),
+        ("partial", ["pr_merge"], "partial"),
+        ("partial", [], "unavailable"),
+    ],
+)
+def test_direct_commits_are_ruled_out_only_by_complete_updates_from_pull_requests(
+    status: str, updates: list[str], expected: str
+) -> None:
+    data: dict[str, object] = {
+        "collection_status": [{"kind": "trunk_updates", "status": status, "reason": None}],
+        "trunk_updates": [{"update": update} for update in updates],
+        "ci_observations": [],
+    }
+    assert delivery_summary(data)["direct_mainline"] == {"status": expected, "pushes": 0}
