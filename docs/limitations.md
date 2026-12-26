@@ -1107,9 +1107,45 @@ integrating or is still open gives no sample.
 | `branch_lifetime_*` | Seconds from the opening of the batch until it integrates: its age, plus verification, rework, blocking review and all waiting. | `no_integrated_batches`; with `direct_to_trunk`, always `no_pull_request_branch` |
 | `open_batches_end` | Batches that are still open at the horizon, in packaging, verification, rework, review or a merge queue. | - |
 
+The third group describes blocking review, and also exists only with an integration policy. It counts
+batches and their reviews, not increments.
+
+| Measure | What it covers |
+| --- | --- |
+| `blocking_review_queue_peak` | The most batches that wait for a blocking review at one time in the window, settled after all events at that time. A wait that takes no time does not count. |
+| `blocking_review_queue_time_average` | The number of waiting batches averaged over the whole window. A wait that crosses an edge of the window counts with its part inside. |
+| `completed_blocking_reviews` | Blocking reviews that complete in the window with an approval or requested changes, whenever the batch became ready. First and repeat reviews each count once, whatever the size of the batch. |
+| `blocking_reviews_requesting_changes` | Those of the `completed_blocking_reviews` in which at least one increment requests changes. |
+
+- **When a batch waits.** It waits from the moment it needs a blocking review until a reviewer starts it.
+  With `direct_verification`, that moment is a passed verification. With `merge_queue`, it is the closing of the
+  batch, or the end of a rework or conflict delay. Each repeat review is a new wait: after requested changes, a
+  conflict, or an ejection from the merge queue for a failing increment. A batch that nobody can review waits
+  until the horizon, unless all its increments leave.
+- **When it does not wait.** A batch in packaging, verification, a retry, rework, a conflict delay or the merge
+  queue does not count, nor does one that bypasses its review. A review that pauses because its reviewer is off
+  duty has started, so its batch does not count either.
+- **Increments that leave.** While others remain, the batch keeps its place and still counts as one. When the
+  last one leaves, the wait ends at that moment. If the last one leaves during a review, the review ends without
+  a result: it is not completed, and the batch was not waiting. An increment whose deadline is the moment its
+  review would end leaves first.
+- **Unfinished work.** A wait at the horizon counts up to it. A review that is unfinished at the horizon, or
+  would end exactly there, is not completed.
+- **Undefined.** All four have the reason `reviewed_after_integration` with `continuous_post_integration_review`,
+  and `every_review_bypassed` with a bypass whose eligible fraction is one and audit fraction zero. Every other
+  bypass allows a blocking review, so a run in which no batch happened to need one has zeros. Without
+  any reviewer on duty, zero blocking reviews complete, while the batches that need one wait.
+
+With the packaging `one_increment_per_batch`, `direct_verification`, no friction and no bypass that removes every
+review, the first two and the last equal `all_work.queue_peak`, `all_work.queue_time_average` and
+`all_work.requested_changes` of the same pull requests without a merge queue, apart from the
+[documented differences](#differences-from-pull-request-runs). The batches in this
+queue have not integrated yet. [`post_integration_review.waiting_items_*`](#measures-of-review-after-integration)
+counts batches that have.
+
 If the increment that opened a batch leaves while others remain, age and lifetime still count from
-its readiness. A pull-request run gives the reason `no_integration_policy` for this group, and a
-truncated run gives `engine_truncated` for every measure. A count of zero means that
+its readiness. A pull-request run gives the reason `no_integration_policy` for the second and third
+group, and a truncated run gives `engine_truncated` for every measure. A count of zero means that
 nothing of that kind happened in the window. A time of zero is a measured value, such as the age of a
 batch that closes with its first increment.
 
@@ -1161,8 +1197,9 @@ demands its effort when it is created.
 - **Faster integration here does not remove the review.** Each batch still needs its one review. Rework
   and repeat reviews after a finding are left out, so the demanded effort can be lower than with blocking
   review. Read `ready_to_integration_*` beside `review_debt_end`.
-- **`waiting_items_*` count items after integration.** They are not a queue of batches that wait for a
-  blocking review, nor one of pull requests, and are never compared with either.
+- **`waiting_items_*` count items after integration.** They are not the queue of batches that wait for a
+  blocking review, which is `integration.blocking_review_queue_*`, nor one of pull requests, and are never
+  compared with either.
 - The measures do not show that unreviewed work is safe, or that a finding is a defect.
 
 ### Friction measures
@@ -1261,8 +1298,14 @@ Each comparison saves paired deltas. A run with an integration policy, on either
 - **Branch lifetime** (`branch_lifetime_median`). It compares only two runs with an integration
   policy other than `direct_to_trunk`. A pull-request run and `direct_to_trunk` do not have it.
 
+The four measures of blocking review (`blocking_review_queue_*`, `completed_blocking_reviews` and
+`blocking_reviews_requesting_changes`) have no paired deltas. They count batches or reviews of batches, so
+their unit changes with the packaging: a queue of four batches can hold more work than one of eight. A
+pull-request run has its own queue and gives `no_integration_policy`. Compare reviewer time and the time
+from ready to integration instead.
+
 The [measures of review after integration](#measures-of-review-after-integration) have no paired
-deltas. The report shows them for each run, and lists the review debt of the runs again beside the
+deltas either. The report shows them for each run, and lists the review debt of the runs again beside the
 comparisons.
 
 Two runs that both have a [pipeline](#pipeline-measures) also compare these. If either has none, the pair

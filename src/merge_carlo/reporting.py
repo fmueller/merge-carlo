@@ -910,6 +910,16 @@ def _reviewed_after(summary: Summary) -> set[str]:
     return {item.scenario for item in summary.integration_policies if item.review != "blocking_review"}
 
 
+def _reviewed_before(summary: Summary) -> set[str]:
+    """Return the scenarios in which a batch can get a blocking review."""
+    return {
+        item.scenario
+        for item in summary.integration_policies
+        if item.review == "blocking_review"
+        and item.bypass != ReviewBypassSettings(eligible_fraction=1, audit_fraction=0)
+    }
+
+
 def _bypassing(summary: Summary) -> set[str]:
     return {item.scenario for item in summary.integration_policies if item.bypass is not None}
 
@@ -929,6 +939,7 @@ def _integration(summary: Summary) -> str:
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
     runs = list(dict.fromkeys((row.assumption, row.scenario) for row in summary.rows))
     batch_runs = [run for run in runs if run[1] in _batched(summary)]
+    reviewed_before = _reviewed_before(summary)
     gate = "gate, merge queue, " if _queued_batches(summary) else ""
     friction = ", friction" if any(item.friction for item in summary.integration_policies) else ""
 
@@ -1017,6 +1028,27 @@ def _integration(summary: Summary) -> str:
             ("Branch lifetime, median", "integration.branch_lifetime_median"),
             ("Branch lifetime, p95", "integration.branch_lifetime_p95"),
             ("Batches open at the end", "integration.open_batches_end"),
+        )
+        + (
+            "\n\nThe next table counts batches and their blocking reviews. A batch waits from the moment it needs a "
+            "blocking review until a reviewer starts it, all its increments leave or the window ends, and again before "
+            "each repeat review. A batch in verification, rework, a conflict delay or a merge queue does not wait "
+            "here, nor does one whose review pauses while its reviewer is off duty. Waiting batches have not "
+            "integrated, unlike items that wait for a review after integration. The time average covers the whole "
+            "window, and the peak leaves out waits that take no time. Completed reviews end in the window with an "
+            "approval or requested changes, and each counts once, however many increments it covers. Batches of "
+            "another size are another unit, so do not subtract these counts from those of a run that packages "
+            "differently, or from the review queue of pull requests. Scenarios that review only after integration, or "
+            "whose bypass has eligible 1 and audited 0, have no such queue and are left out.\n\n"
+            + table(
+                [run for run in batch_runs if run[1] in reviewed_before],
+                ("Batches waiting, time average", "integration.blocking_review_queue_time_average"),
+                ("Batches waiting, peak", "integration.blocking_review_queue_peak"),
+                ("Blocking reviews completed", "integration.completed_blocking_reviews"),
+                ("Reviews requesting changes", "integration.blocking_reviews_requesting_changes"),
+            )
+            if reviewed_before
+            else ""
         )
         + "\n\nReviewer service has the same meaning as for pull requests. The effort of a batch is the sum over its "
         "increments at every visit. All columns except utilization are in seconds.\n\n"

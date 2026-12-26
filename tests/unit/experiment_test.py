@@ -2123,6 +2123,22 @@ def test_review_after_integration_and_bypass_are_saved_and_reported(tmp_path: Pa
     assert medians("audited", "integration", "bypassed_increments") == [0]
     assert medians("bypass", "review_service", "demanded_seconds", "consumed_seconds") == [0, 0]
     assert rows["continuous", "integration.bypassed_increments"]["undefined_reasons"] == {"no_review_bypass": 2}
+    # The first review of each batch requests changes, and the second approves. The second review of the first batch
+    # and both of the next two complete in the window, and nothing waits in it. Without duty, two batches wait all
+    # day, one from 90600 and one for the last 200 seconds.
+    reviews = (
+        *("blocking_review_queue_peak", "blocking_review_queue_time_average"),
+        *("completed_blocking_reviews", "blocking_reviews_requesting_changes"),
+    )
+    for scenario in ("blocking", "audited"):
+        assert medians(scenario, "integration", *reviews) == [0, 0, 5, 2]
+    assert medians("baseline", "all_work", "queue_peak", "queue_time_average", "requested_changes") == [0, 0, 2]
+    assert medians("stuck", "integration", *reviews) == [4, pytest.approx(255_200 / 86_400), 0, 0]
+    for scenario, reason in (
+        *(("baseline", "no_integration_policy"), ("bypass", "every_review_bypassed")),
+        *(("continuous", "reviewed_after_integration"), ("nobody", "reviewed_after_integration")),
+    ):
+        assert all(rows[scenario, f"integration.{name}"]["undefined_reasons"] == {reason: 2} for name in reviews)
     # Runs without review after integration have none of its measures, and say so.
     for scenario in ("baseline", "bypass"):
         found = [
@@ -2163,6 +2179,10 @@ def test_review_after_integration_and_bypass_are_saved_and_reported(tmp_path: Pa
     assert "no human review is scheduled for" in policies
     assert "With the same packaging, review and bypass they give the same results." in policies
     assert "Integrated work can still wait for its review" in policies
+    assert "| base | stuck | 2.9537 [2.9537, 2.9537] | 4 [4, 4] | 0 [0, 0] | 0 [0, 0] |" in policies
+    assert "| base | audited | 0 [0, 0] | 0 [0, 0] | 5 [5, 5] | 2 [2, 2] |" in policies
+    # The table of blocking review leaves out runs without one instead of showing nulls.
+    assert "every_review_bypassed" not in policies and "reviewed_after_integration" not in policies
     limits = next(part for name, part in sections.items() if name.startswith("Interpretation"))
     assert "a batch reaches trunk before its one review" in limits
     assert "a batch gets no human review if every increment in it is eligible and none is audited" in limits

@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-26T04:10:04Z"
+updated_at: "2026-12-26T05:51:18Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -12,7 +12,7 @@ blockers:
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
     - 'T-117-finish-weekly-mutation-run: Needs the maintainer to choose the remedy: split the run, faster tests, a stack depth limit, or a mutmut release.'
 next_action: Resolve blocker on T-117-finish-weekly-mutation-run
-last_verification_result: pass for T-109-say-what-an-incomplete-collection-is-missing at 2026-12-26T04:10:04Z
+last_verification_result: pass for T-110-save-review-queue-length-of-batch-runs at 2026-12-26T05:51:18Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -41,7 +41,7 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-109-say-what-an-incomplete-collection-is-missing at 2026-12-26T04:10:04Z
+- pass for T-110-save-review-queue-length-of-batch-runs at 2026-12-26T05:51:18Z
 
 ## Next Action
 
@@ -57,8 +57,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 23
+- todo: 22
 - in_progress: 0
-- completed: 92
+- completed: 93
 - blocked: 4
 - cancelled: 0

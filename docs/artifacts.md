@@ -161,7 +161,13 @@ that do not match the scenarios whose `unit` is `batch`.
 A scenario with review after integration adds the [measures of that
 review](limitations.md#measures-of-review-after-integration) to the report, and the limitation
 `post_integration_remediation_not_modeled` marks its bundle. Every other run that is not
-truncated has the reason `no_post_integration_review` in each `post_integration_review.*` row. `integration.bypassed_increments`
+truncated has the reason `no_post_integration_review` in each `post_integration_review.*` row.
+
+The rows about blocking review, `integration.blocking_review_queue_*`, `integration.completed_blocking_reviews`
+and `integration.blocking_reviews_requesting_changes`, have the reason `reviewed_after_integration` in a run
+with review after integration, and `every_review_bypassed` in one whose bypass has an eligible fraction of one
+and an audit fraction of zero, unless the run was truncated. The report leaves scenarios with these settings out
+of its table of blocking reviews. `integration.bypassed_increments`
 has the reason `no_review_bypass` in a batch run without a bypass, and
 `integration.branch_lifetime_*` the reason `no_pull_request_branch` with `direct_to_trunk`. In
 `resolved-scenarios.json`, the bypass of a scenario with an integration policy is in
@@ -227,10 +233,10 @@ files larger than 16 MiB. It does not authenticate who produced an artifact.
 
 `report` reads a `summary.json` of at most 16 MiB, so `simulate` refuses a run before
 it starts when its summary could be larger. With default comparisons and at most 1,000
-replications, 180 pairs of assumption set and scenario fit when all names have 10 ASCII
-characters, and 165 when they have 30, counting the baseline as a scenario. More
+replications, 175 pairs of assumption set and scenario fit when all names have 10 ASCII
+characters, and 160 when they have 30, counting the baseline as a scenario. More
 replications, and scenarios with an integration policy, pipeline or friction curves, lower
-this by a few pairs. Longer names lower it further, to about 130 pairs with 100
+this by a few pairs. Longer names lower it further, to about 125 pairs with 100
 characters. The check assumes the longest possible numbers and reasons, so it also refuses
 some runs that would have fitted. Version 0.1.1 had no such check: it accepted 1,000
 scenarios, but could finish a run and then fail without saving anything.
@@ -276,7 +282,7 @@ changes.
 5. New measurements and labels are saved in every run, whether or not the user
    declared anything new.
 
-Eight changes show how to apply this:
+Nine changes show how to apply this:
 
 - Overrides by origin: without an assumptions file, save nothing. With one,
   `origin_overrides` in `resolved-scenarios.json` holds the resolved probabilities
@@ -310,6 +316,10 @@ Eight changes show how to apply this:
 - Merge queue for batches: leave `merge_queue` out of `integration` in `resolved-scenarios.json` and its log out of a
   trace when the scenario declares none. In `summary.json`, the measures and settings of queues already exist, so only
   reason codes are new. The `unit` and `gate` of a run say what an entry is.
+- Blocking review of batches: this adds measurements and no input, so only the metric rows and
+  `batch_metrics.integration` change. In `summary.json`, always save the measures, with a reason in a run
+  whose settings rule out blocking review of batches. Older files with blocking review of batches had such a
+  queue but did not measure it, so their report shows `not_recorded`.
 
 The v0.1.1 test in `tests/unit/experiment_test.py` checks this for a run without new
 inputs, and checks that every measurement v0.1.1 saved still has the same value. Its

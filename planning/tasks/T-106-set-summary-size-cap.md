@@ -61,3 +61,9 @@ updated_at: "2026-12-24T14:15:28Z"
 - T-097 left the cap alone and restated the limits so that they hold: 180 pairs with 10 ASCII characters and 165 with 30, at up
   to 1,000 replications. Every even split into sets and scenarios fits. Longer names cost more: about 130 pairs with 100
   characters. Characters outside ASCII are escaped, so they count several times.
+- After T-110 the cap allows 175 pairs with 10 ASCII characters and 160 with 30, at up to 1,000 replications. Every even split
+  into sets and scenarios up to these totals fits with plain scenarios or an integration policy with default settings. For one
+  set, the limits are 176 and 163, or 173 and 160 if every scenario has a queue of batches, a pipeline and curves. Measured
+  with 2 to 20 sets: 160 to 176 and 156 to 162. The low values come from many sets, where one more scenario adds many pairs.
+  With 100 characters it is 127 to 129 for one set, and 120 to 130 for 2 to 20 sets. T-110 saves four new rows in every run
+  and no paired delta. No test pins these numbers.
