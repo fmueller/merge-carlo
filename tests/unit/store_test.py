@@ -17,8 +17,8 @@ from merge_carlo import store as store_module
 from merge_carlo.inspection import InspectionError, read_dataset
 from merge_carlo.store import (
     Batch,
+    DatasetVersionError,
     Manifest,
-    OutdatedDatasetError,
     ProjectedStore,
     StoreError,
     WorkspaceKey,
@@ -68,6 +68,12 @@ def test_migration_reopen_foreign_keys_and_future_version(tmp_path: Path, key: W
         db.execute("INSERT INTO schema_migrations VALUES (3)")
     with pytest.raises(StoreError, match="unsupported schema"):
         ProjectedStore(path, key)
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO schema_migrations VALUES (4)")
+    with pytest.raises(DatasetVersionError, match="newer version .* upgrade merge-carlo$"):
+        ProjectedStore(path, key)
+    with pytest.raises(DatasetVersionError, match="newer version .* upgrade merge-carlo$"):
+        read_dataset(path)
 
 
 def test_existing_only_reopen_uses_an_explicit_uri_and_never_creates_missing_store(
@@ -615,7 +621,7 @@ def test_a_development_file_without_collection_scopes_is_refused_when_opened(tmp
         store.save(manifest(), [Batch("ci_observations", [ci_record(scope="trunk")], scope="trunk")])
     with sqlite3.connect(path) as db:
         db.execute("ALTER TABLE collection_status RENAME COLUMN scope TO other")
-    with pytest.raises(OutdatedDatasetError, match="collect it again into a new directory"):
+    with pytest.raises(DatasetVersionError, match="collect it again into a new directory"):
         ProjectedStore(path, key, existing_only=True)
-    with pytest.raises(OutdatedDatasetError, match="collect it again into a new directory"):
+    with pytest.raises(DatasetVersionError, match="collect it again into a new directory"):
         read_dataset(path)

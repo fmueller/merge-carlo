@@ -49,7 +49,8 @@ record](#ci-records) with a source, of a CI collection with a scope, or of
 the same. The first save of [delivery history](#delivery-records) raises it to 3, which only adds
 tables, so a file of schema 2 opens as it is. The file keeps its schema when the records are removed,
 and earlier versions of merge-carlo refuse it. A schema 2 file of a development version before the
-merge queue data is refused too, and the message says to collect it again. Each connection enables foreign keys and
+merge queue data is refused too, and the message says to collect it again. A file of a newer schema is
+refused with the advice to upgrade merge-carlo. Each connection enables foreign keys and
 checks existing references. Child observations refer to the PR within their extraction; only
 CI records may have none.
 SQL binds all values; interpolated table names come only from source constants.

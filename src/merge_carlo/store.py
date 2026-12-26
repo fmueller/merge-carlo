@@ -38,8 +38,8 @@ class StoreError(ValueError):
     """Static diagnostics, never raw input or underlying database errors."""
 
 
-class OutdatedDatasetError(StoreError):
-    """A development version wrote the file in a form that no release ever used."""
+class DatasetVersionError(StoreError):
+    """Another version wrote the file in a form this one cannot read. The message says what to do."""
 
 
 class WorkspaceKey:
@@ -471,11 +471,15 @@ def schema_version(db: sqlite3.Connection) -> int:
     return cast(int, db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
 
 
-def refuse_outdated(db: sqlite3.Connection) -> None:
-    """Refuse a schema 2 file from before collection scopes were stored."""
+def refuse_other_versions(db: sqlite3.Connection, versions: list[tuple[int]]) -> None:
+    """Refuse a file of a newer schema, and a schema 2 file from before collection scopes were stored."""
+    if versions and versions[-1] > SUPPORTED_VERSIONS[-1][-1]:
+        raise DatasetVersionError(
+            "a newer version of merge-carlo wrote this dataset and this version cannot read it; upgrade merge-carlo"
+        )
     scope = db.execute("SELECT 1 FROM pragma_table_info('collection_status') WHERE name = 'scope'").fetchone()
-    if schema_version(db) == 2 and scope is None:
-        raise OutdatedDatasetError(
+    if versions == SUPPORTED_VERSIONS[1] and scope is None:
+        raise DatasetVersionError(
             "a development version of merge-carlo wrote this dataset and this version cannot read it; "
             "collect it again into a new directory"
         )
@@ -633,6 +637,8 @@ class ProjectedStore:
             versions = self._db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
             if existing_only and not versions:
                 raise StoreError("existing projected store required")
+            # Now, not after a collection.
+            refuse_other_versions(self._db, versions)
             if versions and versions not in SUPPORTED_VERSIONS:
                 raise StoreError("unsupported schema")
             if not versions:
@@ -644,8 +650,6 @@ class ProjectedStore:
                 raise StoreError("workspace key mismatch")
             if self._db.execute("PRAGMA foreign_key_check").fetchall():
                 raise StoreError("foreign key violation")
-            # Now, not after a collection.
-            refuse_outdated(self._db)
             self._db.execute("COMMIT")
         except BaseException as error:
             self._db.close()

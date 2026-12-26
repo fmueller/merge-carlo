@@ -35,7 +35,7 @@ from merge_carlo.features import IncompleteCollectionError, build_features
 from merge_carlo.github import GitHubTransport, TransportLimits
 from merge_carlo.holdout import prepare_holdout, read_assumptions, read_coverage, read_human_reviewers
 from merge_carlo.inspection import ExtractionError, InspectionError, read_dataset, write_inspection
-from merge_carlo.store import OutdatedDatasetError, ProjectedStore, StoreError, WorkspaceKey, dataset_content_hash
+from merge_carlo.store import DatasetVersionError, ProjectedStore, StoreError, WorkspaceKey, dataset_content_hash
 from merge_carlo.validation import load_validation_evidence, run_validation, write_validation
 
 
@@ -270,7 +270,7 @@ def collect(
             # A committed incomplete marker or any resumed extraction survives.
             if discard_empty:
                 (out / "dataset.sqlite").unlink()
-    except OutdatedDatasetError as exc:
+    except DatasetVersionError as exc:
         _emit(ctx, f"Cannot collect: {exc}.", 2)
         raise typer.Exit(code=2) from None
     except (SourceError, OSError):
@@ -305,7 +305,7 @@ def inspect(
     """Report dataset coverage, quality and content hash without the private workspace key."""
     try:
         inspected = write_inspection(dataset, out, extraction)
-    except (ExtractionError, OutdatedDatasetError) as exc:
+    except (ExtractionError, DatasetVersionError) as exc:
         _emit(ctx, f"Cannot inspect: {exc}.", 2)
         raise typer.Exit(code=2) from None
     except (InspectionError, OSError):

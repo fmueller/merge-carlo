@@ -448,10 +448,14 @@ def test_collect_cli_and_resume(runner: CliRunner, tmp_path: Path, monkeypatch: 
         db.execute("ALTER TABLE collection_status RENAME COLUMN scope TO other")
     db.close()
     inspect = ["inspect", "--dataset", str(dataset), "--out", str(tmp_path / "report")]
-    for command in ([*args, "--resume"], inspect):
-        outdated = runner.invoke(app, command)
-        assert outdated.exit_code == 2
-        assert "collect it again into a new directory." in " ".join(outdated.output.split())
+    for advice in ("collect it again into a new directory.", "upgrade merge-carlo."):
+        for command in ([*args, "--resume"], inspect):
+            refused = runner.invoke(app, command)
+            assert refused.exit_code == 2
+            assert advice in " ".join(refused.output.split())
+        with sqlite3.connect(dataset) as db:
+            db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (99)")
+        db.close()
     (tmp_path / "out" / "unrelated").write_text("KEEP")
     assert runner.invoke(app, [*args, "--resume"]).exit_code == 2
     assert (tmp_path / "out" / "unrelated").read_text() == "KEEP"
