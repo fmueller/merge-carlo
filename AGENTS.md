@@ -65,8 +65,8 @@ Guidance for coding agents working in the merge-carlo repository.
   It mutates only the source modules a change touched, so the per-change loop
   stays cheap.
 - Full mutation gate: `mise run test:mutate:gate`; run it deliberately, while CI
-  runs it weekly and on manual dispatch. It mutates every module and costs
-  roughly the test suite once per mutant.
+  runs it weekly and on manual dispatch as ten parallel parts. It mutates every
+  module and costs roughly the test suite once per mutant.
 - Run the CLI: `uv run merge-carlo --help`.
 
 Always run ruff, mypy, and pytest at the end of a task and fix what they report.

@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-26T10:48:08Z"
+updated_at: "2026-12-26T12:00:27Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,8 +10,8 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
-next_action: 'Start task T-117-finish-weekly-mutation-run: Get the weekly mutation run to finish'
-last_verification_result: pass for T-081-compare-trunk-based-integration-scenarios-in-saved at 2026-12-26T10:48:08Z
+next_action: Resolve blocker on T-102-adopt-mutmut-decorated-functions
+last_verification_result: pass for T-117-finish-weekly-mutation-run at 2026-12-26T12:00:27Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -39,11 +39,11 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-081-compare-trunk-based-integration-scenarios-in-saved at 2026-12-26T10:48:08Z
+- pass for T-117-finish-weekly-mutation-run at 2026-12-26T12:00:27Z
 
 ## Next Action
 
-- Start task T-117-finish-weekly-mutation-run: Get the weekly mutation run to finish
+- Resolve blocker on T-102-adopt-mutmut-decorated-functions
 
 ## Relevant Artifacts
 
@@ -55,8 +55,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 21
+- todo: 20
 - in_progress: 0
-- completed: 96
+- completed: 97
 - blocked: 3
 - cancelled: 0

@@ -3,6 +3,9 @@ name: Mutation tests
 # mutmut re-runs the unit suite once per mutant, so the full gate runs weekly and
 # on demand rather than on every pull request. Use `mise run test:mutate` for a
 # differential local run against the modules a change touched.
+#
+# One runner is not expected to finish every mutant in time, so ten jobs share them
+# and a last job enforces the floor on the combined results.
 on:
   schedule:
     - cron: '0 3 * * 1'
@@ -16,10 +19,16 @@ permissions:
   contents: read
 
 jobs:
+  # Part N runs the mutants whose number ends in N. Each mutant has one last digit,
+  # so ten parts cover every mutant exactly once without a list to maintain.
   mutation-tests:
-    name: Mutation Gate
+    name: Mutation Tests (part ${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -34,41 +43,82 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --dev
 
-      # A surviving mutant must not lose the report. The floor is enforced in a
-      # later step from the statuses this run records, never by a second run.
+      # Stopped before the job limit, so that the results so far are still uploaded.
       - name: Run mutation tests
         id: mutation
-        continue-on-error: true
-        run: uv run mutmut run
+        timeout-minutes: 165
+        run: uv run mutmut run "*__mutmut_*${{ matrix.part }}"
 
       - name: Collect results
+        if: always()
         run: |
-          uv run mutmut results --all true > mutation-results.txt
-          uv run mutmut export-cicd-stats
+          uv run mutmut results --all true > mutation-part-${{ matrix.part }}.txt
+          echo "${{ steps.mutation.outcome }}" > mutation-part-${{ matrix.part }}.outcome
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: mutation-part-${{ matrix.part }}
+          path: mutation-part-${{ matrix.part }}.*
+          if-no-files-found: error
+
+  mutation-gate:
+    name: Mutation Gate
+    needs: mutation-tests
+    # A failed or stopped part must fail this job, not skip it.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Download the results of every part
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: mutation-part-*
+          path: mutation-parts
+          merge-multiple: true
+
+      # Fails if the parts are not one complete run. The later steps still report
+      # the scores that exist.
+      - name: Combine the parts
+        if: always()
+        run: |
+          status=0
+          bash scripts/combine-mutation-parts.sh mutation-parts \
+            > mutation-results.txt 2> mutation-problems.txt || status=$?
+          cat mutation-problems.txt >&2
+          exit "$status"
 
       - name: Summarize
+        if: always()
         run: |
           {
             printf '## Mutation testing\n\n'
-            if [ -f mutants/mutmut-cicd-stats.json ]; then
-              printf '| Outcome | Count |\n| --- | --- |\n'
-              jq -r 'to_entries[] | "| \(.key) | \(.value) |"' mutants/mutmut-cicd-stats.json
-            else
-              printf 'No stats file was produced. See the job log.\n'
+            if [ -s mutation-problems.txt ]; then
+              printf '**Incomplete run**\n\n```\n'
+              cat mutation-problems.txt
+              printf '```\n\n'
             fi
+            printf '| Outcome | Count |\n| --- | --- |\n'
+            sed 's/^.*: //' mutation-results.txt | sort | uniq -c |
+              awk '{ n = $1; $1 = ""; print "|" $0 " | " n " |" }'
             printf '\n### Per-module efficacy\n\n```\n'
-            bash scripts/check-mutation-floor.sh < mutation-results.txt || true
+            bash scripts/check-mutation-floor.sh < mutation-results.txt 2>&1 || true
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload results
+      - name: Upload combined results
+        if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: mutation-results
           path: |
             mutation-results.txt
-            mutants/mutmut-cicd-stats.json
+            mutation-problems.txt
           if-no-files-found: warn
 
       - name: Enforce the per-module efficacy floor
+        if: always()
         run: bash scripts/check-mutation-floor.sh < mutation-results.txt

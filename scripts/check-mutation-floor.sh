@@ -12,6 +12,11 @@
 # evidence, which is the same answer this project gives anywhere else the
 # evidence does not support a conclusion.
 #
+# A module with a mutant that was never run has no verdict either, whatever its
+# score. A mutant without a covering test was considered and counts as not killed.
+# Exits with 1 if a module is below the floor. Incomplete results exit with 2, even
+# if a module is also weak, so that a stopped run does not look like a weak score.
+#
 # Reads `mutmut results --all true` on stdin, or runs it when given no input.
 # Repeat --module with exact module names to limit differential verdicts.
 set -euo pipefail
@@ -117,25 +122,24 @@ printf '%s\n' "$results" | awk -v floor="$floor" -v min_mutants="$min_mutants" -
       }
     }
 
-    failed = 0
     for (i = 1; i <= n; i++) {
       module = modules[i]
       k = killed[module] + 0
       t = total[module]
       if (t == 0) {
         printf "check-mutation-floor: missing results: %s\n", module > "/dev/stderr"
-        failed = 1
+        incomplete = 1
         continue
       }
       efficacy = 100 * k / t
-      if (count && unexecuted[module]) {
+      if (unexecuted[module]) {
         printf "  %-40s %3d/%-3d  %5.1f%%  unexecuted mutants (%d)\n", module, k, t, efficacy, unexecuted[module]
-        failed = 1
+        incomplete = 1
       } else if (t < min_mutants) {
         printf "  %-40s %3d/%-3d  %5.1f%%  insufficient evidence (%d mutants, floor needs %d)\n", module, k, t, efficacy, t, min_mutants
       } else if (efficacy + 0.0000001 < floor) {
         printf "  %-40s %3d/%-3d  %5.1f%%  BELOW FLOOR %d%%\n", module, k, t, efficacy, floor
-        failed = 1
+        weak = 1
       } else {
         printf "  %-40s %3d/%-3d  %5.1f%%  ok\n", module, k, t, efficacy
       }
@@ -145,10 +149,13 @@ printf '%s\n' "$results" | awk -v floor="$floor" -v min_mutants="$min_mutants" -
     print "  Scores cover only functions with mutants. Decorated functions (@property, validators, CLI commands)"
     print "  and module- or class-level code are not mutated; see docs/mutation-policy.md."
 
-    if (failed) {
-      print "check-mutation-floor: missing execution or a module is below the mutation efficacy floor" > "/dev/stderr"
-      exit 1
+    if (weak) {
+      print "check-mutation-floor: a module is below the mutation efficacy floor" > "/dev/stderr"
     }
-    exit 0
+    if (incomplete) {
+      print "check-mutation-floor: the results are incomplete, so this run gives no full verdict" > "/dev/stderr"
+      exit 2
+    }
+    exit weak
   }
 '

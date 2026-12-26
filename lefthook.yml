@@ -42,6 +42,9 @@ pre-commit:
     mutation-floor-checker:
       glob: "{lefthook.yml,scripts/check-mutation-floor.sh,scripts/check-mutation-floor-test.sh}"
       run: bash scripts/check-mutation-floor-test.sh
+    mutation-part-checker:
+      glob: "{lefthook.yml,scripts/combine-mutation-parts.sh,scripts/combine-mutation-parts-test.sh}"
+      run: bash scripts/combine-mutation-parts-test.sh
 
 commit-msg:
   commands:

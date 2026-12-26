@@ -45,6 +45,16 @@ assert_reports() {
   fi
 }
 
+assert_status() {
+  local name="$1"
+  local expected="$2"
+  local results="$3"
+  shift 3
+  local status=0
+  printf '%s\n' "$results" | bash "$checker" "$@" >/dev/null 2>&1 || status=$?
+  [ "$status" -eq "$expected" ] || fail "$name exited with $status instead of $expected"
+}
+
 # Ten mutants, seven killed: exactly on the v0.1.0 70% floor.
 at_floor=""
 for i in 1 2 3 4 5 6 7; do
@@ -140,7 +150,18 @@ assert_rejects missing-selected "$strong" "missing results: merge_carlo.absent" 
 assert_rejects missing-second-selected "$strong" "missing results: merge_carlo.absent" --module merge_carlo.engine --module merge_carlo.absent
 assert_rejects incomplete-selected "${at_floor/survived/not checked}" "unexecuted mutants" --module merge_carlo.engine
 assert_rejects small-incomplete-selected "merge_carlo.engine.x__run__mutmut_1: not checked" "unexecuted mutants" --module merge_carlo.engine
-assert_rejects full-retains-unrelated "$at_floor"$'\n'"$unrelated" "below the mutation efficacy floor"
+# A full run holds every module to the same rule. A module it did not finish has
+# no verdict, and its status differs from that of a weak score.
+assert_rejects full-retains-unrelated "$at_floor"$'\n'"$unrelated" "unexecuted mutants (10)"
+assert_status weak-score 1 "$below_floor"
+assert_status incomplete-run 2 "${strong/killed/not checked}"
+assert_status incomplete-run-with-weak-module 2 "$mixed"$'\n'"$unrelated"
+assert_status weak-selected 1 "$mixed" --module merge_carlo.engine
+assert_status incomplete-selected 2 "${at_floor/survived/not checked}" --module merge_carlo.engine
+assert_status missing-selected 2 "$strong" --module merge_carlo.absent
+# A mutant that no test covers has a result: it counts as not killed.
+assert_accepts untested-at-floor "${at_floor//survived/no tests}"
+assert_rejects untested-below-floor "${below_floor//survived/no tests}" "BELOW FLOOR 70%"
 class_unexecuted="${mangled_methods/survived/not checked}"
 assert_reports mangled-methods-unexecuted-count "$class_unexecuted" "8/10"
 assert_rejects mangled-methods-unexecuted-scoped "$class_unexecuted" "unexecuted mutants (1)" --module merge_carlo.runner
