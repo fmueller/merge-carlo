@@ -172,7 +172,9 @@ GitHub branch protection.
 Reopened pull requests and repeated draft/ready lifecycles are excluded from the
 mechanistic-fit cohort unless their lifecycle is unambiguous; they remain in
 dataset totals with the excluded fraction shown. Held-out replay arrivals and
-their delay benchmark keep them, because dropping them would select by outcome.
+their delay benchmark keep them, because dropping them would select by outcome. Both
+still leave out work that closed before it became ready and was not reopened before the
+end of its interval. See [split semantics](validation.md#split-semantics).
 
 ## Attribution
 

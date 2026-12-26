@@ -213,7 +213,12 @@ def as_of(
     before the instant keeps that time, because nothing shows what followed it. Its
     reviews were fetched after it, so its observation time stands for theirs too,
     even for a review submitted in between.
+
+    Work closed before the analysis start was collected only because it was reopened
+    at or after the instant. It gets no attribution row, so it is neither fitted
+    nor in the attribution counts.
     """
+    analysis_start = _timestamp(cast(dict[str, object], data["manifest"])["analysis_start"])
     pulls = {cast(int, row["id"]): row for row in _rows(data, "pull_requests") if is_before(row["created_at"], instant)}
     events = [
         row
@@ -244,7 +249,7 @@ def as_of(
             "observed_at": observed_at[pr_id],
         }
         known.append(pull)
-        if pr_id not in declared:
+        if pr_id not in declared or is_before(pull["closed_at"], analysis_start):
             continue
         attribution = resolve_attribution(pull, pull_events, config, lifecycle_complete=pr_id in complete)
         draft_changes = lifecycle_changes(pull_events, "ready_for_review", "converted_to_draft")
@@ -411,10 +416,6 @@ def build_features(
     with_late_reviews = {row["pr_id"] for row in _rows(data, "reviews") if _late_snapshot(row, cutoff)}
     if earlier & (with_late_reviews | {row["id"] for row in late}):
         data = as_of(data, cutoff, readiness_policy)
-        # Work closed before the interval was collected only because it was reopened after the cutoff.
-        # Without its attribution row it is neither built nor counted below.
-        revived = {row["id"] for row in _rows(data, "pull_requests") if is_before(row["closed_at"], analysis_start)}
-        data["derived_features"] = [row for row in _rows(data, "derived_features") if row["pr_id"] not in revived]
         rebuilt_history = count_attributions(data)
     else:
         # Every review used below was observed by the cutoff, so its dismissal was known by then.

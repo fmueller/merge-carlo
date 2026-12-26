@@ -90,7 +90,9 @@ or does not retain:
 If the fitting interval holds no usable pull request, the command exits with code 2 and
 writes nothing. The Python function `prepare_holdout` raises a `ValueError` instead. Usable means
 what it means for `calibrate`: at the cutoff, readiness and author are known, and the pull
-request was neither reopened nor taken through a repeated draft cycle. The message counts
+request was neither reopened nor taken through a repeated draft cycle. Work closed before
+the analysis start and reopened only at or after the cutoff is neither usable nor counted.
+The message counts
 the pull requests that became ready in the interval, or were created in it with unknown
 readiness, and their lifecycle exclusions. A missing author is not one of these. `calibrate`
 also counts older pull requests, so its numbers can be higher, and it can still accept a
@@ -105,7 +107,8 @@ which removes it from fitting, benchmark and arrivals.
 Replay arrivals carry only ID, author, declared origin and readiness time.
 Reopened pull requests and repeated draft cycles stay in the arrivals and the
 delay benchmark, since excluding them would select arrivals by their future; the
-calibrated arrival templates still exclude them. A pull request converted to draft
+calibrated arrival templates still exclude them. Some work that only a late
+reopening brought into the dataset is an exception, described below. A pull request converted to draft
 before its first ready event was opened ready, so its readiness falls back to the
 declared policy instead of that later event. Pull requests with unknown readiness,
 no author, or a completion before readiness are excluded and counted.
@@ -126,10 +129,27 @@ report states the number at any share. The evidence threshold
 
 Two groups are not counted anywhere: work that was ready, or created with unknown
 readiness, before the analysis start and completed before the cutoff; and work whose
-latest close precedes the analysis start, which the collector does not keep. For a
-pull request marked ready while closed, a later reopening decides whether it is
-collected and included, which can also change the fitting counts. `calibrate` leaves out
-work closed before the analysis start and reopened only after the cutoff.
+latest close precedes the analysis start, which the collector does not keep. Some work
+with a late reopening is not counted either.
+
+The collector does keep work whose last close before the analysis start was followed by a
+reopening. When that reopening came:
+
+- At or after the cutoff, nothing known at the cutoff would have brought the work into the
+  dataset. It is left out of the model, the delay benchmark, the fitting counts and the
+  evidence flags, as in [`calibrate`](feature-builder.md#datasets-collected-after-the-cutoff).
+  With an earlier reopening, work whose readiness falls in the fitting interval stays in
+  its counts as a `reopened` exclusion.
+- At or after the analysis end, the work is left out of the validation counts for the same
+  reason. A missing author would otherwise make it an unplaced arrival.
+- Within the validation interval, work first marked ready in that interval is treated like
+  any other arrival, even if it was still closed at that moment. Such an arrival does depend
+  on a later reopening, but leaving it out would select arrivals by their future. If the work
+  was ready before the cutoff, it is neither an arrival nor initial backlog.
+
+The initial backlog and the drafts at the cutoff do not depend on a later reopening. They
+hold only work that was open at the cutoff, which the collector keeps whatever happens to
+it afterwards.
 
 Under `created_at_proxy`, a draft that was not marked ready before the analysis end
 is replayed as if it were ready at creation. That lowers the observed shares, and
