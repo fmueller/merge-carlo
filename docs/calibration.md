@@ -17,9 +17,11 @@ These steps start from a dataset that [`collect`](cohort-collection.md) wrote to
 `prepare-validation` need it. Of these commands, only `collect` contacts GitHub.
 
 The dates fit a collection from 2026-04-01 to 2026-09-01, as in the README. Choose a
-`--cutoff` inside your own analysis interval, with at least one complete week from Monday
-to Sunday between the analysis start and the cutoff. Choose your own `--timezone`, and
-change the timezone of the duty calendars in the scenario file too.
+`--cutoff` inside your own analysis interval, with at least one complete week from
+Monday to Sunday between the analysis start and the cutoff. Weeks that ended after the
+pull requests were collected do not count, so do not choose a cutoff after the
+collection. Choose your own `--timezone`, and change the timezone of the duty calendars
+in the scenario file too.
 
 1. Inspect the dataset. The command prints the dataset content hash and writes it to
    `inspection.json` and `report.md`:
@@ -91,7 +93,8 @@ including older ones that became ready before the analysis start.
 `prepare-validation` fits only those that became ready in its fitting interval, from the
 analysis start to the cutoff. The older pull requests change the evidence counts, the
 observed delays and the requested-change share. They do not change the weekly arrivals,
-which come only from complete weeks inside the analysis interval.
+which come only from [complete weeks](feature-builder.md#complete-training-weeks) inside
+the analysis interval.
 
 A dataset is usually collected after the cutoff. Under the default `strict` readiness
 policy, a pull request is then usable only with a `ready_for_review` event dated before
@@ -333,6 +336,10 @@ If no pull request is usable, and either the history was rebuilt or any pull
 request was observed after the cutoff, `calibrate_model` raises a `ValueError`
 that names the cause, and nothing is written. That includes a dataset whose pull
 requests were all created at or after the cutoff, which needs no rebuild.
+
+It also raises one, naming the cause and what to do, when no [complete training
+week](feature-builder.md#complete-training-weeks) is left. A dataset without any pull
+request always fails, because nothing shows when its list was observed.
 
 Every model parameter records its value specification, unit, provenance basis,
 sample count, missingness treatment, grouping and fallback rule, evidence

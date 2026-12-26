@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -30,7 +30,7 @@ def fixture() -> dict[str, object]:
                 "state": "closed",
                 "created_at": "2026-01-04T00:00:00Z",
                 "updated_at": "2026-01-08T00:00:00Z",
-                "observed_at": "2026-01-10T00:00:00Z",
+                "observed_at": "2026-01-12T12:00:00Z",
                 "merged_at": "2026-01-08T12:00:00Z",
                 "user": {"id": "author-1", "type": "User"},
                 "head": {"sha": "a" * 40},
@@ -162,12 +162,12 @@ def fixture() -> dict[str, object]:
     }
 
 
-def build(data: dict[str, object] | None = None, *, timezone: str = "UTC") -> FeatureSet:
+def build(data: dict[str, object] | None = None, *, timezone: str = "UTC", cutoff: datetime = CUTOFF) -> FeatureSet:
     return build_features(
         data or fixture(),
         dataset_content_hash="a" * 64,
         readiness_policy="strict",
-        cutoff=CUTOFF,
+        cutoff=cutoff,
         timezone=timezone,
         outcome_horizon=HORIZON,
         declared_human_reviewers=frozenset({"human-1"}),
@@ -298,6 +298,51 @@ def test_rebuilt_history_certifies_no_week_after_the_collected_interval() -> Non
     manifest["analysis_end"] = "2026-01-11T00:00:00Z"
 
     assert build(data).week_templates == ()
+
+
+# Berlin's twelfth week of this interval, 23 to 29 March, is an hour short: it ends at 22:00 UTC.
+SPRING_END, SPRING_EARLY = "2026-03-29T22:00:00Z", "2026-03-29T21:59:59Z"
+JANUARY, AFTER_ALL = "2026-01-13T00:00:00Z", "2026-05-02T00:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "weeks", "deciding"),
+    [
+        (SPRING_END, SPRING_END, 12, SPRING_END),
+        (SPRING_EARLY, SPRING_EARLY, 11, SPRING_EARLY),
+        # The earliest observation decides, also when the later one forces a rebuild at the cutoff.
+        (JANUARY, SPRING_END, 1, JANUARY),
+        (SPRING_END, JANUARY, 1, JANUARY),
+        (JANUARY, AFTER_ALL, 1, JANUARY),
+        # Without an observation time, a pull request was seen at its creation at the earliest.
+        (SPRING_END, None, 1, "2026-01-12T09:00:00Z"),
+        (None, SPRING_END, 0, "2026-01-04T00:00:00Z"),
+        # Observed after the cutoff of 20 April, 02:00 in Berlin: every week up to it counts.
+        (AFTER_ALL, AFTER_ALL, 15, AFTER_ALL),
+    ],
+)
+def test_a_week_counts_only_when_every_pull_request_was_observed_after_it(
+    first: str | None, second: str | None, weeks: int, deciding: str
+) -> None:
+    data = fixture()
+    pulls = data["pull_requests"]
+    assert isinstance(pulls, list)
+    data["manifest"] = {"analysis_start": "2026-01-04T23:00:00Z", "analysis_end": "2026-05-01T00:00:00Z"}
+    pulls[0]["observed_at"], pulls[1]["observed_at"] = first, second
+
+    result = build(data, timezone="Europe/Berlin", cutoff=datetime.fromisoformat("2026-04-20T00:00:00Z"))
+
+    assert [week.week_start for week in result.week_templates] == [
+        date(2026, 1, 5) + timedelta(weeks=index) for index in range(weeks)
+    ]
+    assert result.unobserved_weeks == 15 - weeks
+    assert result.pull_requests_observed_at == datetime.fromisoformat(deciding)
+
+
+def test_an_empty_pull_request_list_certifies_no_week() -> None:
+    result = build({**fixture(), "pull_requests": [], "derived_features": [], "reviews": []})
+
+    assert (result.week_templates, result.unobserved_weeks, result.pull_requests_observed_at) == ((), 1, None)
 
 
 def test_week_template_offsets_use_the_declared_timezone_not_the_host_timezone(

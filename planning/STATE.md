@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-26T00:29:00Z"
+updated_at: "2026-12-26T00:56:05Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,8 +10,8 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
-next_action: 'Start task T-100-exclude-weeks-after-collection: Do not count weeks after collection as empty training weeks'
-last_verification_result: pass for T-098-reject-duplicate-keys-and-oversized-configuration at 2026-12-25T23:35:40Z
+next_action: Resolve blocker on T-102-adopt-mutmut-decorated-functions
+last_verification_result: pass for T-100-exclude-weeks-after-collection at 2026-12-26T00:56:05Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -39,11 +39,11 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-098-reject-duplicate-keys-and-oversized-configuration at 2026-12-25T23:35:40Z
+- pass for T-100-exclude-weeks-after-collection at 2026-12-26T00:56:05Z
 
 ## Next Action
 
-- Start task T-100-exclude-weeks-after-collection: Do not count weeks after collection as empty training weeks
+- Resolve blocker on T-102-adopt-mutmut-decorated-functions
 
 ## Relevant Artifacts
 
@@ -55,8 +55,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 26
+- todo: 25
 - in_progress: 0
-- completed: 87
+- completed: 88
 - blocked: 3
 - cancelled: 0

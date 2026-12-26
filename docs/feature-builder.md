@@ -9,11 +9,11 @@ hash travels with the feature set so calibration cannot associate its features
 with another dataset's coverage.
 
 The builder fails closed unless pull-request enumeration is complete. It only
-certifies Monday-based local calendar weeks wholly inside the requested analysis
-interval and at or before the cutoff, retaining empty weeks and each arrival's
-wall-clock offset, author, and declared work origin. Readiness is reconstructed
-from cutoff-bounded lifecycle events or a snapshot observed by the cutoff;
-incomplete or repeated lifecycle histories do not enter arrival templates.
+certifies [complete training weeks](#complete-training-weeks), retaining empty
+weeks and each arrival's wall-clock offset, author, and declared work origin.
+Readiness is reconstructed from cutoff-bounded lifecycle events or a snapshot
+observed by the cutoff; incomplete or repeated lifecycle histories do not enter
+arrival templates.
 
 A substantive review is the first submitted approval or changes-requested review
 after readiness by a declared-human non-author. Pending drafts are not
@@ -33,6 +33,33 @@ Size fields retain their observation time and are descriptive metadata only;
 snapshots first observed later are omitted entirely, including their author and
 derived origin attribution, unless the dataset is
 [rebuilt](#datasets-collected-after-the-cutoff).
+
+## Complete training weeks
+
+A complete training week runs from Monday to Monday at local midnight in the declared
+timezone. It starts at or after the analysis start. It ends at or before the analysis
+end, the cutoff and the time the pull requests were observed. A week that ended later
+is left out, because nobody could see all of its pull requests. A week that ended by
+then counts even if it is empty.
+
+- When pull requests carry different observation times, the earliest decides. A later
+  one does not show that the whole list was read again. `prepare-validation` also
+  requires that every pull request was observed late enough.
+- A pull request without an observation time counts as observed when it was created,
+  the earliest possible time.
+- An empty pull-request list has no observation time, so it certifies no week. The
+  retrieval time is no substitute: it only says that the list was read earlier.
+- A [rebuild](#datasets-collected-after-the-cutoff) does not change this. The time
+  stored by the collection decides, not the cutoff.
+
+`FeatureSet.pull_requests_observed_at` holds the deciding time, and
+`FeatureSet.unobserved_weeks` counts the weeks left out because of it. Without a
+complete week, `calibrate_model` raises a `ValueError` that names the cause and what
+to do.
+
+`collect` stores one time for all pull requests, taken after it has read the list. A
+week that ended while the list was being read therefore still counts, although pull
+requests from its last minutes can be missing.
 
 ## Dismissed reviews
 

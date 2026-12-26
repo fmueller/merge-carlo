@@ -361,3 +361,24 @@ def test_only_a_late_dataset_needs_a_usable_pull_request() -> None:
     assert "too_few_usable_pull_requests" in early.model.evidence_flags
     with pytest.raises(ValueError, match="no usable pull request"):
         calibrate_model(replace(none_usable, observed_after_cutoff=1), load_assumptions(assumptions()), coverage())
+
+
+@pytest.mark.parametrize(
+    ("unobserved", "observed_at", "message"),
+    [
+        (0, datetime(2026, 1, 13, tzinfo=UTC), "between the analysis start and the training cutoff.*later cutoff"),
+        (
+            3,
+            datetime(2026, 1, 13, tzinfo=UTC),
+            "observed only up to 2026-01-13T00:00:00.*first whole week.*collect the dataset again",
+        ),
+        (3, None, "holds no pull request.*collect an interval"),
+    ],
+)
+def test_no_complete_week_names_the_cause_and_the_remedy(
+    unobserved: int, observed_at: datetime | None, message: str
+) -> None:
+    empty = replace(features(weeks=0), unobserved_weeks=unobserved, pull_requests_observed_at=observed_at)
+
+    with pytest.raises(ValueError, match=f"^at least one complete training week is required.*{message}"):
+        calibrate_model(empty, load_assumptions(assumptions()), coverage())

@@ -321,6 +321,25 @@ def _parameters(features: FeatureSet, assumptions: CalibrationAssumptions) -> tu
     return tuple(parameters)
 
 
+def _missing_weeks(features: FeatureSet) -> str:
+    """Say why no training week is complete, and what to do about it."""
+    if not features.unobserved_weeks:
+        return (
+            f"no whole week from Monday to Monday in {features.timezone} lies between the analysis start and the "
+            "training cutoff or the analysis end; choose a later cutoff or collect a longer interval"
+        )
+    if features.pull_requests_observed_at is None:
+        return (
+            "the dataset holds no pull request, so nothing shows when its list was observed; collect an interval "
+            "that contains pull requests"
+        )
+    return (
+        "the pull requests are known to be observed only up to "
+        f"{features.pull_requests_observed_at.isoformat()}, before the first whole week in the training interval ended"
+        "; collect the dataset again after it ends"
+    )
+
+
 def calibrate_model(
     features: FeatureSet,
     assumptions: CalibrationAssumptions,
@@ -357,7 +376,7 @@ def calibrate_model(
             f"training cutoff (created at or after it: {features.observed_after_cutoff})"
         )
     if not features.week_templates:
-        raise ValueError("at least one complete training week is required")
+        raise ValueError(f"at least one complete training week is required, but {_missing_weeks(features)}")
     if (
         features.dataset_content_hash != coverage.dataset_content_hash
         or features.readiness_policy != coverage.readiness_policy

@@ -31,3 +31,7 @@ updated_at: "2026-12-24T02:46:20Z"
 `collect_cohort` in `src/merge_carlo/cohort.py`.
 
 ## Implementation Notes
+
+- Since T-100, the earliest observation time of any stored pull request also decides which training weeks count. Earlier
+  stamps fit that rule without a change. Then update the last paragraph of "Complete training weeks" in
+  `docs/feature-builder.md`, which describes the present stamp.
