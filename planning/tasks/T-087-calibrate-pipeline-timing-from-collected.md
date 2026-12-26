@@ -36,3 +36,7 @@ Derive pipeline duration and outcome assumptions from collected trunk checks and
 `src/merge_carlo/features.py`, `calibration.py`, `cli.py`, `experiment.py`.
 
 ## Implementation Notes
+
+- GitHub also reports a deployment that a reviewer rejected, or whose run was cancelled, as `failure` or `error`. Such an attempt may never have run, so it is no safe sample of duration or failure.
+- A stored `redeployment` can be a retry in a dataset collected before T-126.
+- The model draws failure per increment, while GitHub reports it per deployment, which can carry several increments.
