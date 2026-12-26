@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Self, cast
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from merge_carlo.calibration import calibrate_model, load_assumptions, write_calibration
@@ -261,6 +262,44 @@ def test_partial_collection_blocks_calibration_without_fabricating_a_model(
     assert result.coverage is not None and result.coverage.is_file()
     assert result.model is None
     assert "not run" in (result.error or "")
+
+
+def test_resume_after_an_incomplete_collection_replaces_its_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    available = False
+    created = "2026-04-05T00:00:00Z"
+    pull = {"id": 1001, "number": 11, "state": "open", "created_at": created, "updated_at": created}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91})
+        if path.endswith("/reviews") and not available:
+            return httpx.Response(404)
+        if path.endswith("/events"):
+            return httpx.Response(200, json=[{"id": 1, "event": "review_dismissed", "created_at": created}])
+        return httpx.Response(200, json=[pull] if path.endswith("/pulls") else [])
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
+    output = tmp_path / "out"
+    arguments = ["--repo", "example/repo", "--out", str(output), "--workspace", str(tmp_path / "private")]
+    unknown = "example/repo: Dismissals with an unknown original state or review ID: 1.\n"
+
+    assert workflow.main(arguments) == 3
+    assert unknown in capsys.readouterr().out
+    assert "inspection/report.md names what is missing and what to do" in (output / "summary.md").read_text()
+    inspection = output / "example__repo/inspection/report.md"
+    assert "reviews of pull request 1001 (number 11): unavailable" in inspection.read_text()
+
+    available = True
+    # The collection is now complete; its only pull request has no known readiness.
+    assert workflow.main([*arguments, "--resume"]) == 2
+    assert unknown in capsys.readouterr().out
+    (repository,) = json.loads((output / "summary.json").read_text())["repositories"]
+    assert repository["stage"] == "calibration"
+    assert "Incomplete collections" not in inspection.read_text()
 
 
 def test_runner_requires_a_token_and_redacts_it_from_diagnostics(

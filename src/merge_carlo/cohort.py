@@ -10,8 +10,18 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from merge_carlo.attribution import AttributionConfig, resolve_attribution
+from merge_carlo.completeness import reason_to_keep
 from merge_carlo.github import Collection, GitHubTransport
-from merge_carlo.store import Batch, Kind, Manifest, ProjectedStore, StoreError, project_observation
+from merge_carlo.store import (
+    Batch,
+    Kind,
+    Manifest,
+    ProjectedStore,
+    Reason,
+    StoreError,
+    project_dismissal,
+    project_observation,
+)
 
 # GitHub's REST name for the event the projected schema calls converted_to_draft.
 _EVENT_ALIASES = {"convert_to_draft": "converted_to_draft"}
@@ -33,9 +43,7 @@ def _batch(kind: Kind, results: list[Collection], fetched_at: datetime, pr_id: i
         return updated_at, content, observed_at
 
     records: dict[int, dict[str, object]] = {}
-    incomplete = next((result for result in results if result.status != "complete"), None)
-    status = "partial" if incomplete else "complete"
-    reason = incomplete.reason if incomplete else None
+    reasons = [cast(Reason, result.reason) for result in results if result.status != "complete"]
     for result in results:
         for raw, requested_at in zip(result.records, result.requested_at, strict=True):
             event = raw.get("event")
@@ -44,13 +52,16 @@ def _batch(kind: Kind, results: list[Collection], fetched_at: datetime, pr_id: i
                 if event not in _EVENTS:
                     continue
                 raw = {**raw, "event": event}
+                if event == "review_dismissed":
+                    # Always stored, so an unknown value differs from an older dataset, which lacks the field.
+                    raw["dismissed_review"] = project_dismissal(raw.get("dismissed_review"))
             times = {"observed_at": fetched_at}
             if kind == "pull_requests":
                 times = {"observed_at": requested_at, "fetched_at": fetched_at}
             try:
                 row = project_observation(kind, {**raw, **times})
             except StoreError:
-                status, reason = "partial", "invalid_payload"
+                reasons.append("invalid_record")
                 continue
             identifier = cast(int, row["id"])
             previous = records.get(identifier)
@@ -60,12 +71,13 @@ def _batch(kind: Kind, results: list[Collection], fetched_at: datetime, pr_id: i
                 # The same snapshot on two pages is no conflict: the later request saw it unchanged.
                 (old_time, old_content, _), (new_time, new_content, _) = rank(previous), rank(row)
                 if old_time == new_time and old_content != new_content:
-                    status, reason = "partial", "invalid_payload"
+                    reasons.append("conflicting_records")
                 row = max(previous, row, key=rank)
             records[identifier] = row
-    if not records and incomplete and all(result.status == "unavailable" for result in results):
+    status = "partial" if reasons else "complete"
+    if not records and all(result.status == "unavailable" for result in results):
         status = "unavailable"
-    return Batch(kind, list(records.values()), pr_id=pr_id, status=status, reason=reason)
+    return Batch(kind, list(records.values()), pr_id=pr_id, status=status, reason=reason_to_keep(reasons))
 
 
 def collect_cohort(

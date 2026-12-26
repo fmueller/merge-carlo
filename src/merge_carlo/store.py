@@ -98,6 +98,8 @@ Reason = Literal[
     "unavailable",
     "credential_in_response",
     "invalid_payload",
+    "invalid_record",
+    "conflicting_records",
     "pagination_cycle",
     "invalid_validator",
     "unsafe_url",
@@ -327,6 +329,18 @@ def project_observation(kind: Kind, raw: dict[str, object]) -> dict[str, object]
         pass
     # Raised outside the handler, so the error does not reference the rejected input.
     raise StoreError("invalid projected observation")
+
+
+def project_dismissal(raw: object) -> dict[str, object]:
+    """Keep the supported review ID and state of a dismissal; anything else becomes None and is not retained."""
+    source = raw if isinstance(raw, dict) else {}
+    result: dict[str, object] = {}
+    for name in _DismissedReview.model_fields:
+        try:
+            result[name] = getattr(_DismissedReview.model_validate({name: source.get(name)}), name)
+        except ValidationError:
+            result[name] = None
+    return result
 
 
 # Only these source-owned identifiers are interpolated in SQL; every value is bound.

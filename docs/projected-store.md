@@ -63,13 +63,14 @@ unsupported event cannot silently produce a complete empty history. A dismissal
 may hold `dismissed_review` with `review_id` and `state`, which is `approved`,
 `changes_requested` or `commented`. GitHub's documentation gives the ID as a
 string in one place and an integer in another; it is stored as an integer. The
-dismissal message and commit are dropped. An event without the object is stored
-without the field, so the content hash of an older dataset does not change.
-Older versions of merge-carlo cannot read a dataset with the field. Any other
-state or ID is invalid, which the collector records as a `partial` lifecycle
-collection. That pull request is then not used for fitting, even if the
-dismissal is dated after the cutoff. `prepare-validation` rejects the dataset,
-and the live workflow script reports the repository as blocked. CI inputs are
+dismissal message and commit are dropped. The collector always stores the object for
+a dismissal. It replaces any other state or ID with null, and stores two nulls when
+GitHub's object is missing or malformed, so an [unknown
+value](feature-builder.md#dismissed-reviews) leaves the collection complete. An event
+saved without the object keeps lacking it: the content hash of an older dataset does not
+change, and its dismissals are not taken for unknown ones. Older versions of merge-carlo
+cannot read a dataset with the field. `ProjectedStore.save` itself still rejects an
+unsupported state or ID. CI inputs are
 check-run shaped. Collection persists one derived attribution feature per PR
 with readiness time, basis and policy; declared origin and resolution basis; and
 mechanistic-fit eligibility with an explicit exclusion reason. Unknown origin is
@@ -84,6 +85,10 @@ are rejected rather than resolved by arrival order. Batch order does not matter.
 Every supplied batch preserves `complete`, `partial`, `unavailable`, or
 `not_requested` and its constrained reason. Omitted batches are not declared
 complete; unavailable/not-requested collections cannot contain observations.
+The [reasons](cohort-collection.md#when-a-collection-is-incomplete) `invalid_record` and
+`conflicting_records` were both stored as `invalid_payload` before. Without them, the
+file could not say whether a new attempt can help. An older dataset keeps its reason and
+its content hash. Versions that do not know the new reasons cannot read them.
 
 `save` replaces only the named extraction in one transaction, including its old
 children and statuses. A failure or interruption rolls back to the previous

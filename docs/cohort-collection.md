@@ -60,11 +60,13 @@ the issue-events endpoint, not the non-archival repository activity Events API.
 Non-lifecycle events such as labels are discarded. GitHub's `convert_to_draft`
 event is stored as `converted_to_draft`; datasets collected with version 0.1.1 or
 earlier lack it. A `review_dismissed` event keeps the ID and original state of the
-dismissed review, but not the dismissal message; collect again to add them to an older
-dataset. CI is explicitly
-`not_requested`; derived attribution features are computed locally. Malformed
-projected records or ambiguous duplicate
-snapshots yield `partial`; newer PR `updated_at` values supersede older ones.
+dismissed review, but not the dismissal message; repeat the command with `--resume` to add
+them to an older dataset. A state or ID that merge-carlo does not support is [stored as
+unknown](feature-builder.md#dismissed-reviews) and counted. CI is explicitly
+`not_requested`; derived attribution features are computed locally. Any other malformed
+record, or two conflicting snapshots of one record, makes the collection
+[incomplete](#when-a-collection-is-incomplete); newer PR `updated_at` values supersede
+older ones.
 Collection is not a point-in-time transaction on GitHub: concurrent changes or
 deletions can still prevent reconstructing an exact historical repository state.
 
@@ -73,8 +75,7 @@ deletions can still prevent reconstructing an exact historical repository state.
 collection (payload bytes per page), not to the whole extraction. A limit or
 failed child collection cannot become empty complete history. Exit codes are
 0 for complete requested collections, 3 for incomplete/source data or access
-failure, and 2 for invalid input. Inspect statuses in the SQLite export to
-distinguish partial, unavailable and not requested.
+failure, and 2 for invalid input.
 
 A first extraction writes an incomplete manifest before enumerating PRs. Final
 replacement is transactional; an interruption preserves that partial marker or
@@ -93,6 +94,56 @@ export.
 Snapshot observation time affects semantic hashes; identical observations at the
 same observation time hash independently of page order. Resume at a later time
 can legitimately change the content hash even if the API fields do not change.
+
+## When a collection is incomplete
+
+`collect` then exits 3 and names what is missing. `inspect` prints the same lines at any
+time, and saves them in `report.md` and in `incomplete_collections` of `inspection.json`:
+
+```text
+Collection incomplete. Parts affected: 2.
+- reviews of pull request 1002 (number 12): invalid_record
+- lifecycle events of pull request 1001 (number 11): network_error
+```
+
+One line for each reason follows, with the number of affected parts and what to do. At most
+20 parts are named, and a line says how many were left out. They are sorted by reason in the
+order of the table below, then as pull-request list, reviews and lifecycle events, then by
+pull request ID, so the order is the same on every run. Every reason keeps its advice, even
+if none of its parts is named. With `--json`, each line is the `message` of one object.
+
+A problem with the pull-request list has no pull request ID, because the list itself is
+incomplete. Nothing from a rejected record is shown. The IDs and numbers shown are those of
+pull requests that the dataset already holds.
+
+| Reason | What happened | What you can do |
+| --- | --- | --- |
+| `credential_in_response` | An answer contained your token | Revoke the token, set a new one, then use `--resume` |
+| `invalid_record` | merge-carlo cannot read a record | A new attempt gets the same record. Report the kind and reason. |
+| `unsupported_encoding`, `unsafe_url`, `pagination_cycle` | merge-carlo refused the answer | A new attempt is unlikely to help. Report the kind and reason. |
+| `authentication`, `permission`, `unavailable` | The token is invalid, lacks access, or GitHub did not return the data | Correct the token or its access to pull requests and issues, then use `--resume` |
+| `page_limit`, `request_limit`, `record_limit`, `payload_limit` | Your limit was reached | Use `--resume` with a higher `--max-pages`, `--max-requests`, `--max-records` or `--max-payload-bytes` |
+| `invalid_payload` | An answer had an unexpected form, or an earlier version rejected a record | Use `--resume` once. If the reason returns, further attempts are unlikely to help. |
+| `wait_limit` | GitHub asked for a wait of more than an hour | Use `--resume` after that time |
+| `retry_limit` | GitHub kept refusing because of a rate limit or a server error | Use `--resume` after some minutes |
+| `conflicting_records` | Two different versions of one record arrived, usually because it changed meanwhile | Use `--resume` |
+| `invalid_response`, `network_error` | An answer broke off, or the connection failed | Use `--resume` |
+| `interrupted` | The first run stopped before it was saved | Use `--resume` |
+
+`not_modified` and `invalid_validator` exist for callers of the
+[transport](github-transport.md); `collect` does not cause them.
+
+Each part keeps one reason: a token in an answer, or else the reason that is hardest to fix.
+Another one can therefore appear after you have fixed the first, but a reason that a new
+attempt fixes never hides one that needs more from you.
+
+`calibrate` still works if only reviews or lifecycle events are missing. It does not use
+the reviews of a pull request whose review list is incomplete, and does not fit a pull
+request whose lifecycle events are. `prepare-validation` and the [live workflow
+script](live-workflow.md) need complete collections. For an `invalid_record` in the reviews
+or lifecycle events of one pull request, you can also collect an interval that leaves out
+that pull request into a new directory. For the pull-request list this does not help,
+because `collect` always reads the whole list.
 
 ## Observation times
 

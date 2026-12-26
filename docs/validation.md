@@ -84,7 +84,7 @@ or does not retain:
 - Coverage counts and evidence flags describe only the fitting interval.
 - An approval or change request dismissed before the cutoff keeps its submission time
   as a completed review, but its withdrawn decision leaves requested-change prevalence.
-  One dismissed at or after the cutoff keeps its decision. See
+  One dismissed at or after the cutoff keeps its decision, if the collection knows it. See
   [dismissed reviews](feature-builder.md#dismissed-reviews).
 
 If the fitting interval holds no usable pull request, the command exits with code 2 and
@@ -148,7 +148,8 @@ backlog gate, that gate is not evaluated and the flag
 `insufficient_evidence`, unless another gate fails.
 
 The command writes nothing and exits 3 if any pull-request, review or lifecycle
-collection is incomplete. It exits 2 if either interval has no arrival with
+collection is incomplete; `merge-carlo inspect` [names what is missing and what to
+do](cohort-collection.md#when-a-collection-is-incomplete). It exits 2 if either interval has no arrival with
 seven days of follow-up, or if any stored pull request has an `observed_at`
 before the validation interval ended. Choose an analysis end that is over before collection
 starts: GitHub pages are read over time, not as one snapshot.

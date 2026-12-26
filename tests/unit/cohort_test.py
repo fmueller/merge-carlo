@@ -1,5 +1,6 @@
 """Offline cohort reconciliation and historical observation boundaries."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -233,7 +234,7 @@ def test_projected_partial_lifecycle_is_excluded_from_fit(tmp_path: Path) -> Non
 
     lifecycle_status = next(row for row in rows(data, "collection_status") if row["kind"] == "lifecycle_events")
     feature = rows(data, "derived_features")[0]
-    assert (lifecycle_status["status"], lifecycle_status["reason"]) == ("partial", "invalid_payload")
+    assert (lifecycle_status["status"], lifecycle_status["reason"]) == ("partial", "invalid_record")
     assert (feature["fit_eligible"], feature["fit_exclusion_reason"]) == (False, "incomplete_lifecycle")
 
 
@@ -296,13 +297,35 @@ def test_reconciliation_prefers_newer_time_not_page_order() -> None:
     a = _batch("pull_requests", [fetched(old, conflict)], NOW)
     b = _batch("pull_requests", [fetched(conflict, old)], NOW)
     assert [row["draft"] for row in a.records] == [row["draft"] for row in b.records]
-    assert (a.status, a.reason) == (b.status, b.reason) == ("partial", "invalid_payload")
+    assert (a.status, a.reason) == (b.status, b.reason) == ("partial", "conflicting_records")
+    # A new attempt can settle the conflict, but neither read the rejected record nor pass the page limit.
+    limited = replace(fetched(old), status="partial", reason="page_limit")
+    assert _batch("pull_requests", [fetched(conflict), limited], NOW).reason == "page_limit"
+    assert _batch("pull_requests", [limited, fetched({"id": "PRIVATE"}, conflict)], NOW).reason == "invalid_record"
 
 
-@pytest.mark.parametrize("event", [None, [], {"secret": "PRIVATE"}])
-def test_malformed_event_is_partial_not_silently_complete(event: object) -> None:
-    batch = _batch("lifecycle_events", [fetched({"event": event})], NOW, 1)
-    assert (batch.status, batch.reason, batch.records) == ("partial", "invalid_payload", [])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"event": None},
+        {"event": []},
+        {"event": {"secret": "PRIVATE"}},
+        # Only the state and ID of the dismissed review may be unsupported.
+        {"event": "review_dismissed", "id": "PRIVATE"},
+        {"event": "review_dismissed", "created_at": "PRIVATE"},
+        {"event": "review_dismissed", "commit_id": "PRIVATE"},
+    ],
+)
+def test_malformed_event_is_partial_not_silently_complete(fields: dict[str, object]) -> None:
+    raw: dict[str, object] = {"id": 1, "created_at": "2026-01-06T00:00:00Z", **fields}
+    valid: dict[str, object] = {"id": 2, "event": "closed", "created_at": "2026-01-07T00:00:00Z"}
+    batch = _batch("lifecycle_events", [fetched(raw, valid)], NOW, 1)
+    assert (batch.status, batch.reason, [row["id"] for row in batch.records]) == ("partial", "invalid_record", [2])
+    with pytest.raises(StoreError) as error:
+        project_observation("lifecycle_events", raw)
+    assert str(error.value) == "invalid projected observation"
+    # The validation error holds the rejected input, even when its display is suppressed.
+    assert error.value.__context__ is None
 
 
 def test_invalid_repository_identity_is_static(tmp_path: Path) -> None:
@@ -429,17 +452,29 @@ def test_github_draft_conversion_event_reaches_the_projected_lifecycle() -> None
         ({"review_id": 80, "state": "changes_requested"}, {"review_id": 80, "state": "changes_requested"}),
         # GitHub's event page documents the ID as a string, its endpoint schema as an integer.
         ({"review_id": "80", "state": "commented"}, {"review_id": 80, "state": "commented"}),
+        ({"review_id": "80", "state": "PRIVATE"}, {"review_id": 80, "state": None}),
+        ({"review_id": 80, "state": ["PRIVATE"]}, {"review_id": 80, "state": None}),
+        ({"review_id": "PRIVATE", "state": "approved"}, {"review_id": None, "state": "approved"}),
+        ({"review_id": {"PRIVATE": 80}, "state": "approved"}, {"review_id": None, "state": "approved"}),
+        ({"review_id": "\u0668\u0660", "state": "approved"}, {"review_id": None, "state": "approved"}),
+        ({"review_id": 0, "state": "approved"}, {"review_id": None, "state": "approved"}),
         ({}, {"review_id": None, "state": None}),
-        (None, None),
+        ("PRIVATE", {"review_id": None, "state": None}),
+        (None, {"review_id": None, "state": None}),
+        # Datasets collected before the values were stored lack the field, and keep lacking it.
+        ("older dataset", None),
     ],
 )
 def test_a_dismissal_keeps_only_its_review_id_and_original_state(
-    tmp_path: Path, dismissed: dict[str, object] | None, stored: dict[str, object] | None
+    tmp_path: Path, dismissed: object, stored: dict[str, object] | None
 ) -> None:
     raw: dict[str, object] = {"id": 1, "event": "review_dismissed", "created_at": "2026-01-06T00:00:00Z"}
-    if dismissed is not None:
-        raw["dismissed_review"] = {**dismissed, "dismissal_message": "PRIVATE", "dismissal_commit_id": "PRIVATE"}
-    batch = _batch("lifecycle_events", [fetched(raw)], NOW, 1)
+    if isinstance(dismissed, dict):
+        dismissed = {**dismissed, "dismissal_message": "PRIVATE", "dismissal_commit_id": "PRIVATE"}
+    if dismissed == "older dataset":
+        batch = Batch("lifecycle_events", [raw], pr_id=1)
+    else:
+        batch = _batch("lifecycle_events", [fetched({**raw, "dismissed_review": dismissed})], NOW, 1)
     assert batch.status == "complete"
     path = tmp_path / "data.sqlite"
     extraction = Manifest(
@@ -457,28 +492,3 @@ def test_a_dismissal_keeps_only_its_review_id_and_original_state(
     assert ("dismissed_review" in event) == (stored is not None)
     assert rows(read_dataset(path), "lifecycle_events")[0]["dismissed_review"] == stored
     assert b"PRIVATE" not in path.read_bytes()
-
-
-@pytest.mark.parametrize(
-    "dismissed",
-    [
-        "PRIVATE",
-        {"review_id": 80, "state": "PRIVATE"},
-        {"review_id": "\u0668\u0660", "state": "approved"},
-        {"review_id": 0, "state": "approved"},
-    ],
-)
-def test_a_malformed_dismissal_makes_the_history_incomplete(dismissed: object) -> None:
-    raw: dict[str, object] = {
-        "id": 1,
-        "event": "review_dismissed",
-        "created_at": "2026-01-06T00:00:00Z",
-        "dismissed_review": dismissed,
-    }
-    batch = _batch("lifecycle_events", [fetched(raw)], NOW, 1)
-    assert (batch.status, batch.reason, batch.records) == ("partial", "invalid_payload", [])
-    with pytest.raises(StoreError) as error:
-        project_observation("lifecycle_events", raw)
-    assert str(error.value) == "invalid projected observation"
-    # The validation error holds the rejected input, even when its display is suppressed.
-    assert error.value.__context__ is None

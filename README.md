@@ -105,7 +105,8 @@ The cohort includes PRs created in `[start, end)` and older PRs whose open or
 closing evidence overlaps that interval. `--end 2026-09-01T00:00:00Z` excludes
 PR creations at or after September 1; it does not truncate retained PRs' review
 or lifecycle history. Repeat with `--resume` to reconcile from page one.
-Incomplete collections exit 3 and retain explicit statuses. Readiness defaults
+Incomplete collections exit 3 and retain explicit statuses. Unreleased versions
+after 0.1.1 also name what is missing and say when `--resume` can help. Readiness defaults
 to strict evidence handling; work origin stays unknown unless locally declared.
 
 Inspect the dataset without the private key. This writes `inspection.json`

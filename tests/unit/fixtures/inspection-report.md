@@ -27,6 +27,18 @@
 | `ci_observations` | 0 | 0 | 0 | 3 | none |
 | `derived_features` | 3 | 0 | 0 | 0 | none |
 
+## Incomplete collections
+
+- Collection incomplete. Parts affected: 5.
+- reviews of pull request 1 (number 11): permission
+- reviews of pull request 3 (number 13): unavailable
+- lifecycle events of pull request 3 (number 13): unavailable
+- pull-request list: page_limit
+- lifecycle events of pull request 1 (number 11): page_limit
+- permission (1): Your GITHUB_TOKEN may not read this. Give it read access to pull requests and issues, then repeat the collection with --resume.
+- unavailable (2): GitHub did not return this. Check that your GITHUB_TOKEN can read pull requests and issues, then repeat the collection with --resume. A pull request deleted meanwhile is then left out.
+- page_limit (2): There are more pages than --max-pages allows. Repeat the collection with --resume and a higher --max-pages.
+
 ## Date coverage
 
 | Collection family | Timestamp | Observed | Earliest | Latest |

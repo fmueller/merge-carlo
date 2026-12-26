@@ -19,6 +19,7 @@ Decision = Literal["approved", "changes_requested"]
 SUBSTANTIVE_REVIEW_STATES = frozenset(("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))
 READINESS_BASES = ("observed_event", "supported_reconstruction", "created_at_proxy", "unknown")
 LIFECYCLE_EXCLUSIONS = ("reopened", "repeated_readiness_cycle", "incomplete_lifecycle", "unknown_readiness")
+INCOMPLETE_HINT = "`merge-carlo inspect` names what is missing and what to do"
 
 
 class IncompleteCollectionError(ValueError):
@@ -396,7 +397,7 @@ def build_features(
     if analysis_start >= analysis_end:
         raise ValueError("invalid projected feature input")
     if _status(data, "pull_requests", None) != "complete":
-        raise IncompleteCollectionError("complete pull-request collection required")
+        raise IncompleteCollectionError(f"complete pull-request collection required; {INCOMPLETE_HINT}")
 
     readiness_policies = {row.get("readiness_policy") for row in _rows(data, "derived_features")}
     if readiness_policies and readiness_policies != {readiness_policy}:

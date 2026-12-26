@@ -37,6 +37,8 @@ dependencies:
     - T-115-ignore-pipeline-times-in-held-out-validation
     - T-116-close-gaps-in-configuration-file-checks
     - T-117-finish-weekly-mutation-run
+    - T-118-resume-finished-live-workflow
+    - T-119-retry-responses-that-break-off
 updated_at: "2026-12-23T20:29:44Z"
 ---
 

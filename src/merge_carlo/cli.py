@@ -15,6 +15,12 @@ from merge_carlo.artifacts import Evidence, write_experiment
 from merge_carlo.attribution import AttributionConfig
 from merge_carlo.calibration import calibrate_model, write_calibration
 from merge_carlo.cohort import SourceError, collect_cohort
+from merge_carlo.completeness import (
+    describe_incomplete,
+    describe_unknown_dismissals,
+    dismissal_counts,
+    incomplete_collections,
+)
 from merge_carlo.configuration import export_schemas, load_scenario_config
 from merge_carlo.demo import demo_experiment
 from merge_carlo.experiment import report as render_saved_report
@@ -222,9 +228,7 @@ def collect(
                         resume=resume,
                         attribution=attribution,
                     )
-                    statuses = store.export(manifest.id)["collection_status"]
-                    assert isinstance(statuses, list)
-                    incomplete = any(row["status"] in {"partial", "unavailable"} for row in statuses)
+                    data = store.export(manifest.id)
                 finally:
                     discard_empty = not resume and not store.manifests()
         finally:
@@ -238,10 +242,12 @@ def collect(
     except ValueError:
         _emit(ctx, "Cannot collect: invalid input, unavailable repository, or inaccessible dataset/workspace.", 2)
         raise typer.Exit(code=2) from None
-    if incomplete:
-        _emit(ctx, "Collection incomplete; resume to reconcile.", 3, err=False)
-        raise typer.Exit(code=3)
-    _emit(ctx, "Collection complete.")
+    incomplete = describe_incomplete(incomplete_collections(data))
+    exit_code = 3 if incomplete else 0
+    for line in [*(incomplete or ["Collection complete."]), *describe_unknown_dismissals(dismissal_counts(data))]:
+        _emit(ctx, line, exit_code, err=False)
+    if exit_code:
+        raise typer.Exit(code=exit_code)
 
 
 @app.command()
@@ -264,6 +270,9 @@ def inspect(
         raise typer.Exit(code=2) from None
     _emit(ctx, f"Dataset inspection: {out / 'report.md'}")
     _emit(ctx, f"Dataset content hash: {inspected['dataset_content_hash']}")
+    incomplete = describe_incomplete(cast(dict[str, object], inspected["incomplete_collections"]))
+    for line in [*incomplete, *describe_unknown_dismissals(cast(dict[str, int], inspected["dismissals"]))]:
+        _emit(ctx, line)
 
 
 @app.command()
@@ -318,6 +327,8 @@ def calibrate(
     _emit(ctx, f"Evidence status: {result.model.evidence_status}")
     for flag in result.model.evidence_flags:
         _emit(ctx, f"Evidence flag: {flag}")
+    for line in describe_unknown_dismissals(dismissal_counts(data)):
+        _emit(ctx, line)
 
 
 @app.command("prepare-validation")
@@ -362,6 +373,8 @@ def prepare_validation(
         f"{record.validation.included} held-out arrivals; {record.validation.unknown_readiness} excluded for unknown "
         f"readiness. Calibration evidence: {record.evidence_status}.",
     )
+    for line in describe_unknown_dismissals(dismissal_counts(data)):
+        _emit(ctx, line)
 
 
 @app.command()

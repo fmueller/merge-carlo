@@ -468,7 +468,7 @@ AT_CUTOFF = "2026-01-15T00:00:00Z"
 UNDECIDED = (4, None, 1)
 
 
-def dismissal(at: str, state: str | None, review_id: int = 13, pr_id: int = 1) -> dict[str, object]:
+def dismissal(at: str, state: str | None, review_id: int | None = 13, pr_id: int = 1) -> dict[str, object]:
     return {
         "id": 50,
         "pr_id": pr_id,
@@ -508,6 +508,19 @@ def dismissal(at: str, state: str | None, review_id: int = 13, pr_id: int = 1) -
             [dismissal(AFTER, "changes_requested"), dismissal(AT_CUTOFF, "approved")],
             (4, "approved", 1),
             id="first of two dismissals",
+        ),
+        # A dismissal without its ID belongs to some other review and decides nothing here.
+        pytest.param(
+            True,
+            [dismissal(BEFORE, None, None), dismissal(AFTER, "approved")],
+            (4, "approved", 1),
+            id="beside one without an ID",
+        ),
+        pytest.param(
+            False,
+            [dismissal(BEFORE, "approved", None), dismissal(AT_CUTOFF, "commented")],
+            (None, None, 2),
+            id="early collection, beside one without an ID",
         ),
     ],
 )

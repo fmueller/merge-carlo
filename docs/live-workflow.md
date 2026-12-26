@@ -58,7 +58,12 @@ Each repository directory contains:
 
 `summary.md` and `summary.json` link these artifacts. Partial or unavailable
 pull-request, review, or lifecycle collections stop that repository before
-feature construction and calibration; no successful report is fabricated. A
+feature construction and calibration; no successful report is fabricated.
+`inspection/report.md` then names what is missing and [what you can
+do](cohort-collection.md#when-a-collection-is-incomplete). Where that is a new attempt,
+repeat the script with `--resume`, which also replaces the two inspection files. The
+script prints how many [dismissed reviews](feature-builder.md#dismissed-reviews) have an
+unknown original state or review ID, if any do. A
 simulation report is not held-out validation. To validate, pass a repository's
 dataset to [`merge-carlo prepare-validation`](validation.md#prepare-evidence-from-a-collected-dataset),
 then run `merge-carlo validate --strict`. The runner's `experiment/` uses a
