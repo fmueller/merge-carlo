@@ -1,12 +1,12 @@
 ---
 id: T-126-count-retries-after-failed-deployments
 title: Count a deployment repeated after a failure as a retry
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#data-and-calibration
 dependencies:
     - T-082-collect-deployment-and-integration-history-read
-updated_at: "2026-12-26T20:53:04Z"
+updated_at: "2026-12-26T21:41:08Z"
 ---
 
 # T-126-count-retries-after-failed-deployments Count a deployment repeated after a failure as a retry
@@ -37,3 +37,4 @@ updated_at: "2026-12-26T20:53:04Z"
 ## Implementation Notes
 
 - Statuses are read only for deployments inside the interval, and after the repeats are marked. The order has to change, and an attempt before the interval has no stored result.
+- 2026-12-26T21:41:08Z: verification pass

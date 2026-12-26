@@ -130,9 +130,11 @@ CISource = Literal["check_run", "commit_status"]
 CIScope = Literal["pull_request_head", "merge_group", "trunk"]
 # The scope of a CI collection. Without one it covers pull-request heads, as in every older dataset.
 CollectedScope = Literal["merge_group", "trunk"]
-DeploymentState = Literal["error", "failure", "inactive", "in_progress", "queued", "pending", "success"]
-# How a deployment relates to earlier ones to its environment. It says nothing about why.
-Repeat = Literal["none", "redeployment", "rollback"]
+# `waiting` is for example for an approval. GitHub documents it for GraphQL only, but the REST API returns it too.
+DeploymentState = Literal["error", "failure", "inactive", "in_progress", "queued", "pending", "success", "waiting"]
+# How a deployment relates to earlier ones to its environment. It says nothing about why. A `redeployment` alone does
+# not show that the attempt before it succeeded: datasets from before `retry` existed hold it after a failure too.
+Repeat = Literal["none", "retry", "redeployment", "rollback"]
 # GitHub's activity types for one branch.
 TrunkUpdate = Literal["push", "force_push", "pr_merge", "merge_queue_merge", "branch_creation", "branch_deletion"]
 NodeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_=+/-]{1,200}$")]

@@ -15,7 +15,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from merge_carlo.attribution import AttributionConfig, resolve_attribution
-from merge_carlo.completeness import reason_to_keep
+from merge_carlo.completeness import FAILED_STATES, in_production, reason_to_keep
 from merge_carlo.github import Collection, GitHubTransport
 from merge_carlo.store import (
     DELIVERY_KINDS,
@@ -298,25 +298,30 @@ def _time(row: dict[str, object]) -> datetime:
     return datetime.fromisoformat(str(row["created_at"]))
 
 
-def _mark_repeats(deployments: list[dict[str, object]]) -> None:
+def _mark_repeats(deployments: list[dict[str, object]]) -> list[tuple[dict[str, object], list[dict[str, object]]]]:
     """Compare each deployment with all earlier ones to the same environment, by commit and task only.
 
-    `rollback`: a commit deployed before, after another one. `redeployment`: the commit of the
-    deployment just before, with a task that already ran since that commit came or returned.
-    Neither says why, nor whether an attempt worked. GitHub states no order within one second,
-    so an answer that may depend on it is None, for unknown.
+    `rollback`: a commit deployed before, after another one. The commit of the deployment just
+    before, with a task that already ran since that commit came or returned, is a retry or a
+    redeployment. This depends on the result of the latest attempt, so these deployments are
+    returned with it. Several attempts in one second may each be the latest. GitHub states no
+    order within one second, so an answer that may depend on it is None, for unknown.
     """
+    repeated = []
     seen: set[object] = set()
-    # The commits that may be the latest one, and its tasks since it came or returned, if they are `known`.
+    # The commits that may be the latest one, and the latest attempts of its tasks since it came or returned, if they
+    # are `known`.
     latest: set[object] = set()
-    tasks: set[object] = set()
+    attempts: dict[object, list[dict[str, object]]] = {}
     known = True
     for _, instant in groupby(sorted(deployments, key=_time), key=_time):
         rows = list(instant)
         commits = Counter(row["sha"] for row in rows)
-        new_tasks = {row["task"] for row in rows}
+        new: dict[object, list[dict[str, object]]] = {}
+        for row in rows:
+            new.setdefault(row["task"], []).append(row)
         # One commit with different tasks gives the same answers in any order, unless it returns.
-        any_order = len(commits) == 1 and len(new_tasks) == len(rows)
+        any_order = len(commits) == 1 and len(new) == len(rows)
         for row in rows:
             sha = row["sha"]
             repeat: Repeat | None = None
@@ -327,16 +332,38 @@ def _mark_repeats(deployments: list[dict[str, object]]) -> None:
                 if len(rows) == 1:
                     repeat = "rollback"
             elif any_order and known:
-                repeat = "redeployment" if row["task"] in tasks else "none"
+                if row["task"] in attempts:
+                    repeated.append((row, attempts[row["task"]]))
+                else:
+                    repeat = "none"
             row["repeat"] = repeat
         if len(commits) > 1:
             known = False
         elif commits.keys() <= latest:
-            tasks |= new_tasks
+            attempts |= new
         else:
-            tasks, known = new_tasks, True
+            attempts, known = new, True
         latest = set(commits)
         seen |= latest
+    return repeated
+
+
+def _repeat_after(statuses: list[dict[str, object]], complete: bool, repeated_at: datetime) -> Repeat | None:
+    """Say what a repeat of an attempt is, from the `statuses` of that attempt. None is unknown.
+
+    Any success makes it a redeployment. A failure counts only if nothing can be missing, no other
+    state came after it, and it came before the repeat. GitHub adds `inactive` to a deployment that succeeded,
+    but people can set it too, so without a success it leaves the result open.
+    """
+    found = [row for row in statuses if in_production(row)]
+    states = {row["state"] for row in found}
+    if "success" in states:
+        return "redeployment"
+    if not found or not complete or "inactive" in states:
+        return None
+    ended = max(map(_time, found))
+    last = {row["state"] for row in found if _time(row) == ended}
+    return "retry" if last <= FAILED_STATES and ended < repeated_at else None
 
 
 def _collect_each(
@@ -391,7 +418,10 @@ def _collect_deployments(
     production: AbstractCollection[str],
     clock: Callable[[], datetime],
 ) -> list[Batch]:
-    """Read the deployments of the interval, and the statuses of those to a declared production environment."""
+    """Read the deployments of the interval, and the statuses of those to a declared production environment.
+
+    The statuses of an attempt before the interval are read, but not kept, if one inside repeats it.
+    """
     declared = {name.lower() for name in production}
 
     def environment(name: object) -> dict[str, object] | None:
@@ -421,6 +451,7 @@ def _collect_deployments(
     if answer.status == "complete" and not answer.records:
         answer = _gap(transport, "unavailable", "unavailable")
     deployments = _batch("deployments", [replace(answer, records=[prepare(raw) for raw in answer.records])], clock())
+    repeated = []
     # A missing deployment could turn any of these into another.
     if deployments.status == "complete":
         by_environment: dict[str, list[dict[str, object]]] = {}
@@ -429,15 +460,26 @@ def _collect_deployments(
             if place["production"]:
                 by_environment.setdefault(str(place["name"]).lower(), []).append(row)
         for rows in by_environment.values():
-            _mark_repeats(rows)
+            repeated += _mark_repeats(rows)
     deployments.records[:] = [
         row for row in deployments.records if manifest.analysis_start <= _time(row) < manifest.analysis_end
     ]
     chosen = [row for row in deployments.records if cast(dict[str, object], row["environment"])["production"]]
-    return [
-        deployments,
-        _collect_each(transport, deployments, chosen, "deployment_statuses", "statuses", statuses),
-    ]
+    kept = {row["id"] for row in chosen}
+    repeated = [(row, attempts) for row, attempts in repeated if row["id"] in kept]
+    earlier = [row for _, attempts in repeated for row in attempts if _time(row) < manifest.analysis_start]
+    results = _collect_each(transport, deployments, chosen + earlier, "deployment_statuses", "statuses", statuses)
+    reported: dict[object, list[dict[str, object]]] = {}
+    for status in results.records:
+        reported.setdefault(status["deployment_id"], []).append(status)
+    for row, attempts in repeated:
+        answers = {
+            _repeat_after(reported.get(attempt["id"], []), attempt["statuses"] == "complete", _time(row))
+            for attempt in attempts
+        }
+        row["repeat"] = answers.pop() if len(answers) == 1 else None
+    results.records[:] = [row for row in results.records if row["deployment_id"] in kept]
+    return [deployments, results]
 
 
 def _collect_trunk(

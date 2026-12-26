@@ -285,8 +285,10 @@ def test_direct_commits_are_ruled_out_only_by_complete_updates_from_pull_request
     "deployments,statuses,repeat,expected",
     [
         ("complete", "complete", "none", "complete"),
+        ("complete", "complete", "retry", "complete"),
         ("partial", "complete", "none", "partial"),
         ("complete", "partial", "none", "partial"),
+        ("complete", "complete", "redeployment", "partial"),
         ("complete", "complete", "rollback", "partial"),
         ("complete", "complete", None, "partial"),
     ],
@@ -302,4 +304,8 @@ def test_a_deployment_history_is_complete_only_without_gaps_and_repeats(
         "deployments": [{"id": 1, "environment": {"production": True}, "repeat": repeat}],
         "ci_observations": [],
     }
-    assert cast(dict[str, object], delivery_summary(data)["deployments"])["status"] == expected
+    summary = delivery_summary(data)
+    counts = cast(dict[str, object], summary["deployments"])
+    assert (counts["status"], counts["retries"]) == (expected, int(repeat == "retry"))
+    line = f"Retries after a failure: {int(repeat == 'retry')}. Redeployments: {int(repeat == 'redeployment')}."
+    assert line in describe_delivery(summary)[0]

@@ -208,8 +208,8 @@ These records come from the [delivery history](cohort-collection.md#delivery-his
 
 | Collection | Other fields |
 |---|---|
-| `deployments` | `sha`; `environment`; `task`, a code; `repeat`, which is `none`, `redeployment`, `rollback` or null for unknown; `statuses`, the completeness of its status history |
-| `deployment_statuses` | `deployment_id`; `state`, one of GitHub's seven; `environment` or null |
+| `deployments` | `sha`; `environment`; `task`, a code; [`repeat`](#repeated-deployments), which is `none`, `retry`, `redeployment`, `rollback` or null for unknown; `statuses`, the completeness of its status history |
+| `deployment_statuses` | `deployment_id`; `state`, one of GitHub's eight, including `waiting`; `environment` or null |
 | `trunk_updates` | `update`, GitHub's activity type; `before_sha`; `sha`, the commit after it; `checks`, the completeness of the checks on that commit |
 
 `environment` holds a `code` and `production`, which is true only if the operator declared the
@@ -219,6 +219,24 @@ so they are not stored, and neither are refs, descriptions, payloads, URLs and t
 The commit identifies what was deployed.
 
 `conflict_work` and `review_tool_metadata` have a status but no table and no record.
+
+### Repeated deployments
+
+`collect` decides `repeat` by [these
+rules](cohort-collection.md#retries-redeployments-and-rollbacks) and stores the answer, because the
+earlier deployments that it depends on may lie outside the interval and are not stored.
+
+**A stored `redeployment` alone does not show that the attempt before it succeeded.** Development
+versions before `retry` existed stored it for every repeat, also after a failure. Such a dataset still
+opens with the same content hash, its answers stay as they are, and its history stays `partial`. The
+file does not say which version stored the answer. If the attempt lies in the interval, its stored
+statuses can show its result. Those of an earlier attempt are not stored, so collect again, within 90
+days of that attempt.
+
+The value `retry` does not raise the schema version. The version counts changes of the tables, and
+this is only a new value in a record, as with the new [reasons](#atomicity-and-semantic-hashes). No
+released version reads schema 3. An earlier development version cannot read a dataset with a `retry`
+or a `waiting` status.
 
 ## Atomicity and semantic hashes
 

@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from merge_carlo.attribution import AttributionConfig, OriginDeclaration
-from merge_carlo.cohort import _batch, _check_run, _mark_repeats, collect_cohort
+from merge_carlo.cohort import _batch, _check_run, collect_cohort
 from merge_carlo.features import build_features
 from merge_carlo.github import Collection, GitHubTransport, TransportLimits
 from merge_carlo.inspection import inspect_dataset, read_dataset, render_inspection
@@ -1174,6 +1174,7 @@ def test_delivery_history_keeps_declared_production_repeats_and_trunk_checks(tmp
         "succeeded": 8,
         # One failure names another environment.
         "failed": 7,
+        "retries": 0,
         "redeployments": 1,
         "rollbacks": 2,
         "unknown_repeats": 0,
@@ -1181,32 +1182,109 @@ def test_delivery_history_keeps_declared_production_repeats_and_trunk_checks(tmp
     assert summary["direct_mainline"] == {"status": "partial", "pushes": 1}
 
 
+STATES = {"s": "success", "f": "failure", "e": "error", "i": "inactive", "p": "in_progress", "w": "waiting"}
+
+
 @pytest.mark.parametrize(
     "history,expected",
     [
-        # Each word is one second, and each pair a commit and a task.
-        ("Ad Am Ad", ["none", "none", "redeployment"]),
-        ("Ad Bd Am Ad Am", ["none", "none", "rollback", "none", "redeployment"]),
+        # Each word is one minute, and each part a commit, a task and the states reported for it, by default a success.
+        # The interval starts at the bar. A capital state names an undeclared environment, and "x" is a refused request.
+        ("| Ad Am Ad", ["none", "none", "redeployment"]),
+        ("| Ad Bd Am Ad Am", ["none", "none", "rollback", "none", "redeployment"]),
         # GitHub states no order within a second, so A may have come back after B or not.
-        ("Ad Am,Bd Ax Cd Ad", ["none", None, "none", None, "none", "rollback"]),
-        ("Ad,Am,Bd", [None, None, "none"]),
-        ("Ad Bd Ad,Am", ["none", "none", None, None]),
-        ("Ad,Bd Am Ad", ["none", "none", None, None]),
+        ("| Ad Am,Bd Ax Cd Ad", ["none", None, "none", None, "none", "rollback"]),
+        ("| Ad,Am,Bd", [None, None, "none"]),
+        ("| Ad Bd Ad,Am", ["none", "none", None, None]),
+        ("| Ad,Bd Am Ad", ["none", "none", None, None]),
         # Two tasks of one commit give the same answer in any order.
-        ("Ad,Am Ad,Am Bd", ["none", "none", "redeployment", "redeployment", "none"]),
-        ("Ad,Ad Ad", [None, None, "redeployment"]),
+        ("| Ad,Am Ad,Am Bd", ["none", "none", "redeployment", "redeployment", "none"]),
+        # Either attempt may be the latest, which matters only if their results differ.
+        ("| Ad,Ad Ad", [None, None, "redeployment"]),
+        ("| Adf,Ade Ad", [None, None, "retry"]),
+        ("| Adf,Ad Ad", [None, None, None]),
+        # Only the latest attempt of the same task counts, and any success of it.
+        ("| Adf Ade Ad Ad", ["none", "retry", "retry", "redeployment"]),
+        ("| Adf Am Ad Am", ["none", "none", "retry", "redeployment"]),
+        ("| Adsf Adfs Ad", ["none", "redeployment", "redeployment"]),
+        ("| Adf Bd Ad", ["none", "none", "rollback"]),
+        # GitHub sets "inactive" after a success, but people can set it too. "in_progress" is not the end.
+        ("| Adsi Adif Adfp Adp Adwpf Ad", ["none", "redeployment", None, None, None, "retry"]),
+        ("| Adx Ad", ["none", None]),
+        ("| AdfS AdF Ad", ["none", "retry", None]),
+        # The results from before the interval are read, but not kept.
+        ("Adf | Ad Ad", ["retry", "redeployment"]),
+        ("Adf Ad Amf | Ad Am", ["redeployment", "retry"]),
+        ("Adx | Ad", [None]),
     ],
 )
-def test_repeats_compare_commits_and_tasks_only_where_the_order_is_known(
-    history: str, expected: list[str | None]
+def test_a_repeat_is_a_retry_only_after_a_known_failure(
+    tmp_path: Path, history: str, expected: list[str | None]
 ) -> None:
-    found: list[dict[str, object]] = [
-        {"sha": pair[0], "task": pair[1], "created_at": (START + timedelta(seconds=second)).isoformat()}
-        for second, pairs in enumerate(history.split())
-        for pair in pairs.split(",")
+    words = history.replace("| ", "").split()
+    first = START - timedelta(minutes=history.split().index("|"))
+    found: list[dict[str, object]] = []
+    answers: dict[str, httpx.Response] = {}
+    for minute, word in enumerate(words):
+        created = first + timedelta(minutes=minute)
+        for part in word.split(","):
+            sha, task, states = part[0], part[1], part[2:] or "s"
+            number = len(found) + 1
+            found.append(deployment(number, created.isoformat(), {"A": A, "B": B, "C": MERGED}[sha], "live", task=task))
+            reported = [
+                {
+                    **deployed(number * 10 + i, STATES[state.lower()], "Live" if state.islower() else "staging"),
+                    "created_at": (created + timedelta(seconds=i)).isoformat(),
+                }
+                for i, state in enumerate(states)
+                if state != "x"
+            ]
+            answers[f"{number}/statuses"] = httpx.Response(403 if "x" in states else 200, json=reported)
+    answers["deployments"] = httpx.Response(200, json=found)
+    data, urls = collect_delivery(tmp_path, answers)
+    kept = sorted(rows(data, "deployments"), key=lambda row: cast(int, row["id"]))
+    assert [row["repeat"] for row in kept] == expected
+    assert optional_statuses(data)["deployment_statuses"] == (
+        ("partial", "permission") if "dx" in history else COMPLETE
+    )
+    assert {row["deployment_id"] for row in rows(data, "deployment_statuses")} <= {row["id"] for row in kept}
+    # One request per deployment in the interval, and one per attempt before it that is repeated inside.
+    asked = {int(url.path.split("/")[-2]) for url in urls if url.path.endswith("/statuses")}
+    earlier = {"Adf | Ad Ad": {1}, "Adf Ad Amf | Ad Am": {2, 3}, "Adx | Ad": {1}}.get(history, set())
+    assert asked == {row["id"] for row in kept} | earlier
+
+
+@pytest.mark.parametrize(
+    "reported,now,expected",
+    [
+        # The repeat started at minute 60. Before or in that minute, the first attempt had not certainly failed.
+        ([("failure", 59)], NOW, "retry"),
+        ([("failure", 60)], NOW, None),
+        ([("failure", 61)], NOW, None),
+        ([("failure", 59), ("in_progress", 59)], NOW, None),
+        ([("failure", 59), ("in_progress", 61)], NOW, None),
+        # After 90 days GitHub may have deleted an earlier success, but one that is left is certain.
+        ([("failure", 59)], NOW + timedelta(days=90), None),
+        ([("success", 59)], NOW + timedelta(days=90), "redeployment"),
+        ([], NOW, None),
+    ],
+)
+def test_a_result_counts_only_if_it_is_certain_when_the_repeat_starts(
+    tmp_path: Path, reported: list[tuple[str, int]], now: datetime, expected: str | None
+) -> None:
+    found = [deployment(n, (START + timedelta(hours=n)).isoformat(), A, "live") for n in (1, 2)]
+    # A status without an environment belongs to that of its deployment.
+    first = [
+        {**deployed(i, state, ""), "created_at": (START + timedelta(hours=1, minutes=minute)).isoformat()}
+        for i, (state, minute) in enumerate(reported, 1)
     ]
-    _mark_repeats(found)
-    assert [row["repeat"] for row in found] == expected
+    answers = {
+        "deployments": httpx.Response(200, json=found),
+        "1/statuses": httpx.Response(200, json=first),
+        "2/statuses": httpx.Response(200, json=[deployed(9, "success")]),
+    }
+    data, _ = collect_delivery(tmp_path, answers, now=now)
+    assert by_id(data, "deployments", "repeat") == {1: ("none",), 2: (expected,)}
 
 
 NONE = "0" * 40
@@ -1221,7 +1299,11 @@ BROKEN = httpx.Response(200, json=ACTIVITY[1:], headers={"Link": '<?page=2>; rel
         ({"deployments": httpx.Response(403)}, {"deployments": REFUSED, "deployment_statuses": REFUSED}),
         # An empty list does not say that nothing is deployed.
         ({"deployments": ABSENT}, {"deployments": UNKNOWN, "deployment_statuses": UNKNOWN}),
-        ({"deployments": httpx.Response(200, json=DEPLOYMENTS[1:2])}, {"deployment_statuses": ("not_requested", None)}),
+        # The only repeat of an attempt from before the interval comes after it.
+        (
+            {"deployments": httpx.Response(200, json=[*DEPLOYMENTS[1:3], {**DEPLOYMENTS[-1], "sha": B}])},
+            {"deployment_statuses": ("not_requested", None)},
+        ),
         ({"statuses": httpx.Response(403)}, {"deployment_statuses": REFUSED}),
         ({"4/statuses": httpx.Response(403)}, {"deployment_statuses": ("partial", "permission")}),
         ({"activity": httpx.Response(403)}, {"trunk_updates": REFUSED, "trunk": REFUSED}),

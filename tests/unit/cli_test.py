@@ -416,7 +416,7 @@ def test_delivery_history_never_guesses_production_and_never_changes_the_exit_co
     ]
     assert lines["declared"][1] == (
         "Production deployment history: partial. Deployments: 1. With a success: 0. With a failure or error: 0. "
-        "Redeployments: 0. Rollbacks: 0. Not comparable with earlier ones: 0."
+        "Retries after a failure: 0. Redeployments: 0. Rollbacks: 0. Relation to earlier ones unknown: 0."
     )
     assert "deployment statuses (permission), trunk updates" in lines["declared"][-1]
 

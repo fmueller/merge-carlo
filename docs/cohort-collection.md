@@ -257,12 +257,16 @@ nothing in the dataset but its dates shows it.
 
 **Cost.** One request per 100 deployments and one per 100 updates of trunk that GitHub has ever
 recorded, because neither list can be limited to a past interval. Then one request per production
-deployment and two per updated trunk commit in the interval, or more for long lists.
+deployment and two per updated trunk commit in the interval, or more for long lists. If a
+deployment in the interval repeats one from before it, the statuses of that earlier one are read too.
+These are at most one per production environment and task, or more if several share one second. Each
+takes one request, or more for a long list, and counts towards the same limit.
 `--max-requests` also limits all requests for deployment statuses together, and all for trunk
 checks together. By default that is 1,000 deployments and 500 commits. The newest are read first.
 At the limit no further one is started, but the last one is finished, so its retries and further
 pages can exceed the limit. Each deployment or update that was left out says `not_requested`, and
-the collection is never `complete`.
+the collection is never `complete`. An attempt before the interval is not stored, so no record
+says `not_requested` for it. If it is left out, the answer of its repeat is unknown.
 
 **Access.** For a private repository, a [fine-grained
 token](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
@@ -303,23 +307,49 @@ What is stored, each with its own completeness:
   **Review-tool metadata** is unavailable because GitHub does not state with which tool a review
   was made.
 
-Redeployments and rollbacks are recognized only by comparing commits. Each production deployment
-is compared with all earlier ones to the same environment, also those before the interval:
+### Retries, redeployments and rollbacks
 
-- `rollback`: a commit that was deployed before, after a different one.
-- `redeployment`: the commit of the deployment just before it, with a task that already ran since
-  that commit came or returned.
-- `none`: neither. Another task on the same commit, such as a migration, is no redeployment.
-- Unknown, if the list of deployments is incomplete, or if the answer may depend on the order of
-  deployments in the same second, which GitHub does not state.
+These are recognized only by comparing commits, tasks and results. Each production deployment is
+compared with all earlier ones to the same environment, also those before the interval:
 
-They are kept but not modeled. One of them, or an unknown answer, makes the deployment history in
-`inspect` `partial`.
+- `rollback`: a commit that was deployed before, after a different one. The results do not matter.
+- `retry`: the commit of the deployment just before it, with a task that already ran since that
+  commit came or returned, and the latest attempt of that task failed.
+- `redeployment`: the same, but the latest attempt of that task succeeded.
+- `none`: none of these. Another task on the same commit, such as a migration, repeats nothing.
+- Unknown, if the list of deployments is incomplete, if the answer may depend on the order of
+  events in the same second, which GitHub does not state, or if the result of that attempt is
+  unknown. After two commits in one second, a repeat stays unknown until another commit is deployed.
+
+Only the attempt that is repeated counts. In deploy, migrate, deploy on one commit, that is the first
+deploy. Its result comes from its [statuses](https://docs.github.com/en/rest/deployments/statuses):
+
+| Statuses of the attempt | Its repeat is |
+| --- | --- |
+| Any `success`, also with a `failure` before or after it, or if other statuses may be missing | `redeployment` |
+| No `success` or `inactive`, all statuses are there, and the last one is a `failure` or `error` from before the repeat | `retry` |
+| None | unknown |
+| No `success`, but one may be missing: not all statuses could be read, or the attempt is more than 90 days old, so GitHub may have deleted one | unknown |
+| No `success`, and the last one is `waiting`, `queued`, `pending` or `in_progress`, or came in or after the second in which the repeat was created | unknown |
+| `inactive` without a `success` | unknown |
+
+GitHub adds `inactive` by itself only to a deployment that succeeded, but anyone who may write
+deployments can set it too, so alone it shows neither a success nor a failure. A status that names an
+environment you did not declare is left out, as in the counts of `inspect`.
+
+A retry is normal work of a pipeline, so it alone leaves the deployment history in `inspect`
+`complete`. Redeployments and rollbacks are kept but not modeled. One of them, or an unknown answer,
+makes the history `partial`. The statuses of an attempt before the interval are read but not stored.
+If they cannot be read, or are of an attempt more than 90 days old, `deployment_statuses` is
+not `complete` either.
+
 What this comparison cannot show:
 
-- A retry after a failure looks like a redeployment, and so do two jobs of one workflow that
-  deploy the same commit to one environment one after the other. The stored statuses show whether
-  the first one failed.
+- Two jobs of one workflow that deploy the same commit with the same task to one environment, one
+  after the other, look like a retry if the first one failed, and like a redeployment if it
+  succeeded. After a failure the history can therefore be `complete` although nothing was retried.
+- GitHub also reports a deployment that a reviewer rejected, or whose run was cancelled, as `failure`
+  or `error`. Its repeat counts as a retry, although nothing may have been deployed before.
 - A rollback by a new commit, such as a revert, is an ordinary deployment.
 - A rollback to a commit that GitHub never listed for that environment is not recognized.
 - A deployment counts for the environment that GitHub names now. If a status moved it to another

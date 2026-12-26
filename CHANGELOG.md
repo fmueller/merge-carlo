@@ -145,7 +145,9 @@ Notable user-facing changes are recorded here using
 - Collect deployments and changes of the default branch with `collect --delivery-history`.
   Declare each production environment with `--production-environment`; no name counts on its
   own. Missing history is reported as unavailable, never as "no pipeline", and does not change
-  the exit code. GitHub deletes earlier deployment statuses after 90 days, so collect in time. No
+  the exit code. A deployment repeated after a failed one counts as a retry and leaves the history
+  complete. Redeployments after a success, rollbacks and repeats with an unknown earlier result make
+  it partial. GitHub deletes earlier deployment statuses after 90 days, so collect in time. No
   simulation assumption uses this history yet. See
   [delivery history](docs/cohort-collection.md#delivery-history).
 - Describe quality signals with `inspect --quality-signals`: list static-analysis findings, confirmed defects,

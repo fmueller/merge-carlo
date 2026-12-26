@@ -26,6 +26,8 @@ _REFUSED = (
 _NO_REASON = "no stored reason"
 _LEAKED = "A response contained your GITHUB_TOKEN and was discarded. Revoke the token."
 _AGAIN = "Repeat the collection with --resume."
+# GitHub describes these deployment states as "has failed" and "experienced an error".
+FAILED_STATES = {"failure", "error"}
 
 
 def _raise_limit(subject: str, option: str) -> str:
@@ -277,18 +279,21 @@ def describe_queue(summary: Mapping[str, object]) -> list[str]:
     return lines
 
 
+def in_production(row: Mapping[str, object]) -> bool:
+    """Tell if a deployment or status counts. A status can name another environment than its deployment."""
+    return row["environment"] is None or cast(dict[str, object], row["environment"])["production"] is True
+
+
 def delivery_summary(data: Mapping[str, object]) -> dict[str, object]:
     """Describe the stored delivery history. Without a production deployment it is unavailable, never "no pipeline".
 
     Redeployments and rollbacks are not modeled, so they make the history partial. An unknown
-    repeat could be one. A failed deployment is an observation of the pipeline, not a defect.
+    repeat could be one. A retry after a failure is modeled. A failed deployment is an observation
+    of the pipeline, not a defect.
     """
 
     def stored(name: str) -> list[dict[str, object]]:
         return cast(list[dict[str, object]], data.get(name, []))
-
-    def is_production(row: Mapping[str, object]) -> bool:
-        return cast(dict[str, object], row["environment"])["production"] is True
 
     requested: dict[object, dict[str, object]] = {
         (row["kind"], row.get("scope")): {"status": row["status"], "reason": row["reason"]}
@@ -304,16 +309,16 @@ def delivery_summary(data: Mapping[str, object]) -> dict[str, object]:
     def complete(*names: str) -> bool:
         return all((collections[name] or {}).get("status") == "complete" for name in names)
 
-    production = {row["id"]: row for row in stored("deployments") if is_production(row)}
+    production = {row["id"]: row for row in stored("deployments") if in_production(row)}
     repeats = Counter(row["repeat"] for row in production.values())
     states: dict[object, set[object]] = {}
     for row in stored("deployment_statuses"):
-        # A status can name another environment than its deployment.
-        if row["environment"] is None or is_production(row):
+        if in_production(row):
             states.setdefault(row["deployment_id"], set()).add(row["state"])
     status = "unavailable"
     if production:
-        whole = complete("deployments", "deployment_statuses") and repeats["none"] == len(production)
+        modeled = repeats["none"] + repeats["retry"]
+        whole = complete("deployments", "deployment_statuses") and modeled == len(production)
         status = "complete" if whole else "partial"
     updates = Counter(cast(str, row["update"]) for row in stored("trunk_updates"))
     pushes = updates["push"] + updates["force_push"]
@@ -328,7 +333,8 @@ def delivery_summary(data: Mapping[str, object]) -> dict[str, object]:
             "stored": len(stored("deployments")),
             "production": len(production),
             "succeeded": sum("success" in found for found in states.values()),
-            "failed": sum(bool(found & {"failure", "error"}) for found in states.values()),
+            "failed": sum(bool(found & FAILED_STATES) for found in states.values()),
+            "retries": repeats["retry"],
             "redeployments": repeats["redeployment"],
             "rollbacks": repeats["rollback"],
             "unknown_repeats": repeats[None],
@@ -354,9 +360,9 @@ def describe_delivery(summary: Mapping[str, object]) -> list[str]:
     else:
         lines.append(
             f"Production deployment history: {deployments['status']}. Deployments: {deployments['production']}. With a "
-            f"success: {deployments['succeeded']}. With a failure or error: {deployments['failed']}. Redeployments: "
-            f"{deployments['redeployments']}. Rollbacks: {deployments['rollbacks']}. Not "
-            f"comparable with earlier ones: {deployments['unknown_repeats']}."
+            f"success: {deployments['succeeded']}. With a failure or error: {deployments['failed']}. Retries after a "
+            f"failure: {deployments['retries']}. Redeployments: {deployments['redeployments']}. Rollbacks: "
+            f"{deployments['rollbacks']}. Relation to earlier ones unknown: {deployments['unknown_repeats']}."
         )
     updates = ", ".join(f"{name} {count}" for name, count in cast(dict[str, int], summary["trunk_updates"]).items())
     lines.append(f"Updates of the default branch: {updates or 'none stored'}. Checks on it: {summary['trunk_checks']}.")
