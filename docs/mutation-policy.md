@@ -85,8 +85,25 @@ mutmut discards calls made before the first test starts.
 
 ### Expected time
 
-**No hosted run has confirmed these times yet.** The code at `5bd32bf` (2026-12-26) has
-21,933 mutants, and a part runs 2,009 to 2,392 of them.
+**The first hosted run finished well within the limits.** Run
+[51944803999](https://github.com/fmueller/merge-carlo/actions/runs/51944803999) of
+2026-12-26 tested the 21,933 mutants of `4d7e84e`. The mutation step took 38 to 83 minutes
+per part, 58 on average and 9.6 hours in total, against its limit of 165. It is one run, so
+it does not show how much the times vary.
+
+| Outcome | Mutants |
+| --- | --- |
+| Killed | 19,271 |
+| Timeout | 29 |
+| Survived | 2,616 |
+| No tests | 17 |
+
+No mutant crashed or was left out, and every module is above the 70% floor. The lowest are
+`reporting` with 77.6% (3,218 of 4,148) and `simulation.domain` with 79.1% (326 of 412).
+
+The rest of this section is the estimate made before that run. It chose the number of parts.
+The code at `5bd32bf` (2026-12-26) has the same 21,933 mutants, and a part runs 2,009 to
+2,392 of them.
 
 | | Expected time of a part |
 | --- | --- |
@@ -112,8 +129,7 @@ slowest, in `engine.run_fifo`, take about 21 minutes each at the test times of t
 limit follows the test times that a hosted runner measures, so it can be longer there. mutmut
 starts such mutants near the end of a part, so a part can take that much longer. The heaviest
 part on the slowest runner should still finish within the step limit, but the upper end of the
-sampling error leaves no margin for a timeout. How many mutants time out in the current code
-is unknown.
+sampling error leaves no margin for a timeout.
 
 ### Balance
 
