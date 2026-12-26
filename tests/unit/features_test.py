@@ -246,6 +246,40 @@ def test_late_snapshots_are_rebuilt_from_dated_history_only() -> None:
     assert [row.pr_id for row in build(data).pull_requests] == [1]
 
 
+def test_a_list_still_being_fetched_at_the_cutoff_leaks_nothing_later() -> None:
+    """The page was requested before the cutoff, but shows a merge and a size from after it."""
+    data = fixture()
+    pulls = data["pull_requests"]
+    assert isinstance(pulls, list)
+    requested, after = "2026-01-14T23:59:00Z", "2026-01-15T00:00:30Z"
+    pulls[0].update(updated_at=after, merged_at=after, additions=999_999)
+    for pull in pulls:
+        pull.update(observed_at=requested, fetched_at="2026-01-15T00:01:00Z")
+
+    result = build(data)
+
+    (first,) = result.pull_requests
+    assert first.size_snapshot is None
+    assert first.ready_to_merge_elapsed_completion_conditioned is None
+    assert (first.fixed_horizon_eligible, first.merged_within_horizon) == (True, False)
+    assert result.rebuilt_history is not None and result.observed_after_cutoff == 2
+
+    # A later cutoff keeps the merge, although it is dated after the row's own observation time.
+    result = build(data, cutoff=CUTOFF + timedelta(minutes=1))
+    first, second = result.pull_requests
+    assert first.ready_to_merge_elapsed_completion_conditioned == timedelta(days=9, hours=15, seconds=30)
+    assert first.size_snapshot is not None and first.size_snapshot.additions == 999_999
+    # The size may be from any time up to the end of the fetch.
+    assert first.size_snapshot.observed_at == CUTOFF + timedelta(minutes=1)
+    assert (second.fixed_horizon_eligible, second.merged_within_horizon) == (True, False)
+    assert result.rebuilt_history is None and result.observed_after_cutoff == 0
+
+    # The end of the fetch alone does not say when a pull request was seen.
+    for pull in pulls:
+        del pull["observed_at"]
+    assert build(data, cutoff=CUTOFF + timedelta(minutes=1)).pull_requests == ()
+
+
 def test_one_late_review_rebuilds_history_and_keeps_reviews_from_before_the_cutoff() -> None:
     data = fixture()
     pulls, reviews, events = data["pull_requests"], data["reviews"], data["lifecycle_events"]
@@ -280,13 +314,15 @@ def test_a_pull_request_created_at_the_cutoff_needs_no_rebuild() -> None:
     # A review observed exactly at the cutoff is known; PR 3's late one belongs to later work.
     reviews[-1]["observed_at"] = at
     reviews.append({**reviews[-1], "id": 23, "pr_id": 3, "submitted_at": at, "observed_at": "2026-01-16T00:00:00Z"})
-    pulls.append({**pulls[1], "id": 3, "created_at": at, "updated_at": at, "observed_at": "2026-01-16T00:00:00Z"})
+    # Its page was requested at the cutoff, but its fetch ended later, so its size was not known at the cutoff.
+    late = {"observed_at": at, "fetched_at": "2026-01-16T00:00:00Z"}
+    pulls.append({**pulls[1], "id": 3, "created_at": at, "updated_at": at, **late})
     features.append({**features[1], "id": 3, "pr_id": 3, "ready_at": at})
     events.append({"id": 44, "pr_id": 3, "event": "ready_for_review", "created_at": at})
     statuses += [{"kind": kind, "pr_id": 3, "status": "complete"} for kind in ("reviews", "lifecycle_events")]
 
     assert build(data) == replace(build(), observed_after_cutoff=1)
-    del pulls[-1]["observed_at"]
+    del pulls[-1]["observed_at"], pulls[-1]["fetched_at"]
     assert build(data) == replace(build(), observed_after_cutoff=1)
 
 

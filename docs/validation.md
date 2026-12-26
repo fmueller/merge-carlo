@@ -137,8 +137,8 @@ backlog gate, that gate is not evaluated and the flag
 
 The command writes nothing and exits 3 if any pull-request, review or lifecycle
 collection is incomplete. It exits 2 if either interval has no arrival with
-seven days of follow-up, or if the pull-request list was read before the
-validation interval ended. Choose an analysis end that is over before collection
+seven days of follow-up, or if any stored pull request has an `observed_at`
+before the validation interval ended. Choose an analysis end that is over before collection
 starts: GitHub pages are read over time, not as one snapshot.
 
 Preparation always writes `in_sample_diagnostic: false`. The in-sample diagnostic

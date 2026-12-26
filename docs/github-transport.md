@@ -22,6 +22,10 @@ Accept header, `merge-carlo` User-Agent, and configurable `api_version`
 failures; extraction writers must carry it into every extraction manifest.
 No cookie jar, environment proxies, automatic redirects, or write methods exist.
 
+`Collection.requested_at` holds one time per record: just before the request that supplied
+its page was sent, after any wait, retry or redirect. `collect` takes it from the clock
+passed as `stamp`, which is the current time by default.
+
 `Collection.status` is `complete`, `partial`, or `unavailable`. Earlier pages
 are retained after a later failure. Limits yield `partial`, never a falsely
 complete empty history. `reason` contains a fixed diagnostic code, not server

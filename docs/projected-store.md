@@ -48,7 +48,9 @@ Only typed allowlisted fields survive projection: numeric immutable IDs, PR
 numbers, constrained states, UTC timestamps, actor pseudonyms/kinds, commit SHA
 identifiers, PR change counts, CI status/conclusion and readiness/origin fields
 with provenance basis. A `review_dismissed` event also keeps the ID and the
-original state of the dismissed review, and nothing else about it. Missing
+original state of the dismissed review, and nothing else about it. Pull requests and
+reviews keep their [observation times](cohort-collection.md#observation-times); one
+without `observed_at` or `fetched_at` is stored without the field. Missing
 optional fields remain null. Raw titles, bodies, descriptions, diffs, patches,
 commit messages, emails, logins, avatars, URLs and check output are not stored.
 Invalid retained fields reject the entire save with a static `StoreError`; they

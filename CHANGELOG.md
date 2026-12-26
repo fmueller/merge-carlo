@@ -162,6 +162,13 @@ Notable user-facing changes are recorded here using
   week is left, or the dataset holds no pull request, calibration now fails and says what
   to do. A dataset collected after its last training week gives the same results. See
   [complete training weeks](docs/feature-builder.md#complete-training-weeks).
+- `collect` no longer lets a pull request that merged while the list was being read count
+  as not merged. Each pull request now carries the time its page was requested, and
+  calibration, training weeks and `prepare-validation` rely on it. **Collect again if a
+  training week, the validation interval or an outcome horizon you rely on ended while
+  `collect` was running.** Otherwise this fix needs no new collection. Existing datasets stay
+  readable with the same results. Version 0.1.1 cannot read newly collected datasets. See
+  [observation times](docs/cohort-collection.md#observation-times).
 - A calibration coverage record may no longer carry an email address or a line break
   as its repository, or an unknown lifecycle exclusion, because the model card
   repeats them.

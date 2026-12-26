@@ -79,6 +79,7 @@ class _StoredHead(_StoredModel):
 
 class _StoredPull(_StoredModel):
     observed_at: AwareDatetime | None = None
+    fetched_at: AwareDatetime | None = None
     id: Identifier
     number: Identifier
     state: Literal["open", "closed"]
