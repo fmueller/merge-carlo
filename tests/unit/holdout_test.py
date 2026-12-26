@@ -227,10 +227,14 @@ def test_history_after_the_cutoff_cannot_change_the_fitted_model(tmp_path: Path,
     after.pull(11, CUTOFF, origin="ai", merged_at="2026-02-03T00:00:00Z")
     after.pull(12, "2026-02-09T00:00:00Z", user=None)
     # Closed before the interval, so only its later reopening made the collector keep it.
-    after.pull(13, "2025-12-01T00:00:00Z")
-    after.review(13, "2025-12-03T00:00:00Z")
-    for name, at in (("ready_for_review", "2025-12-02"), ("closed", "2025-12-04"), ("reopened", "2026-02-10")):
-        after.event(13, name, f"{at}T00:00:00Z")
+    for pr_id, ready in ((13, "2025-12-02"), (14, "2026-01-13")):
+        after.pull(pr_id, "2025-12-01T00:00:00Z", origin="ai")
+        after.review(pr_id, "2025-12-03T00:00:00Z")
+        for name, at in (("ready_for_review", ready), ("closed", "2025-12-04"), ("reopened", "2026-02-10")):
+            after.event(pr_id, name, f"{at}T00:00:00Z")
+    # An earlier reopening, undone before the interval, does not explain why it was collected either.
+    after.event(14, "reopened", "2025-12-05T00:00:00Z")
+    after.event(14, "closed", "2025-12-06T00:00:00Z")
     # The store exports rows ordered by their final content, such as close time.
     after.data["pull_requests"].reverse()
     after.prepare(tmp_path / "after")
@@ -463,6 +467,53 @@ def test_no_usable_training_pull_request_is_refused_with_the_counts_of_its_inter
     with pytest.raises(ValueError, match=message):
         value.prepare(tmp_path / "out")
     assert list(tmp_path.rglob("*")) == [tmp_path / "out"]
+
+
+@pytest.mark.parametrize(("reopened", "known"), [("2026-02-01T23:59:59Z", 1), (CUTOFF, 0), ("2026-02-02T00:00:01Z", 0)])
+def test_work_that_only_a_later_reopening_brought_in_is_not_fitted(tmp_path: Path, reopened: str, known: int) -> None:
+    value = dataset()
+    value.pull(4, "2025-12-01T00:00:00Z", origin="ai")
+    # Closed before the analysis start and marked ready while closed.
+    for name, at in (("closed", "2025-12-04T00:00:00Z"), ("ready_for_review", "2026-01-13T00:00:00Z")):
+        value.event(4, name, at)
+    value.event(4, "reopened", reopened)
+    # Closed exactly at the analysis start, so it was collected without any reopening.
+    value.pull(5, "2025-12-01T00:00:00Z", closed_at="2026-01-05T00:00:00Z")
+    value.event(5, "ready_for_review", "2026-01-13T00:00:00Z")
+    record = value.prepare(tmp_path / "out")
+
+    calibration = json.loads((tmp_path / "out/model/calibration.json").read_text())
+    assert calibration["usable_pull_requests"] == 4
+    assert calibration["coverage"]["lifecycle_exclusion_counts"]["reopened"] == known
+    assert calibration["coverage"]["origin_counts"]["ai"] == record.fitting.origin_counts["ai"] == known
+    data = evidence(tmp_path / "out")
+    assert data["observed"]["initial_backlog"] == 2 + known
+    assert [row["pr_id"] for row in data["arrivals"]] == ["10"]
+    assert record.validation.already_fitted == 0
+
+    # Beside work that is not usable either, but still fills the delay benchmark.
+    for pr_id in (1, 2, 3, 5):
+        value.event(pr_id, "reopened", "2026-01-15T00:00:00Z")
+    counts = f"\\({4 + known} in the rebuilt history; lifecycle exclusions: reopened {4 + known}\\)$"
+    with pytest.raises(ValueError, match=counts):
+        value.prepare(tmp_path / "refused")
+    assert not (tmp_path / "refused").exists()
+
+
+@pytest.mark.parametrize(("reopened", "known"), [("2026-03-01T23:59:59Z", 1), (END, 0)])
+def test_work_reopened_only_after_the_validation_interval_is_not_counted(
+    tmp_path: Path, reopened: str, known: int
+) -> None:
+    value = dataset()
+    value.pull(60, "2025-12-01T00:00:00Z")
+    value.pull(61, "2025-12-01T00:00:00Z", user=None)
+    for pr_id in (60, 61):
+        for name, at in (("closed", "2025-12-04T00:00:00Z"), ("ready_for_review", "2026-02-10T00:00:00Z")):
+            value.event(pr_id, name, at)
+        value.event(pr_id, "reopened", reopened)
+    record = value.prepare(tmp_path / "out").validation
+    assert (record.included, record.missing_author, record.completed_before_readiness) == (1 + known, known, 0)
+    assert evidence(tmp_path / "out")["observed"]["arrivals_unplaced"] == known
 
 
 def test_duty_outside_the_validation_interval_is_not_checked(tmp_path: Path) -> None:

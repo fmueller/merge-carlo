@@ -138,10 +138,10 @@ so are CI observations, which need a head commit. Readiness comes from a dated
 pull request opened ready has unknown readiness. A pull request last observed
 before the cutoff proves outcomes only up to that observation, even when its
 reviews were observed later, and weeks after the collected interval are never
-certified. A pull request closed before the analysis interval began and not
-reopened before the cutoff is left out: the collector kept it only because of a
-later reopening, which was not known at the cutoff. One reopened before the
-cutoff stays in the counts as a `reopened` exclusion.
+certified. A pull request whose last close before the cutoff came before the analysis
+interval, with no reopening between that close and the cutoff, is left out: the
+collector kept it only because of a later reopening, which was not known at the
+cutoff. One reopened in between stays in the counts as a `reopened` exclusion.
 
 A dataset with no pull request created before the cutoff has nothing to rebuild.
 `FeatureSet.observed_after_cutoff` counts the pull requests observed after the
