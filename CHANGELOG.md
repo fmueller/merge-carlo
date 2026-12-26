@@ -56,7 +56,8 @@ Notable user-facing changes are recorded here using
   the resolved limits, the time from ready to integration, batch size and age, branch lifetime,
   unfinished work, how many batches wait for a blocking review, and how many reviews request
   changes. The two policy names change nothing by themselves; the batching and review you
-  declare do. Trunk breakage is not modeled. Start from
+  declare do. The report says which rules of the model favor batches over single pull requests. Trunk
+  breakage is not modeled. Start from
   [`examples/integration-policies.yaml`](examples/integration-policies.yaml); see
   [compare integration policies](docs/configuration.md#compare-integration-policies).
 - Integrate directly to trunk and review afterwards, or bypass review for some batches:

@@ -176,7 +176,8 @@ debt and the bypassed increments of the runs that have them. No paired delta of 
 
 `pipeline` in `integration_policies` holds the resolved settings of a scenario's deployment pipeline: the
 trigger, the cadence or the number of weekly times and their timezone, the shortest and longest attempt, both
-probabilities, the attempts per run and the fix-forward delay. It is `null` without one. The report then adds
+probabilities, the attempts per run and the fix-forward delay. It is `null` without one, and the reader then rejects
+`pipeline.*` rows with values for that scenario. The report then adds
 the [pipeline measures](limitations.md#pipeline-measures), and the limitation
 `rollback_runner_capacity_and_activation_not_modeled` marks the bundle. In a run without a pipeline, every
 `pipeline.*` row has the reason `no_pipeline`, or `engine_truncated` for a truncated run. A run in which
@@ -191,6 +192,12 @@ rework delay. The report then adds the friction measures of every batch run. In 
 verification, conflicts or curves, the rows about them have the reason `no_flaky_verification`, `no_declared_conflicts` or
 `no_response_curve`. A run of pull requests has `no_integration_policy` in every `friction.*` row except
 `attempts_per_integrated_increment`.
+
+Two settings are only in `resolved-scenarios.json`: `max_deployment_attempts` and the points of a curve. If a scenario
+has a pipeline or a curve, the report reads that file too, to show the limit and whether the curve rises or falls. If the
+file is missing or larger than 16 MiB, the report names it in place of the limit and leaves out the direction. The
+reader rejects a file that it cannot read, that is not valid JSON, or that has an unknown schema version or a missing or
+invalid value in these settings.
 
 **Extrapolated curve values** are labeled in four places. `curve_uses` in `summary.json` lists each run with a curve: how
 many values all its usable replications read, how many of them were extrapolated, and in how many replications. The

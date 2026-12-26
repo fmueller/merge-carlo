@@ -526,8 +526,10 @@ Before you compare policies:
 - **Use a warm-up longer than the largest age limit, and not a multiple of a long cadence.**
   Otherwise the window starts before long-lived batches have settled, or in the moment when the
   cadence closes all of them.
-- **Do not read the results as safety.** Trunk breakage is not modeled, and one verification attempt
-  takes the same time for a batch of any size. Add
+- **Know what favors batches.** One verification attempt takes the same time for a batch of any size. After
+  requested changes, a batch keeps its passed verification, while a pull request draws it again and can fail.
+  To compare without the second difference, declare single pull requests as `{rule: one_increment_per_batch}`.
+- **Do not read the results as safety.** Trunk breakage is not modeled. Add
   [friction](#add-verification-retries-and-conflicts) to model flaky verification and conflicts.
 
 [Integration measures](limitations.md#integration-measures) defines what the report shows.
@@ -712,8 +714,8 @@ Before you compare pipelines:
   waiting, which the model adds itself. Duration is elapsed time, never effort.
 - **Read the undeployed work first.** Work that has not reached production has no time to deployment, so a
   blocked pipeline can show short times.
-- **Compare over many replications.** Scenarios share which increments fail. Durations and flakes mostly
-  differ by chance when scenarios group work differently or start runs at other times.
+- **Compare over many replications.** Scenarios share which increments fail. If they group work differently
+  or start runs at other times, they can draw other durations and flakes. How many depends on the load.
 - **Do not compare run counts or failure rates as output.** A run can carry one increment or twenty, and one
   that carries more fails more often.
 - **Fix-forward is only a delay.** It is not modeled coding effort. Rollback, runner capacity and feature
@@ -937,6 +939,8 @@ Before you compare gates:
 - **Declare the same friction and failures on both sides**, as above. With fixed probabilities, the same
   increments then fail and conflict, unless the horizon or an abandonment cuts work off. With a curve, only the random
   draws are shared. Flakes and varying build times depend on the grouping and differ by chance.
+- **Do not read fewer attempts with a queue as fewer failures.** `direct_verification` verifies a batch
+  again after every requested change and every conflict. With a queue, both come before the next build.
 - **Declare the time of one build**, not the time from entering the queue to integration. That one includes waiting,
   which the model adds itself. It is elapsed time, never effort.
 

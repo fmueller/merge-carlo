@@ -3,7 +3,8 @@
 import math
 import os
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal, Self
 
@@ -455,6 +456,12 @@ class Summary(Contract):
             or batched - {scenario for _, scenario in units}
         ):
             raise ValueError("integration settings need one entry per scenario that counts batches")
+        deploying = _deploying(self)
+        if any(
+            row.metric.startswith("pipeline.") and row.summary.defined and row.scenario not in deploying
+            for row in self.rows
+        ):
+            raise ValueError("pipeline values need the settings of a pipeline")
         if {item.scenario for item in self.integration_policies if item.gate == "merge_queue"} != batched & set(queued):
             raise ValueError("the gate merge_queue and the settings of its queue need each other")
         curved = {
@@ -521,6 +528,75 @@ class Summary(Contract):
         return self
 
 
+class _ResolvedPoint(BaseModel):
+    value: float
+
+
+class _ResolvedCurve(BaseModel):
+    points: list[_ResolvedPoint]
+
+    @property
+    def direction(self) -> str:
+        values = [point.value for point in self.points]
+        steps = list(pairwise(values))
+        directions = (("rising", any(a < b for a, b in steps)), ("falling", any(a > b for a, b in steps)))
+        return " and ".join(name for name, found in directions if found)
+
+
+class _ResolvedRetries(BaseModel):
+    flake_probability: float | _ResolvedCurve
+
+
+class _ResolvedConflicts(BaseModel):
+    probability: float | _ResolvedCurve
+    delay_seconds: list[float] | _ResolvedCurve | None = None
+
+
+class _ResolvedFriction(BaseModel):
+    retries: _ResolvedRetries | None = None
+    conflicts: _ResolvedConflicts | None = None
+
+
+class _ResolvedPipeline(BaseModel):
+    max_deployment_attempts: int
+
+
+class _ResolvedIntegration(BaseModel):
+    pipeline: _ResolvedPipeline | None = None
+    friction: _ResolvedFriction | None = None
+
+
+class _ResolvedScenario(BaseModel):
+    name: str
+    integration: _ResolvedIntegration | None = None
+
+
+class _ResolvedExperiment(BaseModel):
+    scenarios: list[_ResolvedScenario]
+
+
+class _Resolved(BaseModel):
+    """The settings that the report shows and only resolved-scenarios.json has. Every other field is ignored."""
+
+    schema_version: Literal[1]
+    experiment: _ResolvedExperiment
+
+
+def _resolved_integrations(results: Path, summary: Summary) -> dict[str, _ResolvedIntegration]:
+    """Read the declared settings that summary.json lacks; empty if none are shown or the file is missing or large."""
+    if not summary.curve_uses and not _deploying(summary):
+        return {}
+    try:
+        with (results / "resolved-scenarios.json").open("rb") as source:
+            payload = source.read(MAX_SUMMARY_BYTES + 1)
+    except FileNotFoundError:
+        return {}
+    if len(payload) > MAX_SUMMARY_BYTES:
+        return {}
+    scenarios = _Resolved.model_validate_json(payload).experiment.scenarios
+    return {item.name: item.integration for item in scenarios if item.integration is not None}
+
+
 def markdown(value: str) -> str:
     """Escape metadata as literal text, including HTML, pipes and newlines."""
     return "".join(
@@ -580,6 +656,17 @@ def _cell(stats: MetricSummary | None) -> str:
     return f"null ({markdown('not_recorded')})" if stats is None else _interval(stats)
 
 
+def _in_words(summary: Summary, stats: MetricSummary, causes: Collection[str]) -> bool:
+    """Tell whether a cell says "no value" instead of null; reports without an integration policy keep null."""
+    return bool(summary.integration_policies) and not stats.defined and len(causes) == 1
+
+
+def _row_cell(summary: Summary, row: SummaryRow | None) -> str:
+    if row is not None and _in_words(summary, row.summary, row.undefined_reasons):
+        return f"no value ({markdown(*row.undefined_reasons)})"
+    return _cell(None if row is None else row.summary)
+
+
 def _trunk_breakage(summary: Summary) -> str:
     """Return the limitation that belongs beside every comparison of runs with and without a queue."""
     if not summary.merge_queues:
@@ -613,6 +700,21 @@ def _pull_request_pairs(summary: Summary) -> list[Comparison]:
     return [pair for pair in summary.comparisons if not batched & {scenario for _, scenario in pair.sides}]
 
 
+def _batch_pairs(summary: Summary) -> list[Comparison]:
+    batched = _batched(summary)
+    return [pair for pair in summary.comparisons if batched & {scenario for _, scenario in pair.sides}]
+
+
+def _left_out(summary: Summary) -> str:
+    """Say where the comparisons are that a table of pull requests lacks."""
+    if not _batch_pairs(summary):
+        return ""
+    return (
+        "Comparisons with a run that has an integration policy are left out; they are under Comparisons with an "
+        "integration policy. "
+    )
+
+
 def _review_queue(summary: Summary, measures: str) -> str:
     """Tell the older queue measures apart from the merge queue, in reports that have both."""
     return f"{measures} cover the review queue, not the merge queue. " if summary.merge_queues else ""
@@ -626,7 +728,7 @@ def _clocks(summary: Summary) -> str:
 
     def cells(run: tuple[str, str], level: str, names: tuple[str, ...]) -> str:
         found = [rows.get((*run, f"{level}.{name}")) for name in names]
-        return " | ".join(_cell(None if row is None else row.summary) for row in found)
+        return " | ".join(_row_cell(summary, row) for row in found)
 
     def undefined(run: tuple[str, str], metric: str) -> str:
         total = summary.requested_replications
@@ -698,13 +800,13 @@ def _run_table(
 
 
 def _workload(summary: Summary) -> str:
-    rows = {(row.assumption, row.scenario, row.metric): row.summary for row in summary.rows}
+    rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
     runs = _pull_request_runs(summary)
     if not runs:
         return ""
 
     def table(columns: tuple[tuple[str, str], ...]) -> str:
-        return _run_table(runs, columns, lambda key: _cell(rows.get(key)))
+        return _run_table(runs, columns, lambda key: _row_cell(summary, rows.get(key)))
 
     return (
         "\n\n### Work balance and reviewer service\n\n"
@@ -742,12 +844,16 @@ def _workload(summary: Summary) -> str:
     )
 
 
-def _reasoned_cell(rows: dict[tuple[str, str, str], SummaryRow], key: tuple[str, str, str]) -> str:
+def _reasoned_cell(
+    rows: dict[tuple[str, str, str], SummaryRow], key: tuple[str, str, str], *, in_words: bool = True
+) -> str:
     row = rows.get(key)
     if row is None:
         return _cell(None)
     if not row.summary.excluded:
         return _interval(row.summary)
+    if in_words and not row.summary.defined and len(row.undefined_reasons) == 1:
+        return f"no value ({markdown(*row.undefined_reasons)})"
     causes = ", ".join(_causes(row.undefined_reasons, row.summary.excluded))
     return f"{_interval(row.summary)}; undefined in {row.summary.excluded} of {row.summary.total} ({causes})"
 
@@ -765,7 +871,8 @@ def _merge_queue(summary: Summary) -> str:
         assumption, scenario, metric = key
         if scenario in batches and metric == "all_work.merges":
             metric = "integration.integrated_batches"
-        return _reasoned_cell(rows, (assumption, scenario, metric))
+        # A report without an integration policy keeps the form it had before there were any.
+        return _reasoned_cell(rows, (assumption, scenario, metric), in_words=bool(summary.integration_policies))
 
     def table(*columns: tuple[str, str]) -> str:
         return _run_table(runs, columns, cell)
@@ -786,7 +893,9 @@ def _merge_queue(summary: Summary) -> str:
         )
         + "Only runs with a merge queue have these measures. "
         "An entry is one stay in the queue, so a pull request that returns after an ejection counts again. The cells "
-        "give the median [5%, 95%] over the runs where a value is defined, and say how many runs have none.\n\n"
+        "give the median [5%, 95%] over the runs where a value is defined, and say how many runs have none"
+        + (", or give only the reason if it is the same for all runs" if summary.integration_policies else "")
+        + ".\n\n"
         "| Scenario | Isolation | Maximum group size | Maximum concurrent builds | Build durations |"
         f"{' Entries |' if batches else ''}\n"
         f"| --- | --- | --- | --- | --- |{' --- |' if batches else ''}\n"
@@ -942,6 +1051,11 @@ def _integration(summary: Summary) -> str:
     reviewed_before = _reviewed_before(summary)
     gate = "gate, merge queue, " if _queued_batches(summary) else ""
     friction = ", friction" if any(item.friction for item in summary.integration_policies) else ""
+    sized = [
+        item.scenario
+        for item in summary.integration_policies
+        if item.friction and any(value.curve_input == "batch_size" for value in item.friction.values)
+    ]
 
     def table(shown: list[tuple[str, str]], *columns: tuple[str, str]) -> str:
         return _run_table(shown, columns, lambda key: _reasoned_cell(rows, key))
@@ -974,6 +1088,17 @@ def _integration(summary: Summary) -> str:
             f"{_review(item)} | {_packaging(item)} |"
             for item in summary.integration_policies
         )
+        + "\n\n**Two rules of the model can favor batches.** First, one verification attempt"
+        + (", or one build of a merge queue," if _queued_batches(summary) else "")
+        + " takes the same time for a batch of any size, which can favor large batches. "
+        + (
+            f"In {', '.join(map(markdown, sized))}, friction also follows a declared curve over batch&#95;size. "
+            if sized
+            else ""
+        )
+        + "Second, an increment that has passed verification in a batch keeps that result, also after requested "
+        "changes. A pull request then draws it again and can fail. If the batch is verified again, that takes the "
+        "full time, but such an increment cannot make it fail."
         + (
             "\n\nWith the gate merge&#95;queue, a batch enters the merge queue above instead of being verified on its "
             "own. A blocking review comes before the queue, also again after a failure or conflict in it. The "
@@ -1077,17 +1202,13 @@ def _post_integration_review(summary: Summary) -> str:
 
     return (
         "\n\n### Review after integration\n\n"
-        "These runs integrate a batch as soon as its verification passes"
+        + _batch_trunk_breakage(summary)
+        + "These runs integrate a batch as soon as its verification passes"
         + (", or when it merges from its merge queue" if queued else "")
         + ". The batch then creates one review item, "
         "which waits for a reviewer other than its author. Integration here does not mean that anyone reviewed the "
-        "work. "
-        + (
-            "A batch does not wait for its review"
-            if _queued_batches(summary)
-            else "A batch integrates earlier than with blocking review"
-        )
-        + ", but its one review is still due.\n\n"
+        "work. The same batch in the same packaging can integrate earlier than with blocking review, because it does "
+        "not wait for its review. That one review is still due.\n\n"
         "Remediation after a post-integration finding is not modeled. A finding is counted, but it causes no rework, "
         "no second review and no change to the integration, so its cost and time are missing from every result of "
         "these runs. A finding is an assumed review outcome, not a defect.\n\n"
@@ -1120,7 +1241,7 @@ def _post_integration_review(summary: Summary) -> str:
             ("Reviews with findings", "post_integration_review.reviews_with_findings"),
         )
         + "\n\nItems waiting are integrated batches whose review has not started. They are not the queue of work that "
-        "waits for a review before it integrates. Utilization is the share of the declared duty, in seconds, that "
+        "waits for a review before it integrates. Duty is in seconds, and utilization is the share of it that "
         "reviewers spend on reviews.\n\n"
         + table(
             ("Items waiting, time average", "post_integration_review.waiting_items_time_average"),
@@ -1139,7 +1260,7 @@ def _schedule(item: PipelineSettings) -> str:
     return "none"
 
 
-def _pipeline(summary: Summary) -> str:
+def _pipeline(summary: Summary, resolved: Mapping[str, _ResolvedIntegration]) -> str:
     """Show the deployments of runs with a pipeline; empty when none has one."""
     scenarios = _deploying(summary)
     if not scenarios:
@@ -1152,11 +1273,13 @@ def _pipeline(summary: Summary) -> str:
 
     def settings(scenario: str, item: PipelineSettings) -> str:
         shortest, longest = _exact(item.shortest_attempt_seconds), _exact(item.longest_attempt_seconds)
+        declared = resolved.get(scenario, _ResolvedIntegration()).pipeline
+        limit = "see resolved-scenarios&#46;json" if declared is None else declared.max_deployment_attempts
         return (
             f"| {markdown(scenario)} | {markdown(item.trigger)} | {_schedule(item)} | "
             f"{shortest if shortest == longest else f'{shortest} to {longest}'} | "
             f"{_exact(item.increment_failure_probability)} | {_exact(item.flake_probability)} | "
-            f"{item.max_run_attempts} | {_exact(item.fix_forward_seconds)} |"
+            f"{item.max_run_attempts} | {_exact(item.fix_forward_seconds)} | {limit} |"
         )
 
     return (
@@ -1171,8 +1294,9 @@ def _pipeline(summary: Summary) -> str:
         "All values in this table are declared or calibrated inputs, with their source in model-card&#46;json. "
         "Durations are elapsed seconds.\n\n"
         "| Scenario | Trigger | Schedule | Duration of one attempt | Failure probability per increment | "
-        "Flake probability per attempt | Attempts per run, at most | Fix-forward delay |\n"
-        "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        "Flake probability per attempt | Attempts per run, at most | Fix-forward delay | "
+        "Attempts per increment, at most |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
         + "\n".join(
             settings(item.scenario, item.pipeline) for item in summary.integration_policies if item.pipeline is not None
         )
@@ -1199,7 +1323,7 @@ def _pipeline(summary: Summary) -> str:
         "and counts failed runs and flaky retries, also those before the window. Blocked time is the part of the "
         "window that falls in a fix-forward delay, in seconds. Work also waits for runs in progress and, with a "
         "schedule, for the next time. A replication in which an increment would need more attempts than "
-        "its limit allows is engine-truncated. It has no result at all, not even for its integration.\n\n"
+        "the limit per increment above is engine-truncated. It has no result at all, not even for its integration.\n\n"
         + table(
             ("Runs finished", "pipeline.finished_runs"),
             ("Failed for an increment", "pipeline.increment_failure_runs"),
@@ -1212,8 +1336,10 @@ def _pipeline(summary: Summary) -> str:
     )
 
 
-def _friction_settings(item: FrictionSettings) -> str:
-    def shown(value: FrictionValue | None, missing: str) -> str:
+def _friction_settings(item: FrictionSettings, resolved: _ResolvedFriction) -> str:
+    retries, conflicts = resolved.retries, resolved.conflicts
+
+    def shown(value: FrictionValue | None, missing: str, source: float | list[float] | _ResolvedCurve | None) -> str:
         if value is None:
             return missing
         smallest, largest = _exact(value.smallest), _exact(value.largest)
@@ -1221,23 +1347,31 @@ def _friction_settings(item: FrictionSettings) -> str:
         if value.curve_input is None or value.curve_start is None or value.curve_end is None:
             return declared
         fitted = "; fitted, as declared" if value.fitted else ""
+        direction = source.direction if isinstance(source, _ResolvedCurve) else ""
+        if direction == "falling":
+            declared = f"{largest} to {smallest}"
+        curve = f"{direction} curve" if direction else "curve"
         return (
-            f"{declared}, curve over {markdown(value.curve_input)} from {_exact(value.curve_start)} to "
+            f"{declared}, {curve} over {markdown(value.curve_input)} from {_exact(value.curve_start)} to "
             f"{_exact(value.curve_end)}{fitted}"
         )
 
     modeled = item.conflict_probability is not None
     return " | ".join(
         (
-            shown(item.flake_probability, "not modeled"),
+            shown(item.flake_probability, "not modeled", retries.flake_probability if retries else None),
             "not modeled" if item.max_attempts is None else str(item.max_attempts),
-            shown(item.conflict_probability, "not modeled"),
-            shown(item.conflict_delay_seconds, "the rework delay" if modeled else "not modeled"),
+            shown(item.conflict_probability, "not modeled", conflicts.probability if conflicts else None),
+            shown(
+                item.conflict_delay_seconds,
+                "the rework delay" if modeled else "not modeled",
+                conflicts.delay_seconds if conflicts else None,
+            ),
         )
     )
 
 
-def _friction(summary: Summary) -> str:
+def _friction(summary: Summary, resolved: Mapping[str, _ResolvedIntegration]) -> str:
     """Show the verification attempts and conflicts of batches; empty when no scenario declares friction."""
     scenarios = _frictional(summary)
     if not scenarios:
@@ -1251,21 +1385,30 @@ def _friction(summary: Summary) -> str:
 
     declared = [(item.scenario, item.friction) for item in summary.integration_policies if item.friction is not None]
     fitted = any(value.fitted for _, item in declared for value in item.values)
+    queued = _queued_batches(summary)
+
+    def settings(scenario: str, item: FrictionSettings) -> str:
+        source = resolved.get(scenario, _ResolvedIntegration()).friction or _ResolvedFriction()
+        return f"| {markdown(scenario)} | {_friction_settings(item, source)} |"
+
     return (
         "\n\n### Verification retries and conflicts\n\n"
         + _batch_trunk_breakage(summary)
         + "**A verification failure, a flake or a conflict is a workflow event, not evidence of a defect or a measure "
-        "of developer productivity.** An attempt without a failing increment can flake. It is then repeated at once, "
-        "up to the declared number of attempts. If the last one flakes, the batch returns after the rework delay. A "
-        "conflict is checked when a batch would integrate. The batch then waits for the conflict delay, which replaces "
-        "the rework delay, and is verified again. With blocking review it is also reviewed again.\n\n"
+        "of developer productivity.** "
+        + ("With the gate direct&#95;verification, an" if queued else "An")
+        + " attempt without a failing increment can flake. It is then repeated at once, up to the declared number of "
+        "attempts. If the last one flakes, the batch returns after the rework delay. A conflict is checked when "
+        f"{'such a' if queued else 'a'} batch would integrate. The batch then waits for the conflict delay, which "
+        "replaces the rework delay, and is verified again. If it had a blocking review, it is also reviewed again.\n\n"
         + (
             "With the gate merge&#95;queue, the builds of the queue take the place of attempts. One build can verify "
             "several batches, so attempts are not counted here; see the builds under Merge queue. A build without a "
             "failing batch can flake, with the highest probability of its batches. If the retries run out, its "
             "batches return to the end of the queue at once. A conflict is checked when the group of a batch "
-            "starts.\n\n"
-            if _queued_batches(summary)
+            "starts, before the build. The batch then waits for the same delay and, if it had a blocking review, is "
+            "reviewed again before it returns to the queue. No verification is repeated, because none has run.\n\n"
+            if queued
             else ""
         )
         + "All values in this table are declared inputs, with their source in model-card&#46;json. merge-carlo assumes "
@@ -1275,7 +1418,7 @@ def _friction(summary: Summary) -> str:
         "| Scenario | Flake probability per attempt | Attempts per verification, at most | "
         "Conflict probability per increment | Conflict delay |\n"
         "| --- | --- | --- | --- | --- |\n"
-        + "\n".join(f"| {markdown(scenario)} | {_friction_settings(item)} |" for scenario, item in declared)
+        + "\n".join(settings(scenario, item) for scenario, item in declared)
         + (
             "\n\nA fitted curve comes with evidence and a passed temporal holdout, as the operator declared them. "
             "merge-carlo did not check either; resolved-scenarios&#46;json has them."
@@ -1288,12 +1431,11 @@ def _friction(summary: Summary) -> str:
         "passed. Attempts in progress at the end have no result, neither passed nor failed. Attempts per integrated "
         "increment is the mean number of attempts that an increment went through until it integrated, also before "
         "the window. An attempt covers a whole batch, so this is not the number of attempts that ran. The cells give "
-        "the median [5%, 95%] over the runs where a value is defined. A run that does not declare flaky "
-        "verification or conflicts has no value for them, which is not a zero."
+        "the median [5%, 95%] over the runs where a value is defined."
         + (
             " With the gate merge&#95;queue, attempts per integrated increment is the mean number of builds with a "
             "result that included the batch of an increment. Such a build can repeat because of another batch."
-            if _queued_batches(summary)
+            if queued
             else ""
         )
         + "\n\n"
@@ -1310,7 +1452,7 @@ def _friction(summary: Summary) -> str:
             "integrated batch. With the gate merge&#95;queue, a batch that passes the check can still be "
             "abandoned or open at the end, and is not checked again if it returns. Conflicts and integrated batches "
             "then do not add up to the checks"
-            if _queued_batches(summary)
+            if queued
             else "\n\nEvery conflict check in the window ends in a conflict or in an integrated batch"
         )
         + ". Conflict delay adds up "
@@ -1365,9 +1507,20 @@ def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
     names = {scenario for _, scenario in compared}
     reviewed_after, bypassing = _reviewed_after(summary) & names, _bypassing(summary) & names
     shown = sorted(run for run in compared if run[1] in reviewed_after | bypassing)
-    if not shown:
-        return ""
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    if not shown:
+        unreviewed = [
+            f"{markdown(assumption)} / {markdown(scenario)}"
+            for assumption, scenario in sorted(compared)
+            if (row := rows.get((assumption, scenario, "all_work.unreviewed_merges"))) and row.summary.high.value
+        ]
+        if not unreviewed:
+            return ""
+        return (
+            f"\n\nIn {', '.join(unreviewed)}, pull requests also merge without a review. Shorter times or fewer open "
+            "increments there do not mean that less work is left. Bypassed merges under Review clocks and open work "
+            "counts them."
+        )
     return (
         "\n\nSome of these runs declare review after integration or a review bypass. Shorter times to integration and "
         "fewer open increments then do not mean that less work is left, so read those deltas beside the integrated "
@@ -1400,16 +1553,26 @@ def _unreviewed_work(summary: Summary, runs: Iterable[tuple[str, str]]) -> str:
 
 def _integration_comparisons(summary: Summary) -> str:
     batched, deploying, frictional = _batched(summary), _deploying(summary), _frictional(summary)
-    pairs = [pair for pair in summary.comparisons if batched & {scenario for _, scenario in pair.sides}]
+    pairs = _batch_pairs(summary)
     if not pairs:
         return ""
-    compared = {scenario for pair in pairs for _, scenario in pair.sides}
+    sides = [{scenario for _, scenario in pair.sides} for pair in pairs]
+    compared = set[str]().union(*sides)
+    queued = _queued_batches(summary)
+    # Runs without a queue in which a requested change or a conflict can cause another verification.
+    conflicting = {
+        item.scenario
+        for item in summary.integration_policies
+        if item.friction and item.friction.conflict_probability and item.friction.conflict_probability.largest
+    }
+    pull_requests = compared - batched - _queued_pull_requests(summary)
+    verified_again = ((_reviewed_before(summary) | conflicting) - queued) | pull_requests
 
     def row(pair: Comparison, measure: str, stats: MetricSummary) -> str:
         (assumption, scenario), (other_assumption, other) = pair.sides
         return (
             f"| {markdown(assumption)} | {markdown(scenario)} | {markdown(other_assumption)} / {markdown(other)} | "
-            f"{markdown(measure)} ({COMPARED_MEASURES[measure]}) | {_range(stats)} | "
+            f"{markdown(measure)} ({COMPARED_MEASURES[measure]}) | {_delta(summary, pair, measure, stats)} | "
             f"{_undefined(pair, measure, stats.excluded)} |"
         )
 
@@ -1425,10 +1588,17 @@ def _integration_comparisons(summary: Summary) -> str:
         "increment. More integrated increments or shorter times are results of the declared assumptions, not a "
         "ranking of policies."
         + (
+            " A batch keeps a passed verification, while a pull request draws it again after requested changes and can "
+            "fail. This favors the batches if failures and requested changes both occur."
+            if compared - batched
+            else ""
+        )
+        + (
             " Deployed and undeployed increments, the times to deployment and the blocked time of the one pipeline "
             "compare if both runs have a pipeline. Counts of runs, the run failure rate and the averages per run or "
             "attempt do not, because runs carry different numbers of increments. Runs that package or start "
-            "differently mostly draw other durations and flakes, so compare them over many replications."
+            "differently can draw other durations and flakes. How many depends on the load, so compare them over many "
+            "replications."
             if deploying & compared
             else ""
         )
@@ -1438,7 +1608,7 @@ def _integration_comparisons(summary: Summary) -> str:
             "conflicts do not, because each belongs to a batch and batches differ in size. A verification failure or "
             "conflict is a workflow event, not evidence of a defect or a measure of developer productivity."
             + (
-                " In a run with a merge queue, attempts are the checks of a pull request outside the queue, including "
+                " In a pull-request run with a merge queue, attempts are the checks outside the queue, including "
                 "those after an ejection. Group builds and their flaky retries are not among them."
                 if compared & _queued_pull_requests(summary)
                 else ""
@@ -1451,7 +1621,14 @@ def _integration_comparisons(summary: Summary) -> str:
             "with the gate merge&#95;queue, attempts per integrated increment are the builds with a result that "
             "included its batch. They do not compare with a run of pull requests that has a queue, whose builds are "
             "not counted."
-            if compared & _queued_batches(summary)
+            if compared & queued
+            else ""
+        )
+        + (
+            " Without a queue, work is verified again after every requested change, and a batch also after every "
+            "conflict. With this gate, both come before the next build, so neither adds one. Fewer attempts with a "
+            "queue therefore do not mean fewer failures."
+            if any(names & queued and names & verified_again and names & frictional for names in sides)
             else ""
         )
         + _extrapolated(summary, (side for pair in pairs for side in pair.sides))
@@ -1518,25 +1695,41 @@ def _queue_comparisons(summary: Summary) -> str:
     )
 
 
-def _undefined(pair: Comparison, measure: str, excluded: int) -> str:
+def _pair_causes(pair: Comparison, measure: str, excluded: int) -> list[str]:
     causes = _causes(pair.undefined_reasons.get(measure, {}), excluded)
     # A relative delta fails with its merge delta, or because the other run merged nothing.
     if measure == pair.measure and pair.relative.excluded > excluded:
         causes.append(f"relative delta: {markdown('zero_baseline')}: {pair.relative.excluded - excluded}")
-    return ", ".join(causes) or "-"
+    return causes
+
+
+def _undefined(pair: Comparison, measure: str, excluded: int) -> str:
+    return ", ".join(_pair_causes(pair, measure, excluded)) or "-"
+
+
+def _delta(summary: Summary, pair: Comparison, measure: str, stats: MetricSummary) -> str:
+    excluded = pair.absolute.excluded if measure == pair.measure else stats.excluded
+    if _in_words(summary, stats, _pair_causes(pair, measure, excluded)):
+        return f"no value; 0/{stats.total} defined"
+    return _range(stats)
 
 
 def _comparisons(summary: Summary) -> str:
-    pairs = _pull_request_pairs(summary)
+    pairs, left_out = _pull_request_pairs(summary), _left_out(summary)
     if summary.integration_policies and not pairs:
-        return "No comparison has pull requests on both sides."
+        return f"No comparison has pull requests on both sides. {left_out.rstrip()}"
     if ONLY_DECLARED_COMPARISONS not in summary.limitations:
+        reasoned = bool(summary.integration_policies)
         return (
-            "| Assumption | Scenario | Paired merge delta | Relative delta | Runs with more merges |\n"
-            "| --- | --- | --- | --- | --- |\n"
+            (f"{left_out.rstrip()}\n\n" if left_out else "")
+            + "| Assumption | Scenario | Paired merge delta | Relative delta | Runs with more merges |"
+            f"{' Undefined pairs |' if reasoned else ''}\n"
+            f"| --- | --- | --- | --- | --- |{' --- |' if reasoned else ''}\n"
             + "\n".join(
-                f"| {markdown(row.assumption)} | {markdown(row.scenario)} | {_range(row.absolute)} | "
-                f"{_range(row.relative)} | {_probability(row.more_merges)} |"
+                f"| {markdown(row.assumption)} | {markdown(row.scenario)} | "
+                f"{_delta(summary, row, row.measure, row.absolute)} | "
+                f"{_delta(summary, row, row.measure, row.relative)} | {_probability(row.more_merges)} |"
+                + (f" {_undefined(row, row.measure, row.absolute.excluded)} |" if reasoned else "")
                 for row in pairs
             )
         )
@@ -1546,13 +1739,19 @@ def _comparisons(summary: Summary) -> str:
         return f"| {markdown(assumption)} | {markdown(scenario)} | {markdown(other_assumption)} / {markdown(other)} |"
 
     return (
-        "Only the declared comparisons are shown. Each delta is the named run minus the run it is compared with, "
+        (
+            f"This table and the next show only declared comparisons. {left_out}"
+            if left_out
+            else "Only the declared comparisons are shown. "
+        )
+        + "Each delta is the named run minus the run it is compared with, "
         f"in the same replication and with shared random draws. {_ACROSS_ASSUMPTION_SETS}\n\n"
         "| Assumption | Scenario | Compared with | Paired merge delta | Relative delta | Runs with more merges | "
         "Undefined pairs |\n"
         "| --- | --- | --- | --- | --- | --- | --- |\n"
         + "\n".join(
-            f"{runs(pair)} {_range(pair.absolute)} | {_range(pair.relative)} | {_probability(pair.more_merges)} | "
+            f"{runs(pair)} {_delta(summary, pair, pair.measure, pair.absolute)} | "
+            f"{_delta(summary, pair, pair.measure, pair.relative)} | {_probability(pair.more_merges)} | "
             f"{_undefined(pair, pair.measure, pair.absolute.excluded)} |"
             for pair in pairs
         )
@@ -1563,8 +1762,8 @@ def _comparisons(summary: Summary) -> str:
         "| Assumption | Scenario | Compared with | Measure | Paired delta | Undefined pairs |\n"
         "| --- | --- | --- | --- | --- | --- |\n"
         + "\n".join(
-            f"{runs(pair)} {markdown(measure)} ({COMPARED_MEASURES[measure]}) | {_range(stats)} | "
-            f"{_undefined(pair, measure, stats.excluded)} |"
+            f"{runs(pair)} {markdown(measure)} ({COMPARED_MEASURES[measure]}) | "
+            f"{_delta(summary, pair, measure, stats)} | {_undefined(pair, measure, stats.excluded)} |"
             for pair in pairs
             for measure, stats in pair.other_measures.items()
             if not measure.startswith(("integration.", "friction.", "pipeline."))
@@ -1585,13 +1784,21 @@ def _added_arrivals(summary: Summary) -> str:
         excluded = pair.absolute.total if ratio is None else ratio.excluded
         return (
             f"| {markdown(assumption)} | {markdown(scenario)} | {markdown(other_assumption)} / {markdown(other)} | "
-            + " | ".join(_cell(None) if stats is None else _range(stats) for stats in (pair.absolute, arrivals, ratio))
+            + " | ".join(
+                _cell(None) if stats is None else _delta(summary, pair, measure, stats)
+                for measure, stats in (
+                    (pair.measure, pair.absolute),
+                    ("all_work.arrivals", arrivals),
+                    (MERGES_PER_ADDED_ARRIVAL, ratio),
+                )
+            )
             + f" | {_undefined(pair, MERGES_PER_ADDED_ARRIVAL, excluded)} |"
         )
 
     return (
         "\n\n### Merge difference per added arrival\n\n"
         + _trunk_breakage(summary)
+        + _left_out(summary)
         + "Each difference is the named run minus the run it is compared with. In each replication, the difference in "
         "all-work merges is divided by the difference in arrivals. This needs more arrivals in the window of the named "
         "run, and two runs that differ only in additive demand: same assumption set, duty, review bypass and "
@@ -1716,6 +1923,7 @@ def render_report(
             update={"evidence": summary.evidence.model_copy(update={"validation_status": validation_status})}
         )
     batched = _batched(summary)
+    resolved = _resolved_integrations(results, summary)
     clocked = {f"{name}_{quantile}" for _, name, _ in CLOCKS for quantile in ("median", "p95")}
     label = "SYNTHETIC" if summary.evidence.synthetic else "CONDITIONAL MODEL OUTPUT"
     sections = [
@@ -1736,6 +1944,9 @@ def render_report(
         + "Load-response metrics: run-level median [central 90% range], not pooled PR observations. "
         "Undefined runs are excluded explicitly; null is not zero. "
         + (
+            "If no run, or no pair of runs, has a value and all lack it for the same reason, the cell says no value, "
+            "which is not a zero, and the reason is in the cell or its row. A probability over no runs shows 0/0 and "
+            "null instead. "
             "The first tables cover pull requests; runs with an integration policy follow under Integration policies. "
             if summary.integration_policies
             else ""
@@ -1746,7 +1957,7 @@ def render_report(
         "| --- | --- | --- | --- |\n"
         + "\n".join(
             f"| {markdown(row.assumption)} | {markdown(row.scenario)} | "
-            f"{markdown(row.metric)} | {_range(row.summary)} |"
+            f"{markdown(row.metric)} | {_row_cell(summary, row)}; {row.summary.defined}/{row.summary.total} defined |"
             for row in summary.rows
             if row.metric.split(".", 1)[-1] not in clocked
             and not row.metric.startswith(
@@ -1758,9 +1969,9 @@ def render_report(
         + _workload(summary)
         + _merge_queue(summary)
         + _integration(summary)
-        + _friction(summary)
+        + _friction(summary, resolved)
         + _post_integration_review(summary)
-        + _pipeline(summary),
+        + _pipeline(summary, resolved),
         f"## Uncertainty and robustness — {label}\n\n"
         "Monte Carlo estimation error is separate from run-to-run variation and assumption uncertainty. "
         "Named assumption sets are not a probability distribution. All probabilities below are conditional "
@@ -1770,6 +1981,12 @@ def render_report(
         + _integration_comparisons(summary)
         + "\n\n"
         + _review_queue(summary, "The backlog thresholds below")
+        + (
+            "The next list leaves out runs with an integration policy; their open increments are under Integration "
+            "policies. "
+            if batched
+            else ""
+        )
         + "Backlog threshold exceedance (strictly above the declared threshold):\n\n"
         + "\n".join(
             f"- {markdown(row.assumption)} / {markdown(row.scenario)} / {markdown(row.metric)}: "
@@ -1794,8 +2011,8 @@ def render_report(
             else ""
         )
         + (
-            "Scenarios with an integration policy take batches through the same checks. Every batch that is reviewed "
-            "uses the same review queue and duty. "
+            "Scenarios with an integration policy verify and review batches by the rules under Integration policies. "
+            "Every batch that is reviewed uses the same review queue and duty. "
             if summary.integration_policies
             else ""
         )

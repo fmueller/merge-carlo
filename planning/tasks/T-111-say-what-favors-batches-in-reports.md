@@ -1,12 +1,12 @@
 ---
 id: T-111-say-what-favors-batches-in-reports
 title: Say what favors batches in the integration report
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#integration-policies
 dependencies:
     - T-089-run-integration-policies-from-saved-scenario-files
-updated_at: "2026-12-25T07:11:50Z"
+updated_at: "2026-12-26T08:08:38Z"
 ---
 
 # T-111-say-what-favors-batches-in-reports Say what favors batches in the integration report
@@ -72,3 +72,40 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 - The end-to-end check of T-091 added the queue points. In `examples/batch-merge-queue.yaml`, `short-queue` has a median of
   0.25 fewer attempts than `short-direct`. Without requested changes, the mean difference shrinks from -0.28 to -0.04. The
   saved numbers are correct, and so is the current code at each named test gap.
+
+### Result
+
+- `summary.json` and `artifacts.py` did not change. The report reads two more settings from `resolved-scenarios.json`:
+  `max_deployment_attempts` and the points of a curve. If the file is missing or larger than 16 MiB, the report names it in
+  place of the limit and leaves out the direction. A damaged file is an error, like a damaged `summary.json`.
+- Readings chosen here, which the owner can change:
+  - "No value" replaces `null` in every table of a report with an integration policy, also in those of pull requests.
+    Several reasons for one missing value still show as `null` with their counts, and so does a probability over no runs.
+    Reports without an integration policy keep `null`, because they must not change.
+  - The pointer to unreviewed merges appears if the 95% quantile of unreviewed merges is above zero. If fewer than about 5%
+    of the replications have a bypassed merge, it is missing. `summary.json` does not save the bypass of a pull-request
+    scenario.
+  - The sentence on fewer attempts also names conflicts. With `direct_verification`, a conflict causes another verification.
+    In a queue, the check comes before the build.
+  - A curve that rises and falls says so, without the order.
+- Evidence for the two rules, from simulations: attempts last 1,800 s for batches of 1, 2 and 3. With failure and change
+  probabilities of 0.3, the p95 from ready to integration is 274,500 s for batches of one and 297,765 s for pull requests. It
+  is equal if either probability is zero.
+- Attempts per integrated increment, `direct_verification` against a queue: 2.273 against 1.279 with requested changes, 1.275
+  against 1.288 without. With conflicts alone at 0.3: 1.647 against 1.0.
+- Shared pipeline draws of `trunk-each` with `small-each`: 65 of 65 under light load, 408 of 3,197 under heavy load.
+- The eight example bundles have the same 63 saved files as those of `6a44b665`. Only `report.md` and its hash in
+  `manifest.json` differ, in the five examples with an integration policy.
+- Of the test gaps in the acceptance, later work had closed three: batch pairs in the merge tables, utilization without duty
+  and an unused `bypass`. Each fault was put into a copy, and a test now fails for every one.
+- The independent review found one false sentence, that a conflict in a queue has the same consequences as without one. It
+  also found a merge table that gave no reason for a missing value, a definition of "no value" that did not fit comparisons,
+  and gaps in assertions. All are fixed.
+- Differential mutation ran 608 of the 732 mutants of 14 changed functions of `reporting`: 531 killed, 77 survived. 46 of the
+  survivors change only wording. 16 others showed real gaps: sentences without the runs they fit, a flake curve without its
+  direction, reasons and a table header. Tests added after the run cover them, checked with planted faults and not with a
+  second run. The last 15 change size limits by a byte, states that validators exclude, or reasons that older code owns.
+- Not run: 124 mutants of `_comparisons` and `_integration_comparisons`, nearly all of them wording, and every mutant of
+  `_integration`, `_friction`, `_pipeline`, `_post_integration_review`, `_merge_queue`, `_clocks`, `_workload`,
+  `render_report` and the validators.
+- 2026-12-26T08:08:38Z: verification pass
