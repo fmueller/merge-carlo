@@ -14,18 +14,18 @@ updated_at: "2026-12-26T02:38:07Z"
 
 After the v0.2.0 branch is merged, the weekly `Mutation tests` job will probably reach its 180-minute limit every week. T-103 estimates 7 to 10 hours for the 20,551 mutants at `957cedb`. A stopped job uploads no results and enforces no floor, so the full gate would no longer check anything. GitHub also stops every job on its own runners after 6 hours, so a longer limit alone is not a reliable remedy.
 
-The maintainer has to choose the remedy:
+On 2026-12-26 the maintainer chose the first of these remedies:
 
-1. Split the run into parallel jobs, about eight, and enforce the floor on their combined results. This is the recommendation. At the estimated load, eight equal jobs take about 1 to 2 hours each. Standard runners are free for public repositories.
+1. Split the run into parallel jobs, about eight, and enforce the floor on their combined results. At the estimated load, eight equal jobs take about 1 to 2 hours each. Standard runners are free for public repositories.
 2. Make the covering tests cheaper. Nine tests hold about half of the worst-case time. This helps every run, but it has to save about 60% to 70% of the time, and it must not weaken the tests.
 3. Limit how far a test may be from a function to count as covering it (`max_stack_depth` in mutmut). This is a small change, but mutants that only distant tests kill would survive, so scores change.
 4. Wait for the mutmut release of T-102, which may run only the tests that reach a changed line. Neither its date nor its effect is known.
 
 ## Acceptance
 
-- The remedy is the one the maintainer chose, recorded here with its date.
+- The weekly gate runs as about eight parallel jobs, and one last job enforces the floor on their combined results.
 - Every module and mutant of the full gate still runs each week, and the floor is enforced per module on complete results.
-- If the run is split, a missing, stopped or failed part fails the gate, and a mutant that no part covers is noticed.
+- A missing, stopped or failed part fails the gate, and a mutant that no part covers is noticed.
 - The expected time of each job, on a slow hosted runner, leaves a margin below its limit. `docs/mutation-policy.md` states the estimate and whether a hosted run has confirmed it.
 
 ## Verification Notes

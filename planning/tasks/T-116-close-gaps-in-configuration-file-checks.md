@@ -21,6 +21,14 @@ The end-to-end check of T-098 found no lost or changed value in accepted files. 
 - `docs/configuration.md` gives measured costs for the slowest and largest files known, or says that its figures are examples. That includes 20 pull requests that reach the bound through review visits.
 - `docs/configuration.md` names every limit of the loader, including 100 keys per block, or points to the exported schema for those that the schema holds.
 - The exported schema states the limit of 100,000 values for an empirical `active_service.seconds`, which the loader already applies.
+- When several blocks after `<<` set one key to different values, the first block wins, with every PyYAML version that the
+  project allows. Files that v0.1.1 accepted for this reason load again with the same meaning. A key beside `<<` still wins
+  over all of them.
+- Three rare forms that v0.1.1 accepted stay refused: a `!!binary` duty time, extra keys in `!!str {=: ...}`, and a merged
+  block that is replaced although it has a key that is not text or more than 100 keys. Point 4 of "When a file version
+  changes" in `docs/configuration.md` names this exception.
+- Duty times with more than six decimals stay valid, and the extra digits are ignored. A test pins this.
+- `docs/configuration.md`, the exported schema and `CHANGELOG.md` no longer say that conflicting merged blocks are refused.
 - A `root_seed` too long to be written as a decimal number is refused with a message that names the file and the key. An empty key gets a message that says so.
 - Tests fail when the number check on the `end` of an absence is removed, when `check_duty` ignores the absences of a scenario, when a merge treats `5` and `'5'` as the same value, when the limit on copied merges is removed, and when 101 keys in a block are accepted.
 - Accepted files keep their results.
@@ -38,5 +46,6 @@ The end-to-end check of T-098 found no lost or changed value in accepted files. 
 
 - The current code is correct at each named test gap.
 - `_expand` counts a text as one value, whatever its length.
-- Open question to the maintainer, asked on 2026-12-26: several mappings after `<<` that set one key. T-098 refuses them if the values differ. v0.1.1 with its locked PyYAML 6.0.3 accepts them and the first one wins, as YAML defines; PyYAML 6.0.4 lets the last one win. Do not change this before the answer is recorded here.
-- T-098 also refuses these files that v0.1.1 accepted: equal lists or mappings from two merged blocks, equal numbers in different spellings such as `0` and `0.0`, and a block that merges itself.
+- Decided by the maintainer on 2026-12-26: among several mappings after `<<` that set one key, the first one wins. T-098 refuses them if the values differ. v0.1.1 with its locked PyYAML 6.0.3 lets the first one win, as YAML defines, while PyYAML 6.0.4 lets the last one win.
+- Decided by the maintainer on 2026-12-26: duty times with more than six decimals stay valid, with the extra digits ignored.
+- T-098 also refuses these files that v0.1.1 accepted, which the first decision settles where it applies: equal lists or mappings from two merged blocks, equal numbers in different spellings such as `0` and `0.0`, and a block that merges itself.
