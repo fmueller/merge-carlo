@@ -260,21 +260,46 @@ def test_a_token_leaked_through_queue_or_delivery_history_is_still_urgent() -> N
 
 
 @pytest.mark.parametrize(
-    "status,updates,expected",
+    "status,updates,expected,pushes",
     [
-        ("complete", ["pr_merge"], "complete"),
+        ("complete", ["pr_merge"], "complete", 0),
+        ("complete", ["push", "force_push"], "partial", 2),
         # A new branch can bring commits that no pull request holds, and GitHub names only the last one.
-        ("complete", ["branch_creation", "pr_merge"], "partial"),
-        ("partial", ["pr_merge"], "partial"),
-        ("partial", [], "unavailable"),
+        ("complete", ["branch_creation", "pr_merge"], "partial", 0),
+        ("partial", ["pr_merge"], "partial", 0),
+        ("partial", [], "unavailable", 0),
     ],
 )
 def test_direct_commits_are_ruled_out_only_by_complete_updates_from_pull_requests(
-    status: str, updates: list[str], expected: str
+    status: str, updates: list[str], expected: str, pushes: int
 ) -> None:
     data: dict[str, object] = {
         "collection_status": [{"kind": "trunk_updates", "status": status, "reason": None}],
         "trunk_updates": [{"update": update} for update in updates],
         "ci_observations": [],
     }
-    assert delivery_summary(data)["direct_mainline"] == {"status": expected, "pushes": 0}
+    assert delivery_summary(data)["direct_mainline"] == {"status": expected, "pushes": pushes}
+
+
+@pytest.mark.parametrize(
+    "deployments,statuses,repeat,expected",
+    [
+        ("complete", "complete", "none", "complete"),
+        ("partial", "complete", "none", "partial"),
+        ("complete", "partial", "none", "partial"),
+        ("complete", "complete", "rollback", "partial"),
+        ("complete", "complete", None, "partial"),
+    ],
+)
+def test_a_deployment_history_is_complete_only_without_gaps_and_repeats(
+    deployments: str, statuses: str, repeat: str | None, expected: str
+) -> None:
+    data: dict[str, object] = {
+        "collection_status": [
+            {"kind": "deployments", "status": deployments, "reason": None},
+            {"kind": "deployment_statuses", "status": statuses, "reason": None},
+        ],
+        "deployments": [{"id": 1, "environment": {"production": True}, "repeat": repeat}],
+        "ci_observations": [],
+    }
+    assert cast(dict[str, object], delivery_summary(data)["deployments"])["status"] == expected
