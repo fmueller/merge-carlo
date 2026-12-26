@@ -393,7 +393,8 @@ establish robustness to other assumptions.
 weeks with replacement and emits FIFO-compatible proposals, retaining each
 arrival's author and declared origin together. Callers must supply complete
 training weeks in one declared timezone, including empty weeks. The feature
-builder validates that upstream boundary; the resampling primitive does not.
+builder validates that upstream boundary, and leaves out [weeks that ended after the
+collection](feature-builder.md#complete-training-weeks); the resampling primitive does not.
 Fewer than eight distinct weeks adds
 `exploratory_only`; no weeks is an error. This flag must travel with downstream
 results and does not certify empirical model readiness when absent.

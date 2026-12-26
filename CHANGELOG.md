@@ -155,6 +155,13 @@ Notable user-facing changes are recorded here using
   falls while `collect` is running is handled the same way, so reviews submitted
   before it are no longer dropped. See
   [datasets collected after the cutoff](docs/feature-builder.md#datasets-collected-after-the-cutoff).
+- Calibration no longer counts weeks that ended after the pull requests were collected.
+  Their later arrivals were missing, which usually lowered the arrival rate and could
+  hide `insufficient_complete_weeks`. **Calibrate again if your cutoff was later than the
+  collection**: arrival rates can change, and evidence flags can appear. If no complete
+  week is left, or the dataset holds no pull request, calibration now fails and says what
+  to do. A dataset collected after its last training week gives the same results. See
+  [complete training weeks](docs/feature-builder.md#complete-training-weeks).
 - A calibration coverage record may no longer carry an email address or a line break
   as its repository, or an unknown lifecycle exclusion, because the model card
   repeats them.

@@ -103,6 +103,10 @@ class FeatureSet:
     rebuilt_history: AttributionCounts | None = None
     # Includes undated snapshots of work created at or after the cutoff. Without a rebuild, all are such work.
     observed_after_cutoff: int = 0
+    # The earliest observation time of the stored list, or None for an empty one.
+    pull_requests_observed_at: datetime | None = None
+    # Weeks that ended by the cutoff but not by that time, so they are no templates.
+    unobserved_weeks: int = 0
 
 
 def _rows(data: Mapping[str, object], name: str) -> list[dict[str, object]]:
@@ -315,14 +319,21 @@ def _readiness(
     return None
 
 
-def _complete_week_starts(
-    analysis_start: datetime, analysis_end: datetime, cutoff: datetime, zone: ZoneInfo
-) -> tuple[date, ...]:
+def _observed_through(pulls: list[dict[str, object]]) -> datetime | None:
+    """Return the time up to which the stored list shows every pull request.
+
+    The earliest observation decides, because a later one of another pull request
+    does not show that the whole list was read again. An undated pull request was
+    observed at its creation at the earliest.
+    """
+    return min((_timestamp(row.get("observed_at") or row["created_at"]) for row in pulls), default=None)
+
+
+def _complete_week_starts(analysis_start: datetime, limit: datetime, zone: ZoneInfo) -> tuple[date, ...]:
     start_local = analysis_start.astimezone(zone)
     first = start_local.date() - timedelta(days=start_local.weekday())
     if start_local != datetime.combine(first, time(), zone):
         first += timedelta(days=7)
-    limit = min(analysis_end, cutoff)
     weeks: list[date] = []
     current = first
     while datetime.combine(current + timedelta(days=7), time(), zone).astimezone(UTC) <= limit:
@@ -360,6 +371,8 @@ def build_features(
     When a pull request created before the cutoff, or any of its reviews, was
     observed after it, the whole dataset is first rebuilt with `as_of`, and
     `rebuilt_history` counts that view.
+    A week is a template only when it also ended by the earliest observation of
+    any pull request, so a week nobody could observe never counts as empty.
     CI coverage is `(validly_attributed, observed)` and runtimes require starts.
     """
     if cutoff.tzinfo is None or cutoff.utcoffset() is None:
@@ -388,7 +401,9 @@ def build_features(
     readiness_policies = {row.get("readiness_policy") for row in _rows(data, "derived_features")}
     if readiness_policies and readiness_policies != {readiness_policy}:
         raise ValueError("projected features do not match the declared readiness policy")
-    # The interval above stays the collected one: a rebuild cannot certify weeks nobody collected.
+    # The interval above and this time stay the collected ones: a rebuild cannot certify weeks nobody
+    # collected, and it moves later observations to the cutoff.
+    list_observed_at = _observed_through(_rows(data, "pull_requests"))
     rebuilt_history = None
     earlier = {row["id"] for row in _rows(data, "pull_requests") if is_before(row["created_at"], cutoff)}
     late = [row for row in _rows(data, "pull_requests") if row["id"] not in earlier or _late_snapshot(row, cutoff)]
@@ -487,7 +502,11 @@ def build_features(
             )
         )
 
-    week_starts = _complete_week_starts(analysis_start, analysis_end, cutoff, zone)
+    limit = min(analysis_end, cutoff)
+    ended_weeks = _complete_week_starts(analysis_start, limit, zone)
+    week_starts = (
+        () if list_observed_at is None else _complete_week_starts(analysis_start, min(limit, list_observed_at), zone)
+    )
     arrivals: dict[date, list[TemplateArrival]] = {week: [] for week in week_starts}
     for built_row in built:
         local = built_row.ready_at.astimezone(zone)
@@ -560,4 +579,6 @@ def build_features(
         ci_coverage=(len(ci), len(ci_candidates)),
         rebuilt_history=rebuilt_history,
         observed_after_cutoff=len(late),
+        pull_requests_observed_at=list_observed_at,
+        unobserved_weeks=len(ended_weeks) - len(week_starts),
     )
