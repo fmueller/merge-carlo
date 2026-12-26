@@ -19,7 +19,7 @@ jobs:
   mutation-tests:
     name: Mutation Gate
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - name: Checkout code
         uses: actions/checkout@v7

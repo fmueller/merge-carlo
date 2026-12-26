@@ -245,13 +245,50 @@ table subtracts the 4,469 s of suspension. The runs shared the machine with some
 other checks, so the times are upper bounds. The first differential run was
 affected most.
 
-The local time exceeds the weekly workflow's 90-minute limit, but the hosted runner
-is a different machine. The four hosted runs had 10,417 or 10,427 mutants. In
-proportion, the 12,855 mutants here would take about 43 to 91 minutes there, so a
-slow run could pass the limit. Both ends of that range come from runs with mutmut
-3.8.1. The two runs with 3.10.0 took 2,969 s and 4,060 s, which gives about 61 and
-83 minutes. No hosted run has confirmed the estimate, and the limit is unchanged.
-T-103 tracks it.
+### Weekly run limit (T-103)
+
+The weekly job stops after 180 minutes, up from 90, as the maintainer decided on
+2026-12-24. Every module and mutant stays in the full gate.
+
+**The v0.2.0 code is not expected to finish within that limit.** The estimate for a
+hosted run is about 7 to 10 hours. No hosted run of the merged code has confirmed it
+yet. A run stopped by the limit uploads no results and enforces no floor. T-117 tracks
+the remedy.
+
+The estimate starts from the "Run mutation tests" step of the last 13 complete hosted
+runs of `main`, which had 10,417 or 10,427 mutants:
+
+| mutmut | Hosted runs | Step duration | Estimate for `957cedb` |
+| --- | --- | --- | --- |
+| 3.8.0 | 6, 2026-10-05 to 2026-11-02 | 2,998 s to 4,433 s | 7.2 h to 10.6 h |
+| 3.8.1 | 5, 2026-11-09 to 2026-12-07 | 2,095 s to 4,420 s | 5.0 h to 10.6 h |
+| 3.10.0, the locked version | 2, 2026-12-14 and 2026-12-21 | 2,969 s and 4,060 s | 7.1 h and 9.7 h |
+
+Durations vary by a factor of two for the same mutants, so the version alone does not
+explain them.
+
+The estimate multiplies each duration by 8.6. That factor compares `957cedb`
+(2026-12-26) with `00f69dc`, the commit of the last hosted run. Both were measured on
+the same two-core orb with mutmut 3.10.0:
+
+| | `00f69dc` | `957cedb` |
+| --- | --- | --- |
+| Mutants | 10,427 | 20,551 |
+| Generating mutants, collecting coverage and a partial clean run | 119 s | 397 s |
+| Mutants timed, drawn at random by expected cost | 268 | 426 |
+| Mean time per mutant | 0.58 s | 2.9 s |
+| Time of the whole gate on one worker | 2.0 h | 18 h |
+
+The number of mutants doubled and each takes about five times as long, because more
+and slower tests cover it. A surviving mutant runs every test that reaches it. In the
+sample, survivors are about 10% of the mutants and 80% of the time.
+
+- Sampling error puts the factor between 6.2 and 11.9 (95% bootstrap interval). With the
+  two 3.10.0 runs that is 5.2 to 13.4 hours, and 3.6 hours with the fastest run of all.
+- Mutants known to time out were not timed. They are counted at mutmut's limit, 15
+  times their covering tests plus 15 s. Timeouts in code added since `00f69dc` are
+  unknown, and each would add up to about 20 minutes of one worker.
+- The factor assumes four hosted workers and the same slowdown for both commits.
 
 ## Release mutation gate (T-030)
 
