@@ -13,7 +13,9 @@
 # evidence does not support a conclusion.
 #
 # A module with a mutant that was never run has no verdict either, whatever its
-# score. A mutant without a covering test was considered and counts as not killed.
+# score. The same holds for a mutant whose test process crashed, was killed or was
+# interrupted: the tests gave no answer. A mutant without a covering test was
+# considered and counts as not killed.
 # Exits with 1 if a module is below the floor. Incomplete results exit with 2, even
 # if a module is also weak, so that a stopped run does not look like a weak score.
 #
@@ -98,6 +100,9 @@ printf '%s\n' "$results" | awk -v floor="$floor" -v min_mutants="$min_mutants" -
     if (status == "not checked") {
       unexecuted[module]++
     }
+    if (status == "segfault" || status == "suspicious" || status == "check was interrupted by user") {
+      crashed[module]++
+    }
     if (status == "killed" || status == "timeout") {
       killed[module]++
     }
@@ -134,6 +139,9 @@ printf '%s\n' "$results" | awk -v floor="$floor" -v min_mutants="$min_mutants" -
       efficacy = 100 * k / t
       if (unexecuted[module]) {
         printf "  %-40s %3d/%-3d  %5.1f%%  unexecuted mutants (%d)\n", module, k, t, efficacy, unexecuted[module]
+        incomplete = 1
+      } else if (crashed[module]) {
+        printf "  %-40s %3d/%-3d  %5.1f%%  crashed mutants (%d)\n", module, k, t, efficacy, crashed[module]
         incomplete = 1
       } else if (t < min_mutants) {
         printf "  %-40s %3d/%-3d  %5.1f%%  insufficient evidence (%d mutants, floor needs %d)\n", module, k, t, efficacy, t, min_mutants

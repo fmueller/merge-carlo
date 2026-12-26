@@ -159,6 +159,13 @@ assert_status incomplete-run-with-weak-module 2 "$mixed"$'\n'"$unrelated"
 assert_status weak-selected 1 "$mixed" --module merge_carlo.engine
 assert_status incomplete-selected 2 "${at_floor/survived/not checked}" --module merge_carlo.engine
 assert_status missing-selected 2 "$strong" --module merge_carlo.absent
+# A crash gives no verdict, even in a module that is small or above the floor.
+for outcome in segfault suspicious 'check was interrupted by user'; do
+  assert_status "crashed-$outcome" 2 "${strong/killed/$outcome}"
+  assert_rejects "crashed-report-$outcome" "${strong/killed/$outcome}" "crashed mutants (1)"
+done
+assert_status crashed-small 2 "merge_carlo.engine.x__run__mutmut_1: segfault"
+assert_status crashed-selected 2 "${strong/killed/segfault}" --module merge_carlo.engine
 # A mutant that no test covers has a result: it counts as not killed.
 assert_accepts untested-at-floor "${at_floor//survived/no tests}"
 assert_rejects untested-below-floor "${below_floor//survived/no tests}" "BELOW FLOOR 70%"

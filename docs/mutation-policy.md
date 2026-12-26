@@ -39,6 +39,12 @@ the full gate still evaluates every discovered module independently. Unrelated
 cached results cannot fail or inflate a differential verdict. Missing selected
 results or selected `not checked` mutants fail, even below ten mutants. Since T-117
 the full gate also fails on any `not checked` mutant.
+
+Both runs also fail if the test process of a mutant crashed, was killed or was
+interrupted. mutmut records these as `segfault`, `suspicious` or `check was interrupted
+by user`. The tests gave no answer for such a mutant, so its module gets no verdict and
+the guard exits with 2, as for `not checked`. A timeout still counts as killed.
+
 Each differential run deletes `mutants/mutmut-stats.json` first (T-044):
 against a saved cache mutmut 3.7.0 profiles only new tests, so an existing test
 that reaches a newly added function would never run against its mutants and
