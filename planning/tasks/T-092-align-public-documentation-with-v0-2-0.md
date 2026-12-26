@@ -39,6 +39,7 @@ dependencies:
     - T-117-finish-weekly-mutation-run
     - T-118-resume-finished-live-workflow
     - T-119-retry-responses-that-break-off
+    - T-120-leave-later-reopened-work-out-of-validation
 updated_at: "2026-12-23T20:29:44Z"
 ---
 

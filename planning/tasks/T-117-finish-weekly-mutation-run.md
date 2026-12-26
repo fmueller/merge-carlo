@@ -1,11 +1,11 @@
 ---
 id: T-117-finish-weekly-mutation-run
 title: Get the weekly mutation run to finish
-status: blocked
+status: todo
 priority: medium
 spec_ref: specs/v0.2.0.md#mutation-discovery
 dependencies: []
-updated_at: "2026-12-26T02:38:07Z"
+updated_at: "2026-12-26T09:38:30Z"
 ---
 
 # T-117-finish-weekly-mutation-run Get the weekly mutation run to finish
@@ -40,3 +40,4 @@ On 2026-12-26 the maintainer chose the first of these remedies:
 - The tests with the most worst-case time are `test_documented_path_from_a_collected_dataset_to_a_report_runs_as_written`, `test_stream_memory_is_bounded_by_pair_not_replication_count`, `test_refuse_a_summary_that_could_exceed_its_limit_before_simulating`, `test_collected_dataset_reaches_strict_held_out_validation_and_report` and `test_added_arrivals_cross_with_reduced_effort`, with 7% to 9% each.
 - 2026-12-26T02:38:07Z: Needs the maintainer to choose the remedy: split the run, faster tests, a stack depth limit, or a mutmut release.
 - mutmut finds no covering test for the 17 mutants of `configuration._local_time`. Its only calls are in class bodies, so it runs while the module is imported and not during a test. That is the likely cause, not yet confirmed in mutmut. Such mutants stay unchecked however the run is split, so keep them apart from mutants that a missing part leaves out.
+- 2026-12-26T09:38:30Z: The maintainer chose the split into parallel jobs on 2026-12-26.
