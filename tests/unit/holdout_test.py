@@ -583,7 +583,8 @@ def test_checks_collected_after_the_cutoff_are_unavailable_to_the_model_not_unre
     value = dataset()
     pr_id = value.data["pull_requests"][0]["id"]
     ci = {"kind": "ci_observations", "pr_id": pr_id, "status": "not_requested", "reason": None}
-    value.data["collection_status"].append(ci)
+    # Merge-group checks were not asked for with the head checks and say nothing about them.
+    value.data["collection_status"] += [ci, {**ci, "scope": "merge_group", "status": "complete"}]
     for collected, stated in (("not_requested", "not_requested"), ("complete", "unavailable")):
         ci["status"] = collected
         value.prepare(tmp_path / collected)

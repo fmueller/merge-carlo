@@ -38,13 +38,17 @@ with ProjectedStore(Path("observations.sqlite"), key) as store:
 
 The schema holds `schema_migrations`, `workspace` (key fingerprint only),
 `extractions`, `pull_requests`, `reviews`, `lifecycle_events`, `ci_observations`,
-`derived_features`, and `collection_status`. Initialization and schema recording
+`derived_features`, and `collection_status`; schema 2 adds `merge_queue_events` and
+`merge_queue_configuration`. Initialization and schema recording
 are one write transaction. Reopening is idempotent; unknown versions
 are rejected, never downgraded. A new file has schema 1. The first save of a [CI
-record](#ci-records) with a source raises it to 2, which only rebuilds `ci_observations`:
-content hashes of all stored extractions stay the same. It stays 2 when the records are
-removed, and earlier versions of merge-carlo refuse the file. Each connection enables foreign keys and checks
-existing references. Child observations refer to the PR within their extraction; only
+record](#ci-records) with a source, of a CI collection with a scope, or of
+[merge queue data](#merge-queue-records) raises it to 2. This rebuilds `ci_observations` and
+`collection_status` and adds the two tables; the content hashes of all stored extractions stay
+the same. The file stays at 2 when the records are removed, and
+earlier versions of merge-carlo refuse it. A schema 2 file of a development version before the
+merge queue data is refused too; collect it again. Each connection enables foreign keys and
+checks existing references. Child observations refer to the PR within their extraction; only
 CI records may have none.
 SQL binds all values; interpolated table names come only from source constants.
 
@@ -86,9 +90,9 @@ A CI record is one check run or one commit status, never a summary of a commit:
 | Field | Value |
 |---|---|
 | `source` | `check_run` or `commit_status`. The two can share an `id`. |
-| `scope` | `pull_request_head`, `merge_group` or `trunk`. `collect` stores only the first. |
+| `scope` | `pull_request_head`, `merge_group` or `trunk`. `collect` stores the first two. |
 | `head_sha` | The commit the check belongs to |
-| `attempt` | A positive number, or null for unknown. `collect` always stores null, because GitHub states none. |
+| `attempt` | A positive number, or null for unknown. `collect` stores 1 for a check of a merge group whose workflow run was never repeated, and otherwise null, because GitHub states no attempt for a check. |
 | `status`, `conclusion` | As GitHub states them for a check run. For a status, `pending` has no conclusion; `success`, `failure` and `error` are the conclusion of a `completed` one. |
 | `started_at`, `completed_at` | Check runs only |
 | `created_at` | Commit statuses only: when the status was reported |
@@ -98,14 +102,45 @@ Extraction, `pr_id`, `scope`, `source` and `id` identify a record, so one check 
 stored for a merge group and for trunk. A `pull_request_head` record needs a `pr_id`; the
 other scopes may leave it null. Names, contexts, URLs and output are not stored.
 
+Checks of merge groups and of trunk are collections of their own. Their batch names the
+scope, holds only records of that scope, and has its own status, so head checks can be
+complete while group checks are denied:
+
+```python
+Batch("ci_observations", [], pr_id=7, scope="merge_group", status="unavailable", reason="permission")
+Batch("ci_observations", trunk_checks, scope="trunk")
+```
+
+The exported status then has a `scope`. A batch without one covers head checks, and its
+status is exported without the field, as before.
+
 A record without `source` has the shape of earlier versions. It still needs a `pr_id`, is
 stored without the new fields, and keeps its content hash.
+
+## Merge queue records
+
+A `merge_queue_events` record belongs to a pull request:
+
+| Field | Value |
+|---|---|
+| `id` | GitHub's opaque node ID, because these events have no numeric one |
+| `event` | `added_to_merge_queue` or `removed_from_merge_queue` |
+| `created_at`, `observed_at` | When it happened, and when the list had arrived |
+| `reason` | Why an entry was removed, one of six [supported values](cohort-collection.md#merge-queue-history), or null for unknown |
+| `before_sha` | GitHub's `beforeCommit` of a removal, or null. It alone does not show that the commit belongs to a merge group. |
+
+A `merge_queue_configuration` record has no `pr_id`. It holds the node ID of the queue, the
+time it was read as `observed_at`, and its limits, waits in minutes, `merge_method` and
+`merging_strategy`. A missing setting is null. Who added or removed an entry is not stored.
+
+An export has these two arrays only if the extraction has a status for them, so the content
+hash of every other extraction stays the same.
 
 ## Atomicity and semantic hashes
 
 Pass **one reconciled batch per collection**, not one batch per HTTP page. Child
 batches require `pr_id`, the immutable PR ID (not its repository-local number); a CI
-batch for merge groups or trunk leaves it out.
+batch for merge groups or trunk may leave it out.
 Identical duplicate records collapse. Conflicting duplicates and repeated batches
 are rejected rather than resolved by arrival order. Batch order does not matter.
 Every supplied batch preserves `complete`, `partial`, `unavailable`, or

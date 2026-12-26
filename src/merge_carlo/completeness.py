@@ -2,13 +2,16 @@
 
 from collections import Counter
 from collections.abc import Mapping
-from typing import cast
+from datetime import datetime
+from statistics import median
+from typing import Literal, cast
 
-from merge_carlo.store import Reason
+from merge_carlo.store import CollectedScope, Kind, Reason
 
 LISTED_COLLECTIONS = 20
 
-# The core collections. CI is optional: without it a dataset is still complete, and the exit code stays the same.
+# The core collections. CI and merge queue history are optional: without them a dataset is still complete, and the
+# exit code stays the same.
 _KINDS = {
     "pull_requests": "pull-request list",
     "reviews": "reviews",
@@ -21,6 +24,7 @@ _REFUSED = (
     f"Report the kind and reason at {_ISSUES}."
 )
 _NO_REASON = "no stored reason"
+_LEAKED = "A response contained your GITHUB_TOKEN and was discarded. Revoke the token."
 _AGAIN = "Repeat the collection with --resume."
 
 
@@ -131,23 +135,145 @@ def describe_incomplete(report: Mapping[str, object]) -> list[str]:
     return lines
 
 
-def ci_summary(data: Mapping[str, object]) -> dict[str, object]:
-    """Count the pull requests for which checks were requested, and those without a full answer or any check."""
+def _requested(
+    data: Mapping[str, object], kind: Kind, scope: CollectedScope | None = None
+) -> tuple[list[dict[str, object]], dict[str, object]]:
+    """Select the requested collections of one optional kind and scope, and count those without a full answer."""
     requested = [
         row
         for row in _rows(data, "collection_status")
-        if row["kind"] == "ci_observations" and row["pr_id"] is not None and row["status"] != "not_requested"
+        if row["kind"] == kind and row.get("scope") == scope and row["status"] != "not_requested"
     ]
     incomplete = Counter(cast(str, row["reason"] or _NO_REASON) for row in requested if row["status"] != "complete")
-    with_checks = {row["pr_id"] for row in _rows(data, "ci_observations")}
-    return {
+    counts: dict[str, object] = {
         "requested": len(requested),
         "incomplete": incomplete.total(),
         "incomplete_reasons": dict(sorted(incomplete.items())),
-        "complete_without_checks": sum(
-            row["status"] == "complete" and row["pr_id"] not in with_checks for row in requested
-        ),
     }
+    return requested, counts
+
+
+def ci_summary(data: Mapping[str, object]) -> dict[str, object]:
+    """Count the pull requests for which head checks were requested, and those without a full answer or any check."""
+    requested, counts = _requested(data, "ci_observations")
+    with_checks = {
+        row["pr_id"] for row in _rows(data, "ci_observations") if row.get("scope") in (None, "pull_request_head")
+    }
+    without = sum(row["status"] == "complete" and row["pr_id"] not in with_checks for row in requested)
+    return {**counts, "complete_without_checks": without}
+
+
+def ejection_reason(removal: Mapping[str, object]) -> Literal["merge_conflict", "unknown"] | None:
+    """Name the simulator's ejection reason of a removal, or None for a merge.
+
+    Failed checks stay unknown: they do not show whether this entry, an earlier one or a
+    flaky check caused the failure. An unknown removal may even have been a merge.
+    """
+    if removal["reason"] == "merged":
+        return None
+    return "merge_conflict" if removal["reason"] == "merge_conflict" else "unknown"
+
+
+def _group_seconds(data: Mapping[str, object], complete: set[object]) -> dict[str, object]:
+    """Measure each merge-group commit from the start of its first check to the end of its last.
+
+    A commit counts only if all its checks are stored, finished, were not cancelled and are
+    first attempts. After a rerun the time would include the pause before it. Skipped checks
+    took no part and are left out.
+    """
+    groups: dict[object, list[dict[str, object]]] = {}
+    for row in _rows(data, "ci_observations"):
+        if row.get("scope") == "merge_group":
+            checks = groups.setdefault(row["head_sha"], [])
+            if row["conclusion"] != "skipped":
+                checks.append(row)
+    seconds: list[float] = []
+    for checks in groups.values():
+        spans = [
+            (datetime.fromisoformat(str(row["started_at"])), datetime.fromisoformat(str(row["completed_at"])))
+            for row in checks
+            if row["pr_id"] in complete
+            and row["attempt"] == 1
+            and row["status"] == "completed"
+            and row["conclusion"] not in (None, "cancelled", "stale")
+            and row["started_at"]
+            and row["completed_at"]
+        ]
+        if spans and len(spans) == len(checks) and all(start <= end for start, end in spans):
+            seconds.append((max(end for _, end in spans) - min(start for start, _ in spans)).total_seconds())
+    return {
+        "commits": len(groups),
+        "measured": len(seconds),
+        "minimum_seconds": min(seconds, default=None),
+        "median_seconds": median(seconds) if seconds else None,
+        "maximum_seconds": max(seconds, default=None),
+    }
+
+
+def queue_summary(data: Mapping[str, object]) -> dict[str, object]:
+    """Describe the stored merge queue history. Without any event it is unavailable, never "no queue"."""
+    events = cast(list[dict[str, object]], data.get("merge_queue_events", []))
+    _, history = _requested(data, "merge_queue_events")
+    groups, checks = _requested(data, "ci_observations", "merge_group")
+    _, settings = _requested(data, "merge_queue_configuration")
+    configurations = cast(list[dict[str, object]], data.get("merge_queue_configuration", []))
+    removals = [row for row in events if row["event"] == "removed_from_merge_queue"]
+    ejections = Counter(reason for row in removals if (reason := ejection_reason(row)) is not None)
+    status = "unavailable" if not events else "partial" if history["incomplete"] else "complete"
+    return {
+        "history": {"status": status, **history},
+        "added": len(events) - len(removals),
+        "merged": len(removals) - ejections.total(),
+        "ejected": dict(sorted(ejections.items())),
+        "settings": {**settings, "snapshot": configurations[0] if configurations else None},
+        "group_checks": checks,
+        "group_verification": _group_seconds(data, {row["pr_id"] for row in groups if row["status"] == "complete"}),
+    }
+
+
+def describe_queue(summary: Mapping[str, object]) -> list[str]:
+    """Render `queue_summary` as message lines, or none if neither history nor settings were requested."""
+    history, settings, checks, groups = (
+        cast(dict[str, object], summary[name]) for name in ("history", "settings", "group_checks", "group_verification")
+    )
+    if not history["requested"] and not settings["requested"]:
+        return []
+    lines = []
+    if history["status"] == "unavailable":
+        lines.append("Merge queue history: unavailable. This does not show that the repository has no queue.")
+    else:
+        ejected = ", ".join(f"{name} {count}" for name, count in cast(dict[str, int], summary["ejected"]).items())
+        lines.append(
+            f"Merge queue history: {history['status']}. Entries: {summary['added']}. Merged: {summary['merged']}. "
+            f"Other removals by reason: {ejected or 'none'}."
+        )
+    snapshot = cast(dict[str, object] | None, settings["snapshot"])
+    refused = ", ".join(cast(dict[str, int], settings["incomplete_reasons"]))
+    if snapshot:
+        gap = f", but incomplete ({refused})" if refused else ""
+        lines.append(
+            f"Merge queue settings of the default branch as of {snapshot['observed_at']} are stored{gap}. They may "
+            "not apply to earlier entries."
+        )
+    else:
+        lines.append(f"Merge queue settings of the default branch: unavailable ({refused}).")
+    lines.append(
+        f"Merge-group commits with checks: {groups['commits']}. Verification time measured: {groups['measured']}."
+    )
+    for name, counts in (("merge queue events", history), ("merge-group checks", checks)):
+        reasons = cast(dict[str, int], counts["incomplete_reasons"])
+        if reasons:
+            named = ", ".join(f"{reason} ({count})" for reason, count in reasons.items())
+            lines.append(
+                f"Optional {name} could not be fully read for {counts['incomplete']} of {counts['requested']} pull "
+                f"requests: {named}. This does not affect the other collections."
+            )
+    if any(
+        "credential_in_response" in cast(dict[str, int], part["incomplete_reasons"])
+        for part in (history, settings, checks)
+    ):
+        lines.append(_LEAKED)
+    return lines
 
 
 def describe_ci(summary: Mapping[str, object]) -> list[str]:
@@ -162,7 +288,7 @@ def describe_ci(summary: Mapping[str, object]) -> list[str]:
             "these pull requests."
         )
     if "credential_in_response" in reasons:
-        lines.append("A response contained your GITHUB_TOKEN and was discarded. Revoke the token.")
+        lines.append(_LEAKED)
     if summary["complete_without_checks"]:
         lines.append(
             f"Pull requests for which GitHub returned no CI check: {summary['complete_without_checks']}. Their CI "

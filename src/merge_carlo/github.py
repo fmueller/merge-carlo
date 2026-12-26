@@ -1,4 +1,4 @@
-"""Serial, bounded, GET-only GitHub REST transport. No payload persistence."""
+"""Serial, bounded, read-only GitHub transport: REST GETs and a fixed set of GraphQL queries. No payload persistence."""
 
 import json
 import logging
@@ -13,10 +13,62 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from types import TracebackType
-from typing import Literal, Self
+from typing import Literal, Self, cast
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
+
+QueryName = Literal["merge_queue_events", "merge_queue_configuration"]
+# The only GraphQL operations. Callers choose one by name and supply variables, which GraphQL never runs as code.
+_QUERIES: dict[QueryName, str] = {
+    "merge_queue_events": """query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(
+        first: 100, after: $after, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]
+      ) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on AddedToMergeQueueEvent { id createdAt }
+          ... on RemovedFromMergeQueueEvent { id createdAt reason beforeCommit { oid } }
+        }
+      }
+    }
+  }
+}""",
+    "merge_queue_configuration": """query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    mergeQueue {
+      id
+      configuration {
+        checkResponseTimeout maximumEntriesToBuild maximumEntriesToMerge mergeMethod mergingStrategy
+        minimumEntriesToMerge minimumEntriesToMergeWaitTime
+      }
+    }
+  }
+}""",
+}
+
+
+def _query_page(name: QueryName, data: object) -> tuple[list[object] | None, str | None]:
+    """Return the records of one answer and the cursor of the next page, or None for an unexpected form."""
+
+    def child(value: object, key: str) -> object:
+        return value.get(key) if isinstance(value, dict) else None
+
+    repository = child(data, "repository")
+    if name == "merge_queue_configuration":
+        if not isinstance(repository, dict) or "mergeQueue" not in repository:
+            return None, None
+        queue = repository["mergeQueue"]
+        return ([] if queue is None else [queue]), None
+    items = child(child(repository, "pullRequest"), "timelineItems")
+    nodes, page = child(items, "nodes"), child(items, "pageInfo")
+    more, cursor = child(page, "hasNextPage"), child(page, "endCursor")
+    if not isinstance(nodes, list) or not (more is False or (more is True and isinstance(cursor, str) and cursor)):
+        return None, None
+    return nodes, cast(str, cursor) if more else None
 
 
 class _UnsafeURL(ValueError):
@@ -180,6 +232,26 @@ class GitHubTransport:
         with self._lock, _private_diagnostics():
             return self._collect(path, etag, last_modified, single, records_key, stamp)
 
+    def query(
+        self,
+        name: QueryName,
+        variables: dict[str, str | int],
+        *,
+        stamp: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> Collection:
+        """Run one of the fixed read-only GraphQL queries under the same limits as `collect`.
+
+        GraphQL can answer 200 with errors. Records that came with them are kept, but the
+        collection is then never complete. A redirect is refused. GraphQL needs a token,
+        so without one nothing is sent.
+        """
+        if name not in _QUERIES:
+            raise ValueError("unknown query")
+        if not self._token:
+            return Collection(self.api_version, "unavailable", "authentication", [], [])
+        with self._lock, _private_diagnostics():
+            return self._collect("/graphql", None, None, False, None, stamp, name, variables)
+
     def _collect(
         self,
         path: str,
@@ -188,11 +260,14 @@ class GitHubTransport:
         single: bool,
         records_key: str | None,
         stamp: Callable[[], datetime],
+        query: QueryName | None = None,
+        variables: dict[str, str | int] | None = None,
     ) -> Collection:
         records: list[dict[str, object]] = []
         requested_at: list[datetime] = []
         pages = requests = retries = 0
         seen: set[str] = set()
+        cursor: str | None = None
 
         def failed(reason: str, *, partial: bool = False) -> Collection:
             status: Literal["partial", "unavailable"] = "partial" if pages or partial else "unavailable"
@@ -224,10 +299,15 @@ class GitHubTransport:
                 if wait:
                     self._sleep(wait)
                 requests += 1
+                body: dict[str, object] | None = None
+                if query:
+                    after = {"after": cursor} if cursor else {}
+                    body = {"query": _QUERIES[query], "variables": {**(variables or {}), **after}}
                 request = httpx.Request(
-                    "GET",
+                    "POST" if query else "GET",
                     url,
                     headers=headers,
+                    json=body,
                     extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool"), self.limits.timeout)},
                 )
                 sent_at = stamp()
@@ -243,6 +323,8 @@ class GitHubTransport:
                     response.request = request
                     status = response.status_code
                     if 300 <= status < 400 and status != 304:
+                        if query:
+                            return failed("unsafe_url")
                         url = self._target(url, response.headers["location"])
                         headers.pop("If-None-Match", None)
                         headers.pop("If-Modified-Since", None)
@@ -255,12 +337,25 @@ class GitHubTransport:
                             if len(payload) + len(chunk) > self.limits.max_payload_bytes:
                                 return failed("payload_limit", partial=True)
                             payload.extend(chunk)
+                    if status == 200 and self._token and self._token.encode() in payload:
+                        return failed("credential_in_response")
+                    data = json.loads(payload) if status == 200 else None
+                    errors = data.get("errors") if query and isinstance(data, dict) else None
+                    if query and self._token and self._token in json.dumps(data, ensure_ascii=False):
+                        # The check above misses a token written with JSON escapes. GraphQL IDs are stored as text.
+                        return failed("credential_in_response")
+                    if errors is not None and (
+                        not isinstance(errors, list) or any(not isinstance(item, dict) for item in errors)
+                    ):
+                        return failed("invalid_payload")
+                    error_types = {str(item.get("type")) for item in errors or []}
                     rate_limited = status == 429 or (
-                        status == 403
+                        (status == 403 or bool(errors))
                         and (
                             "retry-after" in response.headers
                             or response.headers.get("x-ratelimit-remaining") == "0"
                             or b"secondary rate limit" in payload.lower()
+                            or "RATE_LIMITED" in error_types
                         )
                     )
                     if rate_limited or status in (500, 502, 503, 504):
@@ -275,9 +370,10 @@ class GitHubTransport:
                         return failed(
                             {401: "authentication", 403: "permission", 304: "not_modified"}.get(status, "unavailable")
                         )
-                    if self._token and self._token.encode() in payload:
-                        return failed("credential_in_response")
-                    data = json.loads(payload)
+                    if query:
+                        data, cursor = _query_page(query, data.get("data") if isinstance(data, dict) else None)
+                        if errors:
+                            data = [item for item in data or [] if isinstance(item, dict)]
                     if single:
                         if not isinstance(data, dict):
                             return failed("invalid_payload")
@@ -289,13 +385,16 @@ class GitHubTransport:
                     room = self.limits.max_records - len(records)
                     records.extend(data[:room])
                     requested_at.extend([sent_at] * len(data[:room]))
+                    if errors:
+                        denied = error_types & {"FORBIDDEN", "INSUFFICIENT_SCOPES"}
+                        return failed("permission" if denied else "unavailable", partial=bool(records))
                     pages += 1
                     if len(data) > room:
                         return failed("record_limit", partial=True)
                     if response.headers.get("x-ratelimit-remaining") == "0":
                         self._ready_at = self._clock() + self._delay(response.headers, 0)
-                    next_url = response.links.get("next", {}).get("url")
-                    if not next_url:
+                    next_page = cursor if query else response.links.get("next", {}).get("url")
+                    if not next_page:
                         etag = response.headers.get("etag") if pages == 1 else None
                         last_modified = response.headers.get("last-modified") if pages == 1 else None
                         if self._token:
@@ -304,9 +403,14 @@ class GitHubTransport:
                         return Collection(
                             self.api_version, "complete", None, records, requested_at, etag, last_modified
                         )
-                    seen.add(str(url))
-                    url = self._target(url, next_url)
-                    if str(url) in seen:
+                    if query:
+                        repeated = next_page in seen
+                        seen.add(next_page)
+                    else:
+                        seen.add(str(url))
+                        url = self._target(url, next_page)
+                        repeated = str(url) in seen
+                    if repeated:
                         return failed("pagination_cycle")
                     if len(records) >= self.limits.max_records:
                         return failed("record_limit", partial=True)

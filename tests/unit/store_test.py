@@ -350,6 +350,7 @@ def test_identifiers_reject_coercion_and_overflow(tmp_path: Path, key: Workspace
     "changes",
     [
         {"pr_id": 7},
+        {"scope": "trunk"},
         {"status": "unavailable"},
         {"status": "not_requested"},
         {"reason": "permission"},
@@ -465,7 +466,7 @@ def test_older_ci_rows_keep_their_hash_when_a_new_record_upgrades_the_file(tmp_p
         # The upgrade is part of the save, so one that fails later leaves the file as it was.
         orphan = Batch("reviews", [], pr_id=99)
         with pytest.raises(StoreError, match="cannot save"):
-            store.save(manifest(2), [Batch("ci_observations", [ci_record(scope="trunk")]), orphan])
+            store.save(manifest(2), [Batch("ci_observations", [ci_record(scope="trunk")], scope="trunk"), orphan])
         assert (store.schema_version, store.content_hash(manifest().id)) == (1, before)
         store.save(manifest(2), [Batch("pull_requests", [pull()]), Batch("ci_observations", [ci_record()], pr_id=7)])
     with ProjectedStore(path, key, existing_only=True) as store:
@@ -480,16 +481,18 @@ def test_one_check_stays_separate_by_source_and_scope_and_needs_a_parent_only_as
 ) -> None:
     path = tmp_path / "store.sqlite"
     # A merge queue moves trunk to the commit of the group, so one check run can belong to both scopes.
-    parentless = [ci_record(scope="merge_group"), ci_record(scope="trunk"), ci_record(scope="trunk", id=14, attempt=2)]
+    trunk = [ci_record(scope="trunk"), ci_record(scope="trunk", id=14, attempt=2)]
+    group = [ci_record(scope="merge_group")]
     head = [ci_record(), ci_record(source="commit_status", conclusion="error", created_at=STAMP)]
-    head.append(ci_record(scope="merge_group"))
     with ProjectedStore(path, key) as store:
         store.save(
             manifest(),
             [
                 Batch("pull_requests", [pull()]),
                 Batch("ci_observations", head, pr_id=7),
-                Batch("ci_observations", parentless),
+                Batch("ci_observations", group, pr_id=7, scope="merge_group"),
+                Batch("ci_observations", group, scope="merge_group"),
+                Batch("ci_observations", trunk, scope="trunk", status="partial", reason="permission"),
             ],
         )
         stored = cast(list[dict[str, object]], store.export(manifest().id)["ci_observations"])
@@ -503,11 +506,32 @@ def test_one_check_stays_separate_by_source_and_scope_and_needs_a_parent_only_as
             ("None", "trunk", "check_run", 13, None),
             ("None", "trunk", "check_run", 14, 2),
         ]
-        for bad in (ci_record(), {"id": 13, "status": "queued"}, ci_record(scope="trunk", head_sha=None)):
+        # Each scope has its own completeness.
+        assert store.export(manifest().id)["collection_status"] == [
+            {"kind": "ci_observations", "pr_id": None, "scope": "merge_group", "status": "complete", "reason": None},
+            {"kind": "ci_observations", "pr_id": None, "scope": "trunk", "status": "partial", "reason": "permission"},
+            {"kind": "ci_observations", "pr_id": 7, "status": "complete", "reason": None},
+            {"kind": "ci_observations", "pr_id": 7, "scope": "merge_group", "status": "complete", "reason": None},
+            {"kind": "pull_requests", "pr_id": None, "status": "complete", "reason": None},
+        ]
+        old_shape = {"id": 13, "status": "queued"}
+        for bad in (ci_record(), old_shape, group[0], ci_record(scope="trunk", head_sha=None)):
             with pytest.raises(StoreError):
-                store.save(manifest(), [Batch("ci_observations", [bad])])
+                store.save(manifest(), [Batch("ci_observations", [bad], scope="trunk")])
+        with pytest.raises(StoreError, match="scope mismatch"):
+            store.save(manifest(), [Batch("pull_requests", [pull()]), Batch("ci_observations", group, pr_id=7)])
     assert len(cast(list[object], read_dataset(path)["ci_observations"])) == 6
     with sqlite3.connect(path) as db:
         db.execute("UPDATE ci_observations SET pr_id = NULL")
     with pytest.raises(InspectionError, match="invalid dataset"):
         read_dataset(path)
+
+
+def test_a_development_file_without_collection_scopes_is_refused_when_opened(tmp_path: Path, key: WorkspaceKey) -> None:
+    path = tmp_path / "store.sqlite"
+    with ProjectedStore(path, key) as store:
+        store.save(manifest(), [Batch("ci_observations", [ci_record(scope="trunk")], scope="trunk")])
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE collection_status RENAME COLUMN scope TO other")
+    with pytest.raises(StoreError, match="cannot open projected store"):
+        ProjectedStore(path, key, existing_only=True)

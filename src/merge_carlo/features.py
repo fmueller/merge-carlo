@@ -554,7 +554,7 @@ def build_features(
     ci_complete = {
         row["pr_id"]
         for row in _rows(data, "collection_status")
-        if row["kind"] == "ci_observations" and row["status"] == "complete"
+        if row["kind"] == "ci_observations" and row.get("scope") is None and row["status"] == "complete"
     }
     ci_candidates: list[tuple[dict[str, object], datetime]] = []
     for ci_row in _rows(data, "ci_observations"):

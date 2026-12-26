@@ -246,6 +246,10 @@ def test_a_green_snapshot_is_no_first_attempt_and_only_known_head_checks_count()
     for row in statuses:
         if row["kind"] == "ci_observations":
             row.update(status="partial", reason="permission")
+    # Complete checks of the merge group do not make the head checks complete.
+    statuses.append(
+        {"kind": "ci_observations", "pr_id": 1, "scope": "merge_group", "status": "complete", "reason": None}
+    )
     disabled = build(data)
     assert (disabled.ci_observations, disabled.ci_coverage) == ((), (0, 0))
     assert disabled.pull_requests == result.pull_requests

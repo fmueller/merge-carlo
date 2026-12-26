@@ -9,9 +9,11 @@ from merge_carlo.completeness import (
     ci_summary,
     describe_ci,
     describe_incomplete,
+    describe_queue,
     describe_unknown_dismissals,
     dismissal_counts,
     incomplete_collections,
+    queue_summary,
     reason_to_keep,
 )
 from merge_carlo.store import Reason
@@ -143,3 +145,109 @@ def test_a_token_leaked_through_optional_ci_is_still_urgent() -> None:
     lines = describe_ci(ci_summary(data))
     assert len(lines) == 2
     assert "Revoke the token" in lines[1] and "--resume" not in lines[1]
+
+
+def group_check(identifier: int, sha: str, start: int, end: int, **fields: object) -> dict[str, object]:
+    return {
+        "id": identifier,
+        "pr_id": 1001,
+        "scope": "merge_group",
+        "head_sha": sha,
+        "attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": f"2026-01-07T00:{start:02}:00Z",
+        "completed_at": f"2026-01-07T00:{end:02}:00Z",
+        **fields,
+    }
+
+
+def test_group_time_comes_only_from_complete_first_attempts_on_the_group_commit() -> None:
+    data = dataset(("merge_queue_events", 1001, None))
+    data["collection_status"] = [
+        {"kind": "merge_queue_events", "pr_id": 1001, "status": "complete", "reason": None},
+        {"kind": "ci_observations", "pr_id": 1001, "scope": "merge_group", "status": "complete", "reason": None},
+        {
+            "kind": "ci_observations",
+            "pr_id": 1002,
+            "scope": "merge_group",
+            "status": "partial",
+            "reason": "permission",
+        },
+        {"kind": "ci_observations", "pr_id": 1001, "status": "complete", "reason": None},
+    ]
+    data["ci_observations"] = [
+        # Checks overlap, so their times are neither added nor averaged: minutes 3 to 20.
+        group_check(1, "a", 5, 20),
+        group_check(2, "a", 3, 9, conclusion="failure"),
+        group_check(3, "b", 1, 5),
+        # A skipped check took no part.
+        group_check(11, "b", 0, 0, conclusion="skipped"),
+        group_check(12, "i", 0, 0, conclusion="skipped"),
+        group_check(4, "c", 1, 50),
+        group_check(5, "c", 1, 2, attempt=None),
+        group_check(6, "d", 1, 50, conclusion="cancelled"),
+        group_check(13, "j", 1, 50, conclusion="stale"),
+        group_check(7, "e", 1, 50, status="in_progress", conclusion=None, completed_at=None),
+        group_check(8, "f", 1, 50, pr_id=1002),
+        group_check(9, "g", 50, 1),
+        group_check(10, "h", 1, 50, scope="pull_request_head"),
+    ]
+    # Entering and leaving the queue two days apart is not verification time.
+    data["merge_queue_events"] = [
+        {"event": "added_to_merge_queue", "reason": None, "created_at": "2026-01-05T00:00:00Z"},
+        *(
+            {"event": "removed_from_merge_queue", "reason": reason, "created_at": "2026-01-07T00:00:00Z"}
+            for reason in ("merged", "merge_conflict", "failed_checks", None)
+        ),
+    ]
+    summary = queue_summary(data)
+    assert summary["group_verification"] == {
+        "commits": 9,
+        "measured": 2,
+        "minimum_seconds": 240,
+        "median_seconds": 630,
+        "maximum_seconds": 1020,
+    }
+    assert (summary["added"], summary["merged"]) == (1, 1)
+    # Failed checks do not show which entry caused the failure.
+    assert summary["ejected"] == {"merge_conflict": 1, "unknown": 2}
+    assert cast(dict[str, object], summary["history"])["status"] == "complete"
+    # Checks of the group are no evidence about the head commit.
+    assert ci_summary(data)["requested"] == 1
+    data["ci_observations"] = [group_check(1, "a", 5, 20)]
+    assert ci_summary(data)["complete_without_checks"] == 1
+
+    data["merge_queue_configuration"] = [{"id": "MQ_1", "observed_at": "2026-03-01T00:00:00Z"}]
+    cast(list[object], data["collection_status"]).extend(
+        [
+            {"kind": "merge_queue_events", "pr_id": 1002, "status": "unavailable", "reason": "permission"},
+            {"kind": "merge_queue_configuration", "pr_id": None, "status": "complete", "reason": None},
+        ]
+    )
+    lines = describe_queue(queue_summary(data))
+    assert lines[:3] == [
+        "Merge queue history: partial. Entries: 1. Merged: 1. Other removals by reason: merge_conflict 1, unknown 2.",
+        "Merge queue settings of the default branch as of 2026-03-01T00:00:00Z are stored. They may not apply to "
+        "earlier entries.",
+        "Merge-group commits with checks: 1. Verification time measured: 1.",
+    ]
+    assert len(lines) == 5
+    cast(list[dict[str, object]], data["collection_status"])[-1].update(status="partial", reason="permission")
+    assert "are stored, but incomplete (permission). They may" in describe_queue(queue_summary(data))[1]
+
+
+def test_a_token_leaked_through_queue_settings_is_still_urgent() -> None:
+    data = dataset(
+        ("merge_queue_events", 1001, "permission"), ("merge_queue_configuration", None, "credential_in_response")
+    )
+    data["ci_observations"] = []
+    lines = describe_queue(queue_summary(data))
+    assert "unavailable (credential_in_response)" in lines[1]
+    assert "Revoke the token" in lines[-1]
+    assert not any("--resume" in line for line in lines)
+    # The settings are requested even if the interval holds no pull request.
+    data["collection_status"] = [
+        row for row in cast(list[dict[str, object]], data["collection_status"]) if row["pr_id"] is None
+    ]
+    assert "Revoke the token" in describe_queue(queue_summary(data))[-1]

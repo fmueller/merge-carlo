@@ -1,7 +1,8 @@
 # Read-only GitHub transport
 
-`merge_carlo.github.GitHubTransport` is a serial, GET-only Python API. It does
-not collect a cohort, persist raw payloads, or provide an ingestion CLI yet.
+`merge_carlo.github.GitHubTransport` is a serial, read-only Python API: REST GETs
+and two fixed GraphQL queries. It does not collect a cohort, persist raw payloads, or
+provide an ingestion CLI yet.
 Only use it with a repository you are authorized to read. It reads
 `GITHUB_TOKEN` from the environment; never put a token in a URL or command line.
 An absent token permits unauthenticated public reads.
@@ -36,6 +37,31 @@ single-page completed collection. Pass `etag` and/or `last_modified` to recheck
 that resource; these conditional headers are removed on pagination/redirects.
 A `304` yields `unavailable` with `not_modified`, requiring the caller's cached
 representation, rather than silently fabricating an empty complete result.
+
+## GraphQL queries
+
+GitHub documents the history of merge queue events only in GraphQL, where a query is also a
+POST. The queue settings are read there too, because REST shows only those set by a ruleset:
+
+```python
+with GitHubTransport() as github:
+    events = github.query("merge_queue_events", {"owner": "OWNER", "name": "REPO", "number": 7})
+    settings = github.query("merge_queue_configuration", {"owner": "OWNER", "name": "REPO"})
+```
+
+The two query texts are constants. A caller chooses one by name and supplies variables, which
+GraphQL treats as data, so no caller can send a mutation or another query. `query` returns a
+`Collection` under the same origin, redaction, budgets and retries as `collect`, with these
+differences:
+
+- GraphQL needs a token. Without one the result is `unavailable` with `authentication`, and
+  nothing is sent.
+- A redirect is refused with `unsafe_url`.
+- An answer with the status 200 can hold `errors`. It is never `complete`: records that came
+  with it are kept as `partial`. A denied field gives the reason `permission`, any other error
+  `unavailable`. A rate-limit error is retried like a `429`.
+- An unexpected form gives `invalid_payload`. A `null` queue is a complete answer without
+  records.
 
 ## Bounds and retries
 
@@ -73,4 +99,4 @@ traces can contain reflected credentials in response headers and errors. Other
 threads and application logging are unchanged. Injected transports are trusted
 test infrastructure, not an untrusted extension API.
 
-See GitHub's [REST best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api).
+See GitHub's [GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api) and [REST best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api).

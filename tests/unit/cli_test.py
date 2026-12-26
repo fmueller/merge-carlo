@@ -311,6 +311,52 @@ def test_denied_ci_succeeds_without_advising_resume_and_core_failures_still_exit
 
 
 @pytest.mark.unit
+def test_queue_history_is_never_reported_as_no_queue(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    created = "2026-01-05T00:00:00Z"
+    pull = {"id": 1, "number": 11, "state": "open", "created_at": created, "updated_at": created}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql":
+            return httpx.Response(200, json={"data": None, "errors": [{"type": "FORBIDDEN"}]})
+        if request.url.path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91})
+        return httpx.Response(200, json=[pull] if request.url.path.endswith("/pulls") else [])
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    lines: dict[str, list[str]] = {}
+    for name, options in (("denied", ["--merge-queue"]), ("unasked", [])):
+        out = tmp_path / name
+        args = ["collect", "--repo", "example/repo", "--out", str(out), "--workspace", str(tmp_path / "private")]
+        result = runner.invoke(
+            app, [*args, "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z", *options]
+        )
+        assert (result.exit_code, result.stderr) == (0, "")
+        lines[name] = result.stdout.splitlines()
+        inspection = tmp_path / f"{name}-inspection"
+        inspected = runner.invoke(app, ["inspect", "--dataset", str(out / "dataset.sqlite"), "--out", str(inspection)])
+        assert inspected.stdout.splitlines()[2:] == lines[name][1:]
+        report = json.loads((inspection / "inspection.json").read_text(encoding="utf-8"))
+        assert report["merge_queue"]["history"]["status"] == "unavailable"
+        assert ("ci_observations:merge_group" in report["endpoint_coverage"]) == (name == "denied")
+        markdown = (inspection / "report.md").read_text(encoding="utf-8")
+        assert ("## Merge queue" in markdown) == ("No simulation assumption" in markdown) == (name == "denied")
+        assert ("Partial and unavailable endpoint collections" in markdown) == (name == "denied")
+    denied = "pull requests: permission (1). This does not affect the other collections."
+    assert lines["denied"] == [
+        "Collection complete.",
+        "Merge queue history: unavailable. This does not show that the repository has no queue.",
+        "Merge queue settings of the default branch: unavailable (permission).",
+        "Merge-group commits with checks: 0. Verification time measured: 0.",
+        f"Optional merge queue events could not be fully read for 1 of 1 {denied}",
+        f"Optional merge-group checks could not be fully read for 1 of 1 {denied}",
+    ]
+    assert lines["unasked"] == ["Collection complete."]
+
+
+@pytest.mark.unit
 def test_collect_cli_and_resume(runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"id": 91} if request.url.path == "/repos/example/repo" else [])

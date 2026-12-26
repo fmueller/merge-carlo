@@ -1,7 +1,9 @@
 # Cohort collection
 
 Use only a repository you are authorized to analyze. Credentials come from
-`GITHUB_TOKEN`, never a command-line argument. Collection performs GETs only.
+`GITHUB_TOKEN`, never a command-line argument. Collection only reads. It sends REST GETs
+and, with `--merge-queue`, two fixed [GraphQL
+queries](github-transport.md#graphql-queries).
 
 ```bash
 uv run merge-carlo collect --repo OWNER/REPO \
@@ -75,7 +77,8 @@ deletions can still prevent reconstructing an exact historical repository state.
 collection (payload bytes per page), not to the whole extraction. A limit or
 failed child collection cannot become empty complete history. Exit codes are
 0 for complete core collections, 3 for incomplete core data or a source or access
-failure, and 2 for invalid input. Missing [CI checks](#ci-checks) do not change the code.
+failure, and 2 for invalid input. Missing [CI checks](#ci-checks) and
+missing [merge queue history](#merge-queue-history) do not change the code.
 
 A first extraction writes an incomplete manifest before enumerating PRs. Final
 replacement is transactional; an interruption before it preserves that partial marker or
@@ -107,9 +110,10 @@ uv run merge-carlo collect --repo OWNER/REPO \
 ```
 
 This takes two more requests per pull request, or more for long lists, sent after all other
-data. Only the head commit in the stored pull request is read, not earlier commits, merge
-groups or trunk. If you stop a first collection during these requests, the other data is
-already saved, and CI is `unavailable` with the reason `interrupted`.
+data. Only the head commit in the stored pull request is read, not earlier commits or trunk.
+Checks of merge groups come with the [merge queue history](#merge-queue-history). If you stop
+a first collection during these requests, the other data is already saved, and CI is
+`unavailable` with the reason `interrupted`.
 
 `--resume` replaces the whole dataset, so repeat `--ci-checks` with it. Without the option,
 the stored checks are removed. With it, they stay with the rest of the earlier dataset
@@ -150,6 +154,74 @@ What the stored checks can and cannot show:
 `inspect`, `calibrate` and `prepare-validation` refuse a dataset of more than 1,000,000
 records, and checks count. If yours is refused, collect without `--ci-checks` or a shorter
 interval.
+
+## Merge queue history
+
+Add `--merge-queue` to also read when pull requests entered and left GitHub's merge queue,
+the current queue settings, and the checks of the merge groups. It works alone or together
+with `--ci-checks`:
+
+```bash
+uv run merge-carlo collect --repo OWNER/REPO \
+  --start 2026-01-01T00:00:00Z --end 2026-02-01T00:00:00Z \
+  --out out/cohort --workspace /private/path/merge-carlo-key --merge-queue
+```
+
+This needs a token, also for a public repository, because GitHub documents the history of
+queue events only in GraphQL, which requires one. It takes one request for the settings, one
+per pull request, and two per commit at which a pull request left the queue, or more for long
+lists. For a private repository, the token needs read access to pull requests, merge queues,
+Actions and checks, or the classic `repo` scope. A fine-grained personal token may not offer
+access to checks.
+
+Like CI checks, this data is optional and comes last. A denied request leaves the rest of the
+dataset complete and the exit code at 0. `--resume` replaces the whole dataset, so repeat
+both `--merge-queue` and `--ci-checks` with it if you want to keep the data of both. If
+optional data is already stored, the earlier dataset stays until the new run ends. It is then
+replaced even if GitHub denied the new request or no longer has the data. Copy the dataset
+first if you need it.
+
+What is stored:
+
+- **Entries and removals** with their time. A merge is also a removal, with the reason
+  `merged`. GitHub documents the reason as free text without listing its values. merge-carlo
+  keeps `merged`, `merge_conflict`, `failed_checks`, `checks_timed_out`, `manual` and
+  `branch_protection_failure`, which public repositories show, and stores any other as unknown.
+- **The queue settings of the default branch**, with the time they were read. They may not
+  apply to earlier entries. Queues of other branches are not read.
+- **Checks of merge groups**, separate from the checks of the pull-request head and with their
+  own completeness. GitHub names the commit at which a pull request left the queue, but does
+  not document that it is the commit of the merge group. merge-carlo stores its checks only if
+  GitHub Actions has a workflow run for that commit that the `merge_group` event started. Only
+  the checks of those runs are stored, because trunk can move to the same commit and get
+  checks of its own.
+
+`inspect` summarizes this in `merge_queue` of `inspection.json` and in `report.md`:
+
+- **No history is `unavailable`, never "no queue".** This holds if GitHub denied it or
+  returned no event. If you did not ask for it, only `inspection.json` says so.
+- **Only `merge_conflict` is an ejection reason that GitHub states.** Every other removal
+  except a merge counts as `unknown`. `failed_checks` does not say whether this pull request,
+  an earlier one in the group or a flaky check caused the failure.
+- **Verification time** of a merge group runs from the start of its first check to the end of
+  its last, without skipped ones. It is measured only if all requested group checks of
+  the pull request arrived, finished and were not cancelled, and no workflow run was repeated.
+
+What the history cannot show:
+
+- Verification time leaves out the wait for a runner and the checks of other CI services. If
+  another service is slower than GitHub Actions, the real time was longer.
+- A group that GitHub rebuilt before the pull request left the queue is not found, and neither
+  is the group of a pull request that is still queued.
+- GitHub deletes workflow runs and checks after the same [retention period](#ci-checks). Without
+  them the group checks are `unavailable`, or `partial` if some are left. If it deleted only one
+  of several runs of a group, nothing shows that its checks are missing.
+- If a workflow run of a group ends while `collect` reads its checks, a late check can be missing
+  and the measured time too short. Collect after the groups have finished.
+- The time from entering the queue to the merge includes waiting for other entries. It is not
+  verification time, and no command offers it as such.
+- **No simulation assumption is derived from this history.** Set the queue policy of a scenario
+  yourself.
 
 ## When a collection is incomplete
 

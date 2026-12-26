@@ -1,6 +1,7 @@
 """Synthetic, offline GitHub transport tests."""
 
 import inspect
+import json
 import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -8,7 +9,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from merge_carlo.github import GitHubTransport, TransportLimits
+from merge_carlo.github import GitHubTransport, QueryName, TransportLimits
 
 pytestmark = pytest.mark.unit
 
@@ -530,3 +531,107 @@ def test_retry_budget_resets_per_page_and_multi_page_has_no_validators() -> None
     assert result.etag is None
     assert result.last_modified is None
     assert calls == 5
+
+
+EVENTS_CALL: tuple[QueryName, dict[str, str | int]] = ("merge_queue_events", {"owner": "a", "name": "b", "number": 7})
+
+
+def queue_page(nodes: list[object], cursor: str | None = None) -> dict[str, object]:
+    # The last page has a cursor too. An empty one is of no use for a next page.
+    page = {"hasNextPage": cursor is not None, "endCursor": "last" if cursor is None else cursor}
+    return {"repository": {"pullRequest": {"timelineItems": {"pageInfo": page, "nodes": nodes}}}}
+
+
+def test_graphql_sends_only_fixed_queries_to_the_approved_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        nodes: list[object] = [{"id": str(len(requests))}]
+        return httpx.Response(200, json={"data": queue_page(nodes, "next" if len(requests) == 1 else None)})
+
+    injected = "mutation { dequeuePullRequest(input: {id: 1}) { clientMutationId } }"
+    with GitHubTransport(transport=httpx.MockTransport(respond)) as github:
+        result = github.query("merge_queue_events", {"owner": injected, "name": "b", "number": 7})
+        with pytest.raises(ValueError, match="unknown query"):
+            github.query(injected, {})  # type: ignore[arg-type]
+    assert (result.status, [row["id"] for row in result.records], len(result.requested_at)) == (
+        "complete",
+        ["1", "2"],
+        2,
+    )
+    assert {(request.method, str(request.url)) for request in requests} == {("POST", "https://api.github.com/graphql")}
+    bodies = [json.loads(request.content) for request in requests]
+    assert [body["variables"].get("after") for body in bodies] == [None, "next"]
+    assert all(body["query"].startswith("query(") and "mutation" not in body["query"] for body in bodies)
+    assert requests[0].headers["Authorization"] == "Bearer private-token"
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ({"data": None, "errors": [{"type": "FORBIDDEN", "message": "PRIVATE"}]}, ("unavailable", "permission", 0)),
+        ({"data": {"repository": None}, "errors": [{"type": "NOT_FOUND"}]}, ("unavailable", "unavailable", 0)),
+        # What arrived is kept, but an answer with an error is never complete.
+        ({"data": queue_page([{"id": "1"}, None]), "errors": [{"type": "FORBIDDEN"}]}, ("partial", "permission", 1)),
+        ({"data": queue_page([{"id": "1"}]), "errors": [{"type": []}]}, ("partial", "unavailable", 1)),
+        ({"data": queue_page([{"id": "1"}, None])}, ("unavailable", "invalid_payload", 0)),
+        ({"data": {"repository": None}}, ("unavailable", "invalid_payload", 0)),
+        ({"data": queue_page([{"id": "1"}], "")}, ("unavailable", "invalid_payload", 0)),
+        ({"data": queue_page([]), "errors": "PRIVATE"}, ("unavailable", "invalid_payload", 0)),
+        ({"data": queue_page([]), "errors": {}}, ("unavailable", "invalid_payload", 0)),
+        ({"data": queue_page([{"id": "1"}], "same")}, ("partial", "pagination_cycle", 2)),
+    ],
+)
+def test_graphql_errors_and_gaps_are_never_complete(
+    body: dict[str, object], expected: tuple[str, str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    with GitHubTransport(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))) as github:
+        result = github.query(*EVENTS_CALL)
+    assert (result.status, result.reason, len(result.records)) == expected
+    assert "PRIVATE" not in repr(result)
+
+
+def test_graphql_refuses_a_token_hidden_by_json_escapes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    content = json.dumps({"data": queue_page([{"id": "private-token"}])}).replace("private", "\\u0070rivate")
+    with GitHubTransport(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=content))) as github:
+        result = github.query(*EVENTS_CALL)
+    assert (result.reason, result.records) == ("credential_in_response", [])
+
+
+def test_graphql_waits_for_a_rate_limit_that_answers_200(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    waits: list[float] = []
+    limited = [
+        httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]}),
+        httpx.Response(200, json={"errors": [{}]}, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "105"}),
+        httpx.Response(200, json={"errors": [{"message": "You have exceeded a secondary rate limit"}]}),
+    ]
+    answers = iter([*limited, httpx.Response(200, json={"data": {"repository": {"mergeQueue": None}}})])
+    with GitHubTransport(
+        transport=httpx.MockTransport(lambda request: next(answers)),
+        sleep=waits.append,
+        clock=lambda: 100,
+        jitter=lambda: 0,
+    ) as github:
+        result = github.query("merge_queue_configuration", {"owner": "a", "name": "b"})
+    assert (result.status, result.records, waits) == ("complete", [], [60, 5, 240])
+
+
+def test_graphql_never_sends_without_a_token_or_after_a_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(307, headers={"Location": "/graphql"})
+
+    with GitHubTransport(transport=httpx.MockTransport(respond)) as github:
+        result = github.query(*EVENTS_CALL)
+    assert (result.status, result.reason, calls) == ("unavailable", "authentication", 0)
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    with GitHubTransport(transport=httpx.MockTransport(respond)) as github:
+        assert (github.query(*EVENTS_CALL).reason, calls) == ("unsafe_url", 1)

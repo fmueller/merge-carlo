@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import cast
+from typing import Literal, cast, get_args
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -14,11 +14,16 @@ from merge_carlo.attribution import AttributionConfig, resolve_attribution
 from merge_carlo.completeness import reason_to_keep
 from merge_carlo.github import Collection, GitHubTransport
 from merge_carlo.store import (
+    QUEUE_KINDS,
     Batch,
+    CIScope,
+    CollectedScope,
     Kind,
     Manifest,
     ProjectedStore,
     Reason,
+    RemovalReason,
+    Status,
     StoreError,
     project_dismissal,
     project_observation,
@@ -33,6 +38,19 @@ _STATUS_STATES = {
     "failure": ("completed", "failure"),
     "error": ("completed", "error"),
 }
+_QUEUE_EVENTS = {
+    "AddedToMergeQueueEvent": "added_to_merge_queue",
+    "RemovedFromMergeQueueEvent": "removed_from_merge_queue",
+}
+_QUEUE_SETTINGS = {
+    "check_response_timeout_minutes": "checkResponseTimeout",
+    "max_entries_to_build": "maximumEntriesToBuild",
+    "max_entries_to_merge": "maximumEntriesToMerge",
+    "min_entries_to_merge": "minimumEntriesToMerge",
+    "min_entries_to_merge_wait_minutes": "minimumEntriesToMergeWaitTime",
+    "merge_method": "mergeMethod",
+    "merging_strategy": "mergingStrategy",
+}
 _EVENTS = {"ready_for_review", "converted_to_draft", "closed", "reopened", "merged", "review_dismissed"}
 
 
@@ -40,7 +58,13 @@ class SourceError(StoreError):
     """Source metadata is unavailable; no valid extraction can be identified."""
 
 
-def _batch(kind: Kind, results: list[Collection], fetched_at: datetime, pr_id: int | None = None) -> Batch:
+def _batch(
+    kind: Kind,
+    results: list[Collection],
+    fetched_at: datetime,
+    pr_id: int | None = None,
+    scope: CollectedScope | None = None,
+) -> Batch:
     """Reconcile fetched collections. `fetched_at` must not precede the arrival of any of their pages."""
 
     def rank(row: dict[str, object]) -> tuple[datetime, str, datetime]:
@@ -88,7 +112,22 @@ def _batch(kind: Kind, results: list[Collection], fetched_at: datetime, pr_id: i
     unavailable = [result.status == "unavailable" for result in results]
     if not records and (any(unavailable) if kind == "ci_observations" else all(unavailable)):
         status = "unavailable"
-    return Batch(kind, list(records.values()), pr_id=pr_id, status=status, reason=reason_to_keep(reasons))
+    return Batch(kind, list(records.values()), pr_id=pr_id, scope=scope, status=status, reason=reason_to_keep(reasons))
+
+
+def _check_run(raw: dict[str, object], sha: object, scope: CIScope, attempt: int | None = None) -> dict[str, object]:
+    return {
+        "id": raw.get("id"),
+        "source": "check_run",
+        "scope": scope,
+        # A run on another commit loses its SHA here, so the projection rejects it.
+        "head_sha": sha if raw.get("head_sha") == sha else None,
+        "attempt": attempt,
+        "status": raw.get("status"),
+        "conclusion": raw.get("conclusion"),
+        "started_at": raw.get("started_at"),
+        "completed_at": raw.get("completed_at"),
+    }
 
 
 def _collect_ci(transport: GitHubTransport, base: str, pull: dict[str, object], clock: Callable[[], datetime]) -> Batch:
@@ -101,19 +140,6 @@ def _collect_ci(transport: GitHubTransport, base: str, pull: dict[str, object], 
     if pull["head"] is None:
         return Batch("ci_observations", [], pr_id=pr_id, status="unavailable", reason="unavailable")
     sha = cast(dict[str, object], pull["head"])["sha"]
-
-    def check_run(raw: dict[str, object]) -> dict[str, object]:
-        return {
-            "id": raw.get("id"),
-            "source": "check_run",
-            "scope": "pull_request_head",
-            # A run on another commit loses its SHA here, so the projection rejects it.
-            "head_sha": sha if raw.get("head_sha") == sha else None,
-            "status": raw.get("status"),
-            "conclusion": raw.get("conclusion"),
-            "started_at": raw.get("started_at"),
-            "completed_at": raw.get("completed_at"),
-        }
 
     def commit_status(raw: dict[str, object]) -> dict[str, object]:
         status, conclusion = _STATUS_STATES.get(str(raw.get("state")), (None, None))
@@ -132,10 +158,101 @@ def _collect_ci(transport: GitHubTransport, base: str, pull: dict[str, object], 
     runs = transport.collect(f"{commit}/check-runs?filter=all&per_page=100", records_key="check_runs")
     statuses = transport.collect(f"{commit}/statuses?per_page=100")
     results = [
-        replace(runs, records=[check_run(raw) for raw in runs.records]),
+        replace(runs, records=[_check_run(raw, sha, "pull_request_head") for raw in runs.records]),
         replace(statuses, records=[commit_status(raw) for raw in statuses.records]),
     ]
     return _batch("ci_observations", results, clock(), pr_id)
+
+
+def _number(value: object) -> int | None:
+    return value if isinstance(value, int) else None
+
+
+def _gap(transport: GitHubTransport, status: Status, reason: str | None) -> Collection:
+    """An answer without records that only says why a collection is not complete."""
+    return Collection(
+        transport.api_version, cast(Literal["complete", "partial", "unavailable"], status), reason, [], []
+    )
+
+
+def _group_checks(transport: GitHubTransport, base: str, sha: object) -> list[Collection]:
+    """Read the checks that GitHub Actions ran for the merge group with this commit.
+
+    A workflow run states the event that started it. That shows that the commit belongs to
+    a merge group, and tells the checks of the group from those of trunk, which can move to
+    the same commit. Checks of other services state no event, so they are left out. A run
+    without a rerun shows that its checks are first attempts, so runs are read last.
+    """
+    checks = transport.collect(f"{base}/commits/{sha}/check-runs?filter=all&per_page=100", records_key="check_runs")
+    query = f"head_sha={sha}&event=merge_group&per_page=100"
+    runs = transport.collect(f"{base}/actions/runs?{query}", records_key="workflow_runs")
+    found = [run for run in runs.records if run.get("event") == "merge_group" and run.get("head_sha") == sha]
+    if not found:
+        missing = _gap(transport, "unavailable", runs.reason or "unavailable")
+        return [missing, _gap(transport, checks.status, checks.reason)]
+    attempts = {_number(run.get("check_suite_id")): 1 if run.get("run_attempt") == 1 else None for run in found}
+    suites = [
+        _number(suite.get("id") if isinstance(suite := raw.get("check_suite"), dict) else None)
+        for raw in checks.records
+    ]
+    results = [_gap(transport, runs.status, runs.reason)]
+    # A run that does not match the request, or a run or check that names no suite, cannot be linked, so a check of the
+    # group may be missing.
+    if len(found) < len(runs.records) or None in attempts or None in suites:
+        results.append(_gap(transport, "partial", "invalid_record"))
+    # GitHub may have deleted the checks of a run it still lists, and one that has not ended may get more.
+    ended = all(run.get("status") == "completed" for run in found)
+    if checks.status == "complete" and not (ended and attempts.keys() <= set(suites)):
+        results.append(_gap(transport, "unavailable", "unavailable"))
+    rows = [
+        _check_run(raw, sha, "merge_group", attempts[suite])
+        for raw, suite in zip(checks.records, suites, strict=True)
+        if suite is not None and suite in attempts
+    ]
+    return [*results, replace(checks, records=rows, requested_at=checks.requested_at[: len(rows)])]
+
+
+def _collect_queue(
+    transport: GitHubTransport, repository: str, pull: dict[str, object], clock: Callable[[], datetime]
+) -> list[Batch]:
+    """Read the merge queue events of a pull request and the checks of the groups it left."""
+    pr_id = cast(int, pull["id"])
+    owner, name = repository.split("/")
+
+    def event(raw: dict[str, object]) -> dict[str, object]:
+        commit, reason = raw.get("beforeCommit"), raw.get("reason")
+        return {
+            "id": raw.get("id"),
+            "event": _QUEUE_EVENTS.get(str(raw.get("__typename"))),
+            "created_at": raw.get("createdAt"),
+            "reason": reason if reason in get_args(RemovalReason) else None,
+            "before_sha": commit.get("oid") if isinstance(commit, dict) else commit,
+        }
+
+    answer = transport.query("merge_queue_events", {"owner": owner, "name": name, "number": cast(int, pull["number"])})
+    events = _batch(
+        "merge_queue_events", [replace(answer, records=[event(raw) for raw in answer.records])], clock(), pr_id
+    )
+    results = [_gap(transport, events.status, events.reason)]
+    for sha in dict.fromkeys(row["before_sha"] for row in events.records if row["event"] == "removed_from_merge_queue"):
+        if sha is None:
+            results.append(_gap(transport, "unavailable", "unavailable"))
+        else:
+            results.extend(_group_checks(transport, f"/repos/{repository}", sha))
+    return [events, _batch("ci_observations", results, clock(), pr_id, "merge_group")]
+
+
+def _collect_queue_configuration(transport: GitHubTransport, repository: str, clock: Callable[[], datetime]) -> Batch:
+    """Read the current settings of the default branch's queue. No answer is unknown, never "no queue"."""
+    owner, name = repository.split("/")
+    answer = transport.query("merge_queue_configuration", {"owner": owner, "name": name})
+    rows = [
+        {"id": raw.get("id"), **{stored: settings.get(source) for stored, source in _QUEUE_SETTINGS.items()}}
+        for raw in answer.records
+        if isinstance(settings := raw.get("configuration"), dict)
+    ]
+    answer = replace(answer, records=rows) if rows else _gap(transport, "unavailable", answer.reason or "unavailable")
+    return _batch("merge_queue_configuration", [answer], clock())
 
 
 def collect_cohort(
@@ -148,6 +265,7 @@ def collect_cohort(
     resume: bool = False,
     attribution: AttributionConfig | None = None,
     ci: bool = False,
+    merge_queue: bool = False,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Manifest:
     """Always start at page one; no update-time cutoff or stored offset.
@@ -155,7 +273,8 @@ def collect_cohort(
     The half-open cohort includes creations in the interval and carry-in work
     whose latest close does not precede it. Snapshot reconciliation is not a
     point-in-time GitHub transaction. Checks on head commits are requested only
-    with `ci`, and a failed request for them leaves the other collections unaffected.
+    with `ci`, and merge queue history with the checks of its groups only with
+    `merge_queue`. A failed request for them leaves the other collections unaffected.
     """
     if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository) or repository.split("/")[1] in {".", ".."}:
         raise StoreError("invalid repository")
@@ -233,14 +352,28 @@ def collect_cohort(
             lifecycle_complete=lifecycle.status == "complete",
         )
         batches.append(Batch("derived_features", [dict(feature)], pr_id=pr_id))
-    pending = {"status": "unavailable", "reason": "interrupted"} if ci else {"status": "not_requested"}
+    interrupted = {"status": "unavailable", "reason": "interrupted"}
+    pending = interrupted if ci else {"status": "not_requested"}
     checks = [Batch("ci_observations", [], pr_id=cast(int, row["id"]), **pending) for row in pulls.records]
+    queue: list[Batch] = []
+    if merge_queue:
+        queue.append(Batch("merge_queue_configuration", [], **interrupted))
+        for row in pulls.records:
+            pr_id = cast(int, row["id"])
+            queue.append(Batch("merge_queue_events", [], pr_id=pr_id, **interrupted))
+            queue.append(Batch("ci_observations", [], pr_id=pr_id, scope="merge_group", **interrupted))
+    if ci or merge_queue:
+        # Optional requests come last, after a save of the core data. If optional data is already stored, the whole
+        # earlier dataset stays until its replacements are here, because GitHub may have deleted it.
+        stored = store.export(manifest.id)
+        if not any(stored.get(kind) for kind in ("ci_observations", *QUEUE_KINDS)):
+            store.save(manifest.model_copy(update={"retrieved_at": clock()}), [*batches, *checks, *queue])
     if ci:
-        # Optional requests come last, after a save of the core data. If checks are already stored, the whole
-        # earlier dataset stays until their replacements are here, because GitHub may have deleted them.
-        if not store.export(manifest.id)["ci_observations"]:
-            store.save(manifest.model_copy(update={"retrieved_at": clock()}), [*batches, *checks])
         checks = [_collect_ci(transport, base, row, clock) for row in pulls.records]
+    if merge_queue:
+        queue = [_collect_queue_configuration(transport, repository, clock)]
+        for row in pulls.records:
+            queue.extend(_collect_queue(transport, repository, row, clock))
     manifest = manifest.model_copy(update={"retrieved_at": clock()})
-    store.save(manifest, [*batches, *checks])
+    store.save(manifest, [*batches, *checks, *queue])
     return manifest

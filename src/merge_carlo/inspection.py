@@ -15,21 +15,29 @@ from merge_carlo.completeness import (
     ci_summary,
     describe_ci,
     describe_incomplete,
+    describe_queue,
     dismissal_counts,
     incomplete_collections,
+    queue_summary,
 )
 from merge_carlo.store import (
+    PARENTLESS_KINDS,
+    QUEUE_KINDS,
     SUPPORTED_VERSIONS,
     CIScope,
     CISource,
+    CollectedScope,
     Count,
     DismissedState,
     Identifier,
     Kind,
     Manifest,
+    NodeId,
     Reason,
+    RemovalReason,
     Sha,
     Status,
+    check_parent,
     dataset_content_hash,
     export_extraction,
 )
@@ -43,6 +51,7 @@ class ExtractionError(InspectionError):
     """The dataset is readable, but the requested extraction is not a single one in it."""
 
 
+# The queue families follow for the extractions that asked for them.
 _FAMILIES = ("pull_requests", "reviews", "lifecycle_events", "ci_observations", "derived_features")
 _STATUSES = ("complete", "partial", "unavailable", "not_requested")
 _MAX_DATASET_BYTES = 1_000_000_000
@@ -55,6 +64,8 @@ _DATES: dict[str, tuple[str, ...]] = {
     "lifecycle_events": ("created_at",),
     "ci_observations": ("started_at", "completed_at"),
     "derived_features": ("ready_at",),
+    "merge_queue_events": ("created_at", "observed_at"),
+    "merge_queue_configuration": ("observed_at",),
 }
 _MISSING: dict[str, dict[str, tuple[str, ...]]] = {
     "pull_requests": {
@@ -71,6 +82,8 @@ _MISSING: dict[str, dict[str, tuple[str, ...]]] = {
         "revision": ("head_sha",),
     },
     "derived_features": {"ready_time": ("ready_at",)},
+    "merge_queue_events": {},
+    "merge_queue_configuration": {},
 }
 
 
@@ -179,16 +192,37 @@ class _StoredFeature(_StoredModel):
     basis: Literal["observed", "derived", "proxy", "assumed", "synthetic"]
 
 
+class _StoredQueueEvent(_StoredModel):
+    id: NodeId
+    event: Literal["added_to_merge_queue", "removed_from_merge_queue"]
+    created_at: AwareDatetime
+    reason: RemovalReason | None
+    before_sha: Sha | None
+    observed_at: AwareDatetime
+
+
+class _StoredQueueConfiguration(_StoredModel):
+    id: NodeId
+    observed_at: AwareDatetime
+    check_response_timeout_minutes: Count | None
+    max_entries_to_build: Count | None
+    max_entries_to_merge: Count | None
+    min_entries_to_merge: Count | None
+    min_entries_to_merge_wait_minutes: Count | None
+    merge_method: Literal["MERGE", "SQUASH", "REBASE"] | None
+    merging_strategy: Literal["ALLGREEN", "HEADGREEN"] | None
+
+
 class _StoredStatus(_StoredModel):
     kind: Kind
     pr_id: Identifier | None
+    scope: CollectedScope | None = Field(default=None, exclude_if=lambda value: value is None)
     status: Status
     reason: Reason | None
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
-        if self.kind != "ci_observations" and (self.kind == "pull_requests") != (self.pr_id is None):
-            raise ValueError("invalid collection parent")
+        check_parent(self.kind, self.pr_id, self.scope)
         if self.status in ("complete", "not_requested") and self.reason is not None:
             raise ValueError("invalid collection reason")
         return self
@@ -200,6 +234,8 @@ _STORED_MODELS: dict[str, type[_StoredModel]] = {
     "lifecycle_events": _StoredEvent,
     "ci_observations": _StoredCI,
     "derived_features": _StoredFeature,
+    "merge_queue_events": _StoredQueueEvent,
+    "merge_queue_configuration": _StoredQueueConfiguration,
 }
 
 
@@ -251,7 +287,9 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
             manifest = manifests[extraction].model_dump(mode="json")
             result: dict[str, object] = {"manifest": manifest}
             record_count = 0
-            for family in _FAMILIES:
+            upgraded = versions == SUPPORTED_VERSIONS[-1]
+            for family in (*_FAMILIES, *(QUEUE_KINDS if upgraded else ())):
+                parentless = family in PARENTLESS_KINDS
                 count, largest = db.execute(
                     f"SELECT COUNT(*), COALESCE(MAX(LENGTH(payload)), 0) FROM {family} WHERE extraction_id = ?",
                     (extraction_id,),
@@ -259,17 +297,17 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
                 record_count += cast(int, count)
                 if record_count > _MAX_RECORDS or cast(int, largest) > _MAX_PAYLOAD_BYTES:
                     raise InspectionError("dataset exceeds inspection budget")
-                columns = "id, payload" if family == "pull_requests" else "pr_id, id, payload"
+                columns = "id, payload" if parentless else "pr_id, id, payload"
                 records = db.execute(
                     f"SELECT {columns} FROM {family} WHERE extraction_id = ?", (extraction_id,)
                 ).fetchall()
                 validated = []
                 for row in records:
                     payload = _STORED_MODELS[family].model_validate_json(row[-1]).model_dump(mode="json")
-                    parentless = row[0] is None and payload.get("scope") in ("merge_group", "trunk")
-                    if payload["id"] != row[-2] or not (parentless or type(row[0]) is int):
+                    orphan = row[0] is None and payload.get("scope") in ("merge_group", "trunk")
+                    if payload["id"] != row[-2] or not (parentless or orphan or type(row[0]) is int):
                         raise InspectionError("invalid dataset")
-                    validated.append({**({} if family == "pull_requests" else {"pr_id": row[0]}), **payload})
+                    validated.append({**({} if parentless else {"pr_id": row[0]}), **payload})
                 result[family] = validated
             status_count = cast(
                 int,
@@ -280,13 +318,15 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
             if record_count + status_count > _MAX_RECORDS:
                 raise InspectionError("dataset exceeds inspection budget")
             status_rows = db.execute(
-                "SELECT kind, pr_id, status, reason FROM collection_status WHERE extraction_id = ?", (extraction_id,)
+                f"SELECT kind, pr_id, {'scope' if upgraded else 'NULL'}, status, reason FROM collection_status "
+                "WHERE extraction_id = ?",
+                (extraction_id,),
             ).fetchall()
             result["collection_status"] = [
                 _StoredStatus.model_validate(
-                    {"kind": kind, "pr_id": parent or None, "status": status, "reason": reason}
+                    {"kind": kind, "pr_id": parent or None, "scope": scope or None, "status": status, "reason": reason}
                 ).model_dump(mode="json")
-                for kind, parent, status, reason in status_rows
+                for kind, parent, scope, status, reason in status_rows
             ]
             if content_hash:
                 # From the stored rows: validation adds the optional fields that the hash leaves out.
@@ -327,21 +367,29 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
     features = _records(data, "derived_features")
     statuses = _records(data, "collection_status")
 
+    collected = {row["kind"] for row in statuses}
+    families = (*_FAMILIES, *(kind for kind in QUEUE_KINDS if kind in collected))
+    # Checks of each scope are a collection of their own, because one can be complete without the other.
+    scopes = sorted({str(row["scope"]) for row in statuses if row.get("scope")})
+    records = {family: _records(data, family) for family in families}
+    checks = records["ci_observations"]
+    records["ci_observations"] = [row for row in checks if row.get("scope") not in scopes]
+    for scope in scopes:
+        records[f"ci_observations:{scope}"] = [row for row in checks if row.get("scope") == scope]
+
     endpoint_coverage: dict[str, object] = {}
-    for family in _FAMILIES:
-        family_rows = [row for row in statuses if row["kind"] == family]
+    date_coverage: dict[str, object] = {}
+    missingness: dict[str, object] = {}
+    for part, rows in records.items():
+        family, _, scope = part.partition(":")
+        family_rows = [row for row in statuses if row["kind"] == family and (row.get("scope") or "") == scope]
         status_counts = Counter(cast(str, row["status"]) for row in family_rows)
         reason_counts = Counter(cast(str, row["reason"]) for row in family_rows if row["reason"] is not None)
-        endpoint_coverage[family] = {
+        endpoint_coverage[part] = {
             "collection_units": len(family_rows),
             "statuses": {status: status_counts[status] for status in _STATUSES},
             "incomplete_reasons": dict(sorted(reason_counts.items())),
         }
-
-    date_coverage: dict[str, object] = {}
-    missingness: dict[str, object] = {}
-    for family in _FAMILIES:
-        rows = _records(data, family)
         family_dates: dict[str, object] = {}
         for field in _DATES[family]:
             values = sorted(cast(str, row[field]) for row in rows if row.get(field) is not None)
@@ -350,12 +398,12 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
                 "earliest": values[0] if values else None,
                 "latest": values[-1] if values else None,
             }
-        date_coverage[family] = family_dates
+        date_coverage[part] = family_dates
         family_missingness: dict[str, object] = {}
         for label, fields in _MISSING[family].items():
             count = sum(any(row.get(field) is None for field in fields) for row in rows)
             family_missingness[label] = {"count": count, "fraction": _fraction(count, len(rows))}
-        missingness[family] = family_missingness
+        missingness[part] = family_missingness
 
     open_count = sum(row["state"] == "open" for row in pulls)
     unmerged_count = sum(row.get("merged_at") is None for row in pulls)
@@ -373,7 +421,7 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
         "GitHub activity Events are not used as an archive; only allowlisted issue lifecycle events are retained.",
         "Unknown readiness is excluded from ready-based calibration rather than replaced with zero draft time.",
     ]
-    if incomplete["total"] or ci["incomplete"]:
+    if any(row["status"] in ("partial", "unavailable") for row in statuses):
         limitations.append(
             "Partial and unavailable endpoint collections are incomplete evidence and must not be interpreted as "
             "empty, complete history."
@@ -387,6 +435,14 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
             "deleted earlier ones. A commit status has no start or completion time, so it counts as missing both."
         )
 
+    if set(QUEUE_KINDS) & collected:
+        limitations.append(
+            "Merge-group verification time runs from the start of the first GitHub Actions check to the end of the "
+            "last. It leaves out the wait for a runner, other CI services, groups rebuilt before the entry left the "
+            "queue, and groups with a rerun or a cancelled check. The time between entering the queue and merging "
+            "includes waiting and is no verification time. No simulation assumption is derived from either."
+        )
+
     return {
         "schema_version": 1,
         "dataset_content_hash": data["dataset_content_hash"],
@@ -394,7 +450,7 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
             name: manifest[name]
             for name in ("repository_id", "api_version", "analysis_start", "analysis_end", "retrieved_at")
         },
-        "counts": {family: len(_records(data, family)) for family in _FAMILIES},
+        "counts": {part: len(rows) for part, rows in records.items()},
         "date_coverage": date_coverage,
         "missingness": missingness,
         "censoring": {
@@ -404,6 +460,7 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
         "endpoint_coverage": endpoint_coverage,
         "incomplete_collections": incomplete,
         "ci_checks": ci,
+        "merge_queue": queue_summary(data),
         "dismissals": dismissal_counts(data),
         "readiness_basis": _distribution(features, "readiness_basis"),
         "origin_attribution": _distribution(features, "origin"),
@@ -440,7 +497,7 @@ def render_inspection(report: dict[str, object]) -> str:
         "|---|---:|",
     ]
     counts = cast(dict[str, int], report["counts"])
-    lines.extend(f"| `{family}` | {counts[family]} |" for family in _FAMILIES)
+    lines.extend(f"| `{family}` | {count} |" for family, count in counts.items())
     lines.extend(
         [
             "",
@@ -451,7 +508,7 @@ def render_inspection(report: dict[str, object]) -> str:
         ]
     )
     coverage = cast(dict[str, dict[str, object]], report["endpoint_coverage"])
-    for family in _FAMILIES:
+    for family in coverage:
         statuses = cast(dict[str, int], coverage[family]["statuses"])
         reasons = cast(dict[str, int], coverage[family]["incomplete_reasons"])
         reason_text = ", ".join(f"{name}: {count}" for name, count in reasons.items()) or "none"
@@ -466,6 +523,16 @@ def render_inspection(report: dict[str, object]) -> str:
     ci = describe_ci(cast(dict[str, object], report["ci_checks"]))
     if ci:
         lines.extend(["", "## Optional CI checks", "", *(f"- {line}" for line in ci)])
+    queue = cast(dict[str, dict[str, object]], report["merge_queue"])
+    queue_lines = describe_queue(queue)
+    if queue_lines:
+        times = queue["group_verification"]
+        if times["measured"]:
+            queue_lines.append(
+                f"Merge-group verification time in seconds: minimum {times['minimum_seconds']}, median "
+                f"{times['median_seconds']}, maximum {times['maximum_seconds']}."
+            )
+        lines.extend(["", "## Merge queue", "", *(f"- {line}" for line in queue_lines)])
     dismissals = cast(dict[str, int], report["dismissals"])
     if dismissals["stored"]:
         lines.extend(
@@ -488,7 +555,7 @@ def render_inspection(report: dict[str, object]) -> str:
         ]
     )
     date_coverage = cast(dict[str, dict[str, dict[str, object]]], report["date_coverage"])
-    for family in _FAMILIES:
+    for family in date_coverage:
         lines.extend(
             f"| `{family}` | `{field}` | {value['observed']} | {value['earliest'] or 'n/a'} | "
             f"{value['latest'] or 'n/a'} |"
@@ -529,7 +596,7 @@ def render_inspection(report: dict[str, object]) -> str:
         ]
     )
     missingness = cast(dict[str, dict[str, dict[str, object]]], report["missingness"])
-    for family in _FAMILIES:
+    for family in missingness:
         lines.extend(
             f"| `{family}` | {field} | {value['count']} | {_percent(value['fraction'])} |"
             for field, value in missingness[family].items()

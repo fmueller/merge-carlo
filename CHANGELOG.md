@@ -133,6 +133,12 @@ Notable user-facing changes are recorded here using
   passed. If your token may not read checks, the rest of the dataset is still complete and
   the exit code is 0. Repeat the option with `--resume`, or the stored checks are removed.
   No model parameter uses the checks yet. See [CI checks](docs/cohort-collection.md#ci-checks).
+- Collect merge queue history with `collect --merge-queue`: when pull requests entered and
+  left GitHub's queue and why, the current queue settings, and the GitHub Actions checks of
+  merge groups. `inspect` counts merges, merge conflicts and other removals, and shows
+  measured verification times. Missing history is unavailable, never "no queue", and does not
+  change the exit code. This needs a token, and no model parameter uses the history yet. See
+  [merge queue history](docs/cohort-collection.md#merge-queue-history).
 - See what an incomplete collection is missing. `collect` and `inspect` name up to 20 affected
   parts by kind, pull request and reason, and say what to do for each reason. They suggest
   `--resume` only where a new attempt can help. With `--json`, `collect` now prints one object

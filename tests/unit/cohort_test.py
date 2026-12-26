@@ -1,5 +1,6 @@
 """Offline cohort reconciliation and historical observation boundaries."""
 
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -13,7 +14,7 @@ from merge_carlo.attribution import AttributionConfig, OriginDeclaration
 from merge_carlo.cohort import _batch, collect_cohort
 from merge_carlo.features import build_features
 from merge_carlo.github import Collection, GitHubTransport, TransportLimits
-from merge_carlo.inspection import read_dataset
+from merge_carlo.inspection import inspect_dataset, read_dataset, render_inspection
 from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey, project_observation
 
 pytestmark = pytest.mark.unit
@@ -644,35 +645,296 @@ def test_ci_without_a_known_head_commit_is_unavailable_and_not_requested(tmp_pat
     assert not any("/commits/" in url.path for url in urls)
 
 
-def test_an_interruption_during_ci_keeps_core_data_and_earlier_checks(tmp_path: Path) -> None:
-    interrupt = True
+GROUP = "d" * 40
+QUEUE = {
+    "id": "MQ_1",
+    "configuration": {
+        "checkResponseTimeout": 60,
+        "maximumEntriesToBuild": 5,
+        "maximumEntriesToMerge": 4,
+        "mergeMethod": "SQUASH",
+        "mergingStrategy": "ALLGREEN",
+        "minimumEntriesToMerge": 1,
+        "minimumEntriesToMergeWaitTime": 5,
+    },
+}
+ACTIONS_RUN = {
+    "id": 1,
+    "event": "merge_group",
+    "status": "completed",
+    "head_sha": GROUP,
+    "check_suite_id": 9,
+    "run_attempt": 1,
+}
+
+
+def removal(identifier: str, reason: str | None, oid: str | None = GROUP) -> dict[str, object]:
+    return {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "id": identifier,
+        "createdAt": "2026-01-07T01:00:00Z",
+        "reason": reason,
+        "beforeCommit": oid and {"oid": oid},
+    }
+
+
+ADDED: dict[str, object] = {"__typename": "AddedToMergeQueueEvent", "id": "A_1", "createdAt": "2026-01-07T00:00:00Z"}
+
+
+def group_checks(*suites: int | None) -> httpx.Response:
+    checks = [
+        {**RUN, "id": 80 + index, "head_sha": GROUP, "check_suite": suite and {"id": suite}}
+        for index, suite in enumerate(suites)
+    ]
+    return httpx.Response(200, json={"total_count": len(checks), "check_runs": checks})
+
+
+def queue_answers(nodes: list[dict[str, object]], runs: list[dict[str, object]]) -> dict[str, httpx.Response]:
+    items = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}
+    return {
+        "history": httpx.Response(200, json={"data": {"repository": {"pullRequest": {"timelineItems": items}}}}),
+        "queue": httpx.Response(200, json={"data": {"repository": {"mergeQueue": QUEUE}}}),
+        "runs": httpx.Response(200, json={"total_count": len(runs), "workflow_runs": runs}),
+        "check-runs": group_checks(9, 8),
+    }
+
+
+def graphql_answer(answers: dict[str, httpx.Response], request: httpx.Request) -> httpx.Response:
+    return answers["history" if "timelineItems" in json.loads(request.content)["query"] else "queue"]
+
+
+def collect_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: dict[str, httpx.Response], *, ci: bool = False
+) -> tuple[dict[str, object], list[httpx.Request]]:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    requests: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        if "/commits/" in request.url.path:
-            if interrupt:
-                raise KeyboardInterrupt
-            return httpx.Response(200, json=CHECKS[request.url.path.rsplit("/", 1)[1]])
-        if request.url.path == "/repos/example/repo":
+        requests.append(request)
+        path = request.url.path
+        if path == "/repos/example/repo":
             return httpx.Response(200, json={"id": 91})
-        return httpx.Response(200, json=[pull(1, head={"sha": SHA})] if request.url.path.endswith("/pulls") else [])
+        if path.endswith("/pulls"):
+            return httpx.Response(200, json=[pull(1, head={"sha": SHA})])
+        if path == "/graphql":
+            return graphql_answer(answers, request)
+        if SHA in path:
+            return httpx.Response(200, json=CHECKS[path.rsplit("/", 1)[1]])
+        return answers.get(path.rsplit("/", 1)[1]) or httpx.Response(200, json=[])
 
     with (
         GitHubTransport(transport=httpx.MockTransport(respond)) as transport,
         ProjectedStore(tmp_path / "data.sqlite", WorkspaceKey.create(tmp_path / "key")) as store,
     ):
-        with pytest.raises(KeyboardInterrupt):
-            collect_cohort(transport, store, "example/repo", START, END, ci=True, clock=lambda: NOW)
-        data = store.export(store.manifests()[0].id)
-        statuses = {row["kind"]: (row["status"], row["reason"]) for row in rows(data, "collection_status")}
-        assert statuses.pop("ci_observations") == ("unavailable", "interrupted")
-        assert set(statuses.values()) == {("complete", None)}
+        manifest = collect_cohort(
+            transport, store, "example/repo", START, END, ci=ci, merge_queue=True, clock=lambda: NOW
+        )
+        return store.export(manifest.id), requests
 
-        # GitHub may have deleted the stored checks, so they go only once their replacements are here.
-        interrupt = False
-        manifest = collect_cohort(transport, store, "example/repo", START, END, ci=True, resume=True, clock=lambda: NOW)
-        stored = store.export(manifest.id)
-        assert len(rows(stored, "ci_observations")) == 2
-        interrupt = True
+
+def optional_statuses(data: dict[str, object]) -> dict[object, tuple[object, object]]:
+    core = {"pull_requests", "reviews", "lifecycle_events", "derived_features"}
+    found = rows(data, "collection_status")
+    assert {(row["status"], row["reason"]) for row in found if row["kind"] in core} == {("complete", None)}
+    return {row.get("scope", row["kind"]): (row["status"], row["reason"]) for row in found if row["kind"] not in core}
+
+
+def test_queue_history_keeps_what_github_states_and_separates_group_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nodes = [ADDED, removal("R_1", "merge_conflict"), removal("R_2", "PRIVATE reason"), removal("R_3", "merged")]
+    data, requests = collect_queue(tmp_path, monkeypatch, queue_answers(nodes, [ACTIONS_RUN]), ci=True)
+    observed_at = "2026-03-01T00:00:00Z"
+    common = {"pr_id": 1, "observed_at": observed_at}
+    removed = {**common, "event": "removed_from_merge_queue", "created_at": "2026-01-07T01:00:00Z", "before_sha": GROUP}
+    assert sorted(rows(data, "merge_queue_events"), key=lambda row: str(row["id"])) == [
+        {
+            **common,
+            "id": "A_1",
+            "event": "added_to_merge_queue",
+            "created_at": "2026-01-07T00:00:00Z",
+            "reason": None,
+            "before_sha": None,
+        },
+        {**removed, "id": "R_1", "reason": "merge_conflict"},
+        {**removed, "id": "R_2", "reason": None},
+        {**removed, "id": "R_3", "reason": "merged"},
+    ]
+    assert rows(data, "merge_queue_configuration") == [
+        {
+            "id": "MQ_1",
+            "observed_at": observed_at,
+            "check_response_timeout_minutes": 60,
+            "max_entries_to_build": 5,
+            "max_entries_to_merge": 4,
+            "merge_method": "SQUASH",
+            "merging_strategy": "ALLGREEN",
+            "min_entries_to_merge": 1,
+            "min_entries_to_merge_wait_minutes": 5,
+        }
+    ]
+    checks = sorted(
+        (str(row["scope"]), row["pr_id"], row["id"], row["head_sha"], row["attempt"])
+        for row in rows(data, "ci_observations")
+    )
+    # Check run 81 belongs to another workflow run on the same commit, such as the push to trunk after the merge.
+    assert checks == [
+        ("merge_group", 1, 80, GROUP, 1),
+        ("pull_request_head", 1, 70, SHA, None),
+        ("pull_request_head", 1, 70, SHA, None),
+    ]
+    assert set(optional_statuses(data).values()) == {("complete", None)}
+    assert len(optional_statuses(data)) == 4
+    assert b"PRIVATE" not in (tmp_path / "data.sqlite").read_bytes()
+    # Three removals name one commit, which is read once.
+    asked = [request.url for request in requests if request.url.path.endswith("/actions/runs")]
+    assert [(url.params["head_sha"], url.params["event"]) for url in asked] == [(GROUP, "merge_group")]
+    # Head and group checks are never counted as one collection.
+    report = inspect_dataset(tmp_path / "data.sqlite")
+    for part in ("counts", "missingness", "date_coverage", "endpoint_coverage"):
+        assert {"ci_observations", "ci_observations:merge_group"} <= cast(dict[str, object], report[part]).keys()
+    counts = cast(dict[str, int], report["counts"])
+    assert (counts["ci_observations"], counts["ci_observations:merge_group"], counts["merge_queue_events"]) == (2, 1, 4)
+    assert cast(dict[str, object], report["ci_checks"])["complete_without_checks"] == 0
+    assert "time in seconds: minimum 600.0, median 600.0, maximum 600.0." in render_inspection(report)
+    # Read in this order, a rerun that starts in between is seen as one.
+    order = [request.url.path for request in requests if GROUP in str(request.url)]
+    assert order == [f"/repos/example/repo/commits/{GROUP}/check-runs", "/repos/example/repo/actions/runs"]
+    variables = [json.loads(request.content)["variables"] for request in requests if request.method == "POST"]
+    repository = {"owner": "example", "name": "repo"}
+    assert variables == [repository, {**repository, "number": 11}]
+
+
+DENIED = httpx.Response(200, json={"data": None, "errors": [{"type": "FORBIDDEN"}]})
+NO_QUEUE = httpx.Response(200, json={"data": {"repository": {"mergeQueue": None}}})
+COMPLETE = ("complete", None)
+UNKNOWN = ("unavailable", "unavailable")
+REFUSED = ("unavailable", "permission")
+LEAKED = ("unavailable", "credential_in_response")
+
+
+@pytest.mark.parametrize(
+    "changes,runs,events,configuration,group",
+    [
+        ({"history": DENIED}, [ACTIONS_RUN], REFUSED, COMPLETE, REFUSED),
+        # An empty answer for the default branch does not say that there never was a queue.
+        ({"queue": NO_QUEUE}, [ACTIONS_RUN], COMPLETE, UNKNOWN, COMPLETE),
+        # Without a merge_group run, GitHub does not say that the commit belongs to a merge group.
+        ({}, [], COMPLETE, COMPLETE, UNKNOWN),
+        ({"check-runs": httpx.Response(200, text="private-token")}, [], COMPLETE, COMPLETE, LEAKED),
+        ({}, [{**ACTIONS_RUN, "event": "push"}], COMPLETE, COMPLETE, UNKNOWN),
+        ({}, [{**ACTIONS_RUN, "head_sha": SHA}], COMPLETE, COMPLETE, UNKNOWN),
+        ({"runs": httpx.Response(403)}, [], COMPLETE, COMPLETE, REFUSED),
+        ({"check-runs": httpx.Response(403)}, [ACTIONS_RUN], COMPLETE, COMPLETE, REFUSED),
+        # One run cannot be linked to its checks, so those stored may not be all.
+        (
+            {},
+            [ACTIONS_RUN, {**ACTIONS_RUN, "check_suite_id": None}],
+            COMPLETE,
+            COMPLETE,
+            ("partial", "invalid_record"),
+        ),
+        ({}, [ACTIONS_RUN, {**ACTIONS_RUN, "event": None}], COMPLETE, COMPLETE, ("partial", "invalid_record")),
+        ({"check-runs": group_checks(9, None)}, [ACTIONS_RUN], COMPLETE, COMPLETE, ("partial", "invalid_record")),
+        # GitHub names a run without its checks, so the time of the others would be too short.
+        ({}, [ACTIONS_RUN, {**ACTIONS_RUN, "check_suite_id": 10}], COMPLETE, COMPLETE, ("partial", "unavailable")),
+        ({"check-runs": group_checks(8)}, [ACTIONS_RUN], COMPLETE, COMPLETE, UNKNOWN),
+        # A run that has not ended may get more checks.
+        ({}, [{**ACTIONS_RUN, "status": "in_progress"}], COMPLETE, COMPLETE, ("partial", "unavailable")),
+        # Every page names the next one, so the list of runs breaks off.
+        (
+            {
+                "runs": httpx.Response(
+                    200, json={"workflow_runs": [ACTIONS_RUN]}, headers={"Link": '<?page=2>; rel="next"'}
+                )
+            },
+            [],
+            COMPLETE,
+            COMPLETE,
+            ("partial", "pagination_cycle"),
+        ),
+    ],
+)
+def test_missing_queue_data_is_unavailable_and_leaves_core_data_complete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    changes: dict[str, httpx.Response],
+    runs: list[dict[str, object]],
+    events: tuple[str, str | None],
+    configuration: tuple[str, str | None],
+    group: tuple[str, str | None],
+) -> None:
+    answers = {**queue_answers([ADDED, removal("R_1", None)], runs), **changes}
+    data, _ = collect_queue(tmp_path, monkeypatch, answers)
+    assert optional_statuses(data) == {
+        "merge_queue_events": events,
+        "merge_queue_configuration": configuration,
+        "merge_group": group,
+        "ci_observations": ("not_requested", None),
+    }
+
+
+def test_a_removal_without_a_commit_leaves_group_checks_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rerun = {**ACTIONS_RUN, "run_attempt": 2}
+    nodes = [removal("R_1", None), removal("R_2", "manual", None)]
+    data, _ = collect_queue(tmp_path, monkeypatch, queue_answers(nodes, [rerun]))
+    assert optional_statuses(data)["merge_group"] == ("partial", "unavailable")
+    # The run was repeated, and a check does not say which attempt it belongs to.
+    assert [row["attempt"] for row in rows(data, "ci_observations")] == [None]
+
+
+@pytest.mark.parametrize("option", ["ci", "merge_queue"])
+def test_an_interruption_keeps_core_data_and_any_stored_optional_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    interrupt = True
+    answers = queue_answers([ADDED, removal("R_1", None)], [])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/graphql" or "/commits/" in path:
+            if interrupt:
+                raise KeyboardInterrupt
+            if path == "/graphql":
+                return graphql_answer(answers, request)
+            return httpx.Response(200, json=CHECKS[path.rsplit("/", 1)[1]])
+        if path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91})
+        if path.endswith("/runs"):
+            return answers["runs"]
+        return httpx.Response(200, json=[pull(1, head={"sha": SHA})] if path.endswith("/pulls") else [])
+
+    with (
+        GitHubTransport(transport=httpx.MockTransport(respond)) as transport,
+        ProjectedStore(tmp_path / "data.sqlite", WorkspaceKey.create(tmp_path / "key")) as store,
+    ):
+
+        def collect(chosen: str, resume: bool = True) -> Manifest:
+            return collect_cohort(
+                transport,
+                store,
+                "example/repo",
+                START,
+                END,
+                resume=resume,
+                ci=chosen == "ci",
+                merge_queue=chosen == "merge_queue",
+                clock=lambda: NOW,
+            )
+
         with pytest.raises(KeyboardInterrupt):
-            collect_cohort(transport, store, "example/repo", START, END, ci=True, resume=True, clock=lambda: NOW)
-        assert store.export(manifest.id) == stored
+            collect(option, resume=False)
+        statuses = optional_statuses(store.export(store.manifests()[0].id))
+        assert ("unavailable", "interrupted") in statuses.values()
+
+        # GitHub may have deleted the stored data, so it goes only once a run with either option has ended.
+        interrupt = False
+        stored = store.export(collect(option).id)
+        interrupt = True
+        for other in ("ci", "merge_queue"):
+            with pytest.raises(KeyboardInterrupt):
+                collect(other)
+            assert store.export(store.manifests()[0].id) == stored

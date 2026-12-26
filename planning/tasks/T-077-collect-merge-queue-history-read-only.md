@@ -1,12 +1,12 @@
 ---
 id: T-077-collect-merge-queue-history-read-only
 title: Collect merge queue history read-only
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#merge-queue
 dependencies:
     - T-020-ci-enrichment
-updated_at: "2026-12-23T19:07:53Z"
+updated_at: "2026-12-26T16:02:18Z"
 ---
 
 # T-077-collect-merge-queue-history-read-only Collect merge queue history read-only
@@ -39,3 +39,5 @@ Record queue entry and removal events where the source exposes them, plus group 
 - Turning observed group durations into a simulation assumption is not part of this task; state that it is unsupported.
 
 ## Implementation Notes
+
+- 2026-12-26T16:02:18Z: verification pass

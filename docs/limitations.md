@@ -17,7 +17,10 @@ Enumeration is not a point-in-time GitHub transaction; later
 snapshots cannot establish earlier draft, size or review state. The conservative
 historical reader excludes such snapshots. [Optional CI checks](cohort-collection.md#ci-checks) cover only the last known
 head commit. They show neither which attempt a result came from nor whether GitHub
-deleted earlier checks, so they give no first-attempt failure rate.
+deleted earlier checks, so they give no first-attempt failure rate. [Merge queue
+history](cohort-collection.md#merge-queue-history) states few removal reasons and finds only
+the last merge group of each queue attempt, and only if GitHub Actions checked it. Turning
+its durations into a simulation assumption is unsupported.
 The store persists extraction manifests and allowlisted observations with
 workspace-scoped actor pseudonyms. API-version metadata accompanies every
 transport result for the extraction writer. Raw responses must not be

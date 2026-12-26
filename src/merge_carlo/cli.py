@@ -19,9 +19,11 @@ from merge_carlo.completeness import (
     ci_summary,
     describe_ci,
     describe_incomplete,
+    describe_queue,
     describe_unknown_dismissals,
     dismissal_counts,
     incomplete_collections,
+    queue_summary,
 )
 from merge_carlo.configuration import export_schemas, load_scenario_config
 from merge_carlo.demo import demo_experiment
@@ -186,6 +188,13 @@ def collect(
     ci_checks: Annotated[
         bool, typer.Option("--ci-checks", help="Also request check runs and commit statuses of pull-request heads.")
     ] = False,
+    merge_queue: Annotated[
+        bool,
+        typer.Option(
+            "--merge-queue",
+            help="Also request merge queue events, current queue settings and GitHub Actions checks of merge groups.",
+        ),
+    ] = False,
     api_version: Annotated[str, typer.Option(help="GitHub REST API version.")] = "2022-11-28",
     max_pages: Annotated[int, typer.Option(min=1, help="Page budget per collection.")] = 100,
     max_requests: Annotated[int, typer.Option(min=1, help="Request budget per collection.")] = 1000,
@@ -233,6 +242,7 @@ def collect(
                         resume=resume,
                         attribution=attribution,
                         ci=ci_checks,
+                        merge_queue=merge_queue,
                     )
                     data = store.export(manifest.id)
                 finally:
@@ -253,6 +263,7 @@ def collect(
     for line in [
         *(incomplete or ["Collection complete."]),
         *describe_ci(ci_summary(data)),
+        *describe_queue(queue_summary(data)),
         *describe_unknown_dismissals(dismissal_counts(data)),
     ]:
         _emit(ctx, line, exit_code, err=False)
@@ -282,7 +293,8 @@ def inspect(
     _emit(ctx, f"Dataset content hash: {inspected['dataset_content_hash']}")
     incomplete = describe_incomplete(cast(dict[str, object], inspected["incomplete_collections"]))
     ci = describe_ci(cast(dict[str, object], inspected["ci_checks"]))
-    for line in [*incomplete, *ci, *describe_unknown_dismissals(cast(dict[str, int], inspected["dismissals"]))]:
+    queue = describe_queue(cast(dict[str, object], inspected["merge_queue"]))
+    for line in [*incomplete, *ci, *queue, *describe_unknown_dismissals(cast(dict[str, int], inspected["dismissals"]))]:
         _emit(ctx, line)
 
 

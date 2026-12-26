@@ -81,10 +81,25 @@ DismissedState = Literal["approved", "changes_requested", "commented"]
 Count = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
 Timestamp = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezone(UTC))]
 Sha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")]
-Kind = Literal["pull_requests", "reviews", "lifecycle_events", "ci_observations", "derived_features"]
+Kind = Literal[
+    "pull_requests",
+    "reviews",
+    "lifecycle_events",
+    "ci_observations",
+    "derived_features",
+    "merge_queue_events",
+    "merge_queue_configuration",
+]
 Status = Literal["complete", "partial", "unavailable", "not_requested"]
 CISource = Literal["check_run", "commit_status"]
 CIScope = Literal["pull_request_head", "merge_group", "trunk"]
+# The scope of a CI collection. Without one it covers pull-request heads, as in every older dataset.
+CollectedScope = Literal["merge_group", "trunk"]
+NodeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_=+/-]{1,200}$")]
+# GitHub documents the reason as free text. These are the values seen in practice; any other is unknown.
+RemovalReason = Literal[
+    "merged", "merge_conflict", "failed_checks", "checks_timed_out", "manual", "branch_protection_failure"
+]
 Reason = Literal[
     "page_limit",
     "request_limit",
@@ -110,6 +125,19 @@ Reason = Literal[
 ]
 
 
+# These belong to the repository, not to a pull request.
+PARENTLESS_KINDS = ("pull_requests", "merge_queue_configuration")
+
+
+def check_parent(kind: Kind, pr_id: int | None, scope: CollectedScope | None) -> None:
+    """Only CI collections have a scope, and only those with one may choose whether to have a parent."""
+    if scope is None:
+        if (kind in PARENTLESS_KINDS) != (pr_id is None):
+            raise ValueError("invalid collection parent")
+    elif kind != "ci_observations":
+        raise ValueError("invalid collection scope")
+
+
 class Manifest(BaseModel):
     """Extraction identity and observation time, separate from source timestamps."""
 
@@ -132,7 +160,8 @@ class Batch(BaseModel):
     """One complete collection result, not one transport page.
 
     A PR batch has no parent; child batches use the immutable PR identifier.
-    CI on a merge-group or trunk commit belongs to the repository and may omit it.
+    CI on merge-group or trunk commits is a collection of its own, named by `scope`,
+    with its own status, and may omit the parent.
     Omitted collections remain omitted, never inferred complete.
     """
 
@@ -140,6 +169,7 @@ class Batch(BaseModel):
     kind: Kind
     records: list[dict[str, object]] = Field(repr=False)
     pr_id: Identifier | None = None
+    scope: CollectedScope | None = None
     status: Status = "complete"
     reason: Reason | None = None
 
@@ -148,8 +178,7 @@ class Batch(BaseModel):
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
-        if self.kind != "ci_observations" and (self.kind == "pull_requests") != (self.pr_id is None):
-            raise ValueError("invalid collection parent")
+        check_parent(self.kind, self.pr_id, self.scope)
         if self.status in ("not_requested", "unavailable") and self.records:
             raise ValueError("unavailable collection has records")
         if self.status in ("complete", "not_requested") and self.reason is not None:
@@ -277,13 +306,42 @@ class _Feature(_Projection):
     basis: Literal["observed", "derived", "proxy", "assumed", "synthetic"]
 
 
+class _QueueEvent(_Projection):
+    id: NodeId
+    event: Literal["added_to_merge_queue", "removed_from_merge_queue"]
+    created_at: Timestamp
+    # None is unknown. A merge is a removal too, with the reason `merged`.
+    reason: RemovalReason | None = None
+    # GitHub's `beforeCommit`. Only a merge_group workflow run shows that it is the commit of a merge group.
+    before_sha: Sha | None = None
+    observed_at: Timestamp
+
+
+class _QueueConfiguration(_Projection):
+    """The settings at `observed_at`. They say nothing about earlier ones."""
+
+    id: NodeId
+    observed_at: Timestamp
+    check_response_timeout_minutes: Count | None = None
+    max_entries_to_build: Count | None = None
+    max_entries_to_merge: Count | None = None
+    min_entries_to_merge: Count | None = None
+    min_entries_to_merge_wait_minutes: Count | None = None
+    merge_method: Literal["MERGE", "SQUASH", "REBASE"] | None = None
+    merging_strategy: Literal["ALLGREEN", "HEADGREEN"] | None = None
+
+
 _MODELS: dict[str, type[_Projection]] = {
     "pull_requests": _Pull,
     "reviews": _Review,
     "lifecycle_events": _Event,
     "ci_observations": _CI,
     "derived_features": _Feature,
+    "merge_queue_events": _QueueEvent,
+    "merge_queue_configuration": _QueueConfiguration,
 }
+# Only extractions that asked for them have these collections. The export of any other stays as it was.
+QUEUE_KINDS = ("merge_queue_events", "merge_queue_configuration")
 
 
 def _canonical(value: object) -> str:
@@ -293,6 +351,10 @@ def _canonical(value: object) -> str:
 def dataset_content_hash(data: dict[str, object]) -> str:
     """Hash one exported extraction, so a caller can bind exactly what it read."""
     return hashlib.sha256(_canonical(data).encode()).hexdigest()
+
+
+def schema_version(db: sqlite3.Connection) -> int:
+    return cast(int, db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
 
 
 def export_extraction(db: sqlite3.Connection, extraction_id: UUID) -> dict[str, object]:
@@ -308,22 +370,32 @@ def export_extraction(db: sqlite3.Connection, extraction_id: UUID) -> dict[str, 
     metadata = json.loads(row[0])
     del metadata["id"], metadata["retrieved_at"]
     result: dict[str, object] = {"schema_version": 1, "manifest": metadata}
+    scope_column = "scope" if schema_version(db) == 2 else "''"
+    statuses = db.execute(
+        f"SELECT kind, pr_id, {scope_column} AS scope, status, reason FROM collection_status "
+        "WHERE extraction_id = ? ORDER BY kind, pr_id, scope",
+        (str(extraction_id),),
+    ).fetchall()
+    collected = {kind for kind, *_ in statuses}
     for name in _MODELS:
-        columns = "payload" if name == "pull_requests" else "pr_id, payload"
+        if name in QUEUE_KINDS and name not in collected:
+            continue
+        parentless = name in PARENTLESS_KINDS
+        columns = "payload" if parentless else "pr_id, payload"
         rows = db.execute(f"SELECT {columns} FROM {name} WHERE extraction_id = ?", (str(extraction_id),)).fetchall()
         result[name] = sorted(
-            [
-                json.loads(row[0]) if name == "pull_requests" else {"pr_id": row[0], **json.loads(row[1])}
-                for row in rows
-            ],
+            [json.loads(row[0]) if parentless else {"pr_id": row[0], **json.loads(row[1])} for row in rows],
             key=_canonical,
         )
     result["collection_status"] = [
-        {"kind": kind, "pr_id": parent or None, "status": status, "reason": reason}
-        for kind, parent, status, reason in db.execute(
-            "SELECT kind, pr_id, status, reason FROM collection_status WHERE extraction_id = ? ORDER BY kind, pr_id",
-            (str(extraction_id),),
-        )
+        {
+            "kind": kind,
+            "pr_id": parent or None,
+            **({"scope": scope} if scope else {}),
+            "status": status,
+            "reason": reason,
+        }
+        for kind, parent, scope, status, reason in statuses
     ]
     return result
 
@@ -377,8 +449,8 @@ _MIGRATION_1 = (
     "kind TEXT NOT NULL, pr_id INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT, "
     "PRIMARY KEY (extraction_id, kind, pr_id))",
 )
-# Applied by the first save that holds a CI record with a source, and never undone. Other files stay at
-# version 1. A null pr_id satisfies the foreign key.
+# Applied by the first save that holds a CI record with a source, a scoped CI collection or merge queue data,
+# and never undone. Other files stay at version 1. A null pr_id satisfies the foreign key.
 _MIGRATION_2 = (
     "ALTER TABLE ci_observations RENAME TO ci_observations_1",
     "CREATE TABLE ci_observations (extraction_id TEXT NOT NULL REFERENCES extractions(id) ON DELETE CASCADE, "
@@ -387,6 +459,17 @@ _MIGRATION_2 = (
     "FOREIGN KEY (extraction_id, pr_id) REFERENCES pull_requests(extraction_id, id) ON DELETE CASCADE)",
     "INSERT INTO ci_observations SELECT extraction_id, pr_id, '', '', id, payload FROM ci_observations_1",
     "DROP TABLE ci_observations_1",
+    "ALTER TABLE collection_status RENAME TO collection_status_1",
+    "CREATE TABLE collection_status (extraction_id TEXT NOT NULL REFERENCES extractions(id) ON DELETE CASCADE, "
+    "kind TEXT NOT NULL, pr_id INTEGER NOT NULL, scope TEXT NOT NULL, status TEXT NOT NULL, reason TEXT, "
+    "PRIMARY KEY (extraction_id, kind, pr_id, scope))",
+    "INSERT INTO collection_status SELECT extraction_id, kind, pr_id, '', status, reason FROM collection_status_1",
+    "DROP TABLE collection_status_1",
+    "CREATE TABLE merge_queue_events (extraction_id TEXT NOT NULL, pr_id INTEGER NOT NULL, id TEXT NOT NULL, "
+    "payload TEXT NOT NULL, PRIMARY KEY (extraction_id, pr_id, id), "
+    "FOREIGN KEY (extraction_id, pr_id) REFERENCES pull_requests(extraction_id, id) ON DELETE CASCADE)",
+    "CREATE TABLE merge_queue_configuration (extraction_id TEXT NOT NULL REFERENCES extractions(id) "
+    "ON DELETE CASCADE, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (extraction_id, id))",
     "INSERT INTO schema_migrations VALUES (2)",
 )
 SUPPORTED_VERSIONS = ([(1,)], [(1,), (2,)])
@@ -428,6 +511,9 @@ class ProjectedStore:
                 raise StoreError("workspace key mismatch")
             if self._db.execute("PRAGMA foreign_key_check").fetchall():
                 raise StoreError("foreign key violation")
+            if self.schema_version == 2:
+                # Development versions wrote a schema 2 without this column. Refuse it now, not after a collection.
+                self._db.execute("SELECT scope FROM collection_status LIMIT 0")
             self._db.execute("COMMIT")
         except BaseException as error:
             self._db.close()
@@ -437,7 +523,7 @@ class ProjectedStore:
 
     @property
     def schema_version(self) -> int:
-        return cast(int, self._db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
+        return schema_version(self._db)
 
     def __enter__(self) -> Self:
         return self
@@ -449,12 +535,12 @@ class ProjectedStore:
 
     def save(self, manifest: Manifest, batches: list[Batch]) -> None:
         """Project before beginning a write; rollback the entire replacement on error."""
-        projected: dict[tuple[str, int, str, str, int], str] = {}
-        statuses: dict[tuple[str, int], tuple[str, str | None]] = {}
+        projected: dict[tuple[str, int, str, str, int | str], str] = {}
+        statuses: dict[tuple[str, int, str], tuple[str, str | None]] = {}
         try:
             for batch in batches:
                 parent = batch.pr_id or 0
-                status_key = (batch.kind, parent)
+                status_key = (batch.kind, parent, batch.scope or "")
                 if status_key in statuses:
                     raise StoreError("duplicate collection")
                 statuses[status_key] = (batch.status, batch.reason)
@@ -466,9 +552,11 @@ class ProjectedStore:
                             assert isinstance(actor, dict)
                             actor["id"] = self._key.actor(actor["id"])
                     scope, source = (cast(str, data.get(name, "")) for name in ("scope", "source"))
-                    if batch.kind == "ci_observations" and not parent and scope in ("", "pull_request_head"):
-                        raise StoreError("missing collection parent")
-                    record_key = (batch.kind, parent, scope, source, cast(int, data["id"]))
+                    if batch.kind == "ci_observations" and (scope or "pull_request_head") != (
+                        batch.scope or "pull_request_head"
+                    ):
+                        raise StoreError("collection scope mismatch")
+                    record_key = (batch.kind, parent, scope, source, cast(int | str, data["id"]))
                     payload = _canonical(data)
                     if record_key in projected and projected[record_key] != payload:
                         raise StoreError("conflicting duplicate observation")
@@ -481,7 +569,10 @@ class ProjectedStore:
         try:
             self._db.execute("BEGIN IMMEDIATE")
             version = self.schema_version
-            if version == 1 and any(source for _, _, _, source, _ in projected):
+            if version == 1 and (
+                any(source for _, _, _, source, _ in projected)
+                or any(scope or kind in QUEUE_KINDS for kind, _, scope in statuses)
+            ):
                 for statement in _MIGRATION_2:
                     self._db.execute(statement)
                 version = 2
@@ -495,10 +586,8 @@ class ProjectedStore:
                 for (kind, parent, scope, source, identifier), payload in sorted(projected.items()):
                     if name != kind:
                         continue
-                    if kind == "pull_requests":
-                        self._db.execute(
-                            "INSERT INTO pull_requests VALUES (?, ?, ?)", (extraction_id, identifier, payload)
-                        )
+                    if kind in PARENTLESS_KINDS:
+                        self._db.execute(f"INSERT INTO {name} VALUES (?, ?, ?)", (extraction_id, identifier, payload))
                     elif kind == "ci_observations" and version == 2:
                         self._db.execute(
                             "INSERT INTO ci_observations VALUES (?, ?, ?, ?, ?, ?)",
@@ -508,7 +597,7 @@ class ProjectedStore:
                         self._db.execute(
                             f"INSERT INTO {name} VALUES (?, ?, ?, ?)", (extraction_id, parent, identifier, payload)
                         )
-            for (kind, parent), (status, reason) in sorted(statuses.items()):
+            for (kind, parent, scope), (status, reason) in sorted(statuses.items()):
                 if (
                     parent
                     and not self._db.execute(
@@ -516,10 +605,9 @@ class ProjectedStore:
                     ).fetchone()
                 ):
                     raise StoreError("missing collection parent")
-                self._db.execute(
-                    "INSERT INTO collection_status VALUES (?, ?, ?, ?, ?)",
-                    (extraction_id, kind, parent, status, reason),
-                )
+                key = (extraction_id, kind, parent, *([scope] if version == 2 else []))
+                values = (*key, status, reason)
+                self._db.execute(f"INSERT INTO collection_status VALUES ({', '.join('?' * len(values))})", values)
             self._db.execute("COMMIT")
         except (sqlite3.Error, StoreError):
             raise StoreError("cannot save projected extraction") from None

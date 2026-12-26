@@ -367,7 +367,11 @@ def _coverage(
     counts = count_attributions(view)
     status: dict[str, CollectionStatus] = dict.fromkeys(_SOURCE_FAMILIES, "complete")
     # A view at the cutoff holds no checks, even if the collection read some later.
-    ci = {row["status"] for row in _rows(view, "collection_status") if row["kind"] == "ci_observations"}
+    ci = {
+        row["status"]
+        for row in _rows(view, "collection_status")
+        if row["kind"] == "ci_observations" and row.get("scope") is None
+    }
     status["ci_observations"] = "unavailable" if ci - {"not_requested"} else "not_requested"
     return CalibrationCoverage(
         dataset_content_hash=dataset_content_hash,
