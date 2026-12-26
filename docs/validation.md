@@ -87,6 +87,17 @@ or does not retain:
   One dismissed at or after the cutoff keeps its decision. See
   [dismissed reviews](feature-builder.md#dismissed-reviews).
 
+If the fitting interval holds no usable pull request, the command exits with code 2 and
+writes nothing. The Python function `prepare_holdout` raises a `ValueError` instead. Usable means
+what it means for `calibrate`: at the cutoff, readiness and author are known, and the pull
+request was neither reopened nor taken through a repeated draft cycle. The message counts
+the pull requests that became ready in the interval, or were created in it with unknown
+readiness, and their lifecycle exclusions. A missing author is not one of these. `calibrate`
+also counts older pull requests, so its numbers can be higher, and it can still accept a
+dataset whose only usable ones became ready before the analysis start. One usable pull
+request passes this check, but the model is then `exploratory_only`. At least one pull
+request in the interval must also have seven days of follow-up before the cutoff.
+
 A later account deletion can still reach the fit, because a collection keeps only its
 result. It can leave a pull request without an author, or a review without a reviewer,
 which removes it from fitting, benchmark and arrivals.
@@ -117,7 +128,8 @@ Two groups are not counted anywhere: work that was ready, or created with unknow
 readiness, before the analysis start and completed before the cutoff; and work whose
 latest close precedes the analysis start, which the collector does not keep. For a
 pull request marked ready while closed, a later reopening decides whether it is
-collected and included, which can also change the fitting counts.
+collected and included, which can also change the fitting counts. `calibrate` leaves out
+work closed before the analysis start and reopened only after the cutoff.
 
 Under `created_at_proxy`, a draft that was not marked ready before the analysis end
 is replayed as if it were ready at creation. That lowers the observed shares, and
