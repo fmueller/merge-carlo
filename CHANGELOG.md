@@ -105,8 +105,11 @@ Notable user-facing changes are recorded here using
   `merge-carlo prepare-validation`. It splits at an explicit cutoff, calibrates
   only on history dated before it, and writes evidence for `validate`. Pull
   requests it cannot replay are counted, and `validate` withholds a verdict when
-  they exceed a fifth of the validation interval. A result remains historical
-  and descriptive. See
+  they exceed a fifth of the validation interval. It exits with code 2
+  and writes nothing when no pull request is usable for the fit. If you prepared
+  evidence with a development version, discard it when its
+  `model/calibration.json` shows zero `usable_pull_requests`. A result remains
+  historical and descriptive. See
   [validation](docs/validation.md#prepare-evidence-from-a-collected-dataset).
 - `validate` rejects evidence whose replay model, duty or arrivals differ from
   the hashes it declares, and `report` rejects a validation that names a

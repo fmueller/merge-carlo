@@ -15,7 +15,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, V
 
 from merge_carlo import __version__
 from merge_carlo.artifacts import MODEL_VERSION, publish_directory
-from merge_carlo.features import LIFECYCLE_EXCLUSIONS, FeatureSet
+from merge_carlo.features import LIFECYCLE_EXCLUSIONS, AttributionCounts, FeatureSet
 from merge_carlo.simulation.arrivals import WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.runner import ServiceDistribution
@@ -340,6 +340,16 @@ def _missing_weeks(features: FeatureSet) -> str:
     )
 
 
+def describe_no_usable(features: FeatureSet, counts: AttributionCounts) -> str:
+    """Say what a rebuilt history lacks, with the counts of the view that was fitted."""
+    excluded = ", ".join(f"{reason} {count}" for reason, count in counts.lifecycle_exclusion.items() if count)
+    return (
+        "no usable pull request with known readiness and author under the "
+        f"{features.readiness_policy} readiness policy ({sum(counts.origin.values())} in the rebuilt history; "
+        f"lifecycle exclusions: {excluded or 'none'})"
+    )
+
+
 def calibrate_model(
     features: FeatureSet,
     assumptions: CalibrationAssumptions,
@@ -356,12 +366,9 @@ def calibrate_model(
     rebuilt = features.rebuilt_history
     if rebuilt is not None:
         if not features.pull_requests:
-            excluded = ", ".join(f"{reason} {count}" for reason, count in rebuilt.lifecycle_exclusion.items() if count)
             raise ValueError(
                 "the dataset was collected at least partly after the training cutoff, and its dated history from "
-                "before the cutoff holds no usable pull request with known readiness and author under the "
-                f"{features.readiness_policy} readiness policy ({sum(rebuilt.origin.values())} in the rebuilt history; "
-                f"lifecycle exclusions: {excluded or 'none'})"
+                f"before the cutoff holds {describe_no_usable(features, rebuilt)}"
             )
         coverage = coverage.model_copy(
             update={

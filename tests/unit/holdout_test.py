@@ -434,6 +434,37 @@ def test_unsupported_splits_write_nothing(tmp_path: Path, change: Row, cutoff: s
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    ("policy", "counts"),
+    [
+        ("created_at_proxy", "3 in the rebuilt history; lifecycle exclusions: reopened 3"),
+        # Nothing has a ready time either, so the delay benchmark is empty too; that is only a consequence.
+        ("strict", "2 in the rebuilt history; lifecycle exclusions: unknown_readiness 2"),
+    ],
+)
+def test_no_usable_training_pull_request_is_refused_with_the_counts_of_its_interval(
+    tmp_path: Path, policy: str, counts: str
+) -> None:
+    value = dataset(policy)
+    # Usable for plain calibration under the proxy, but ready before the fitting interval.
+    value.pull(4, "2026-01-02T00:00:00Z")
+    if policy == "strict":
+        value.data["lifecycle_events"].clear()
+    else:
+        for pr_id, month in ((1, "01"), (2, "01"), (3, "01"), (10, "02")):
+            value.event(pr_id, "closed", f"2026-{month}-14T00:00:00Z")
+            value.event(pr_id, "reopened", f"2026-{month}-15T00:00:00Z")
+    message = f"fitting interval holds no usable pull request.*{policy} readiness policy \\({counts}\\)$"
+
+    with pytest.raises(ValueError, match=message):
+        value.prepare(tmp_path / "out")
+    assert list(tmp_path.iterdir()) == []
+    (tmp_path / "out").mkdir()
+    with pytest.raises(ValueError, match=message):
+        value.prepare(tmp_path / "out")
+    assert list(tmp_path.rglob("*")) == [tmp_path / "out"]
+
+
 def test_duty_outside_the_validation_interval_is_not_checked(tmp_path: Path) -> None:
     # The skipped time is after the held-out interval, in the run that only simulate starts.
     scenarios = scenario()

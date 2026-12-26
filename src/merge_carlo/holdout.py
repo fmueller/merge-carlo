@@ -24,6 +24,7 @@ from merge_carlo.calibration import (
     EvidenceStatus,
     ReadinessPolicy,
     calibrate_model,
+    describe_no_usable,
     load_assumptions,
     write_calibration,
 )
@@ -417,7 +418,6 @@ def prepare_holdout(
     known_at_cutoff = as_of(data, cutoff, policy)
     fitting_view = _within(known_at_cutoff, start, cutoff)
     fitting_work, fitting = _population(fitting_view, human_reviewers)
-    benchmark = _benchmark(fitting_work, cutoff)
     features = build_features(
         fitting_view,
         dataset_content_hash=dataset_content_hash,
@@ -427,6 +427,11 @@ def prepare_holdout(
         outcome_horizon=_FOLLOW_UP,
         declared_human_reviewers=human_reviewers,
     )
+    # The view is already rebuilt, so calibrate_model cannot tell that this dataset was observed late.
+    if not features.pull_requests:
+        counts = count_attributions(fitting_view)
+        raise ValueError(f"the history rebuilt for the fitting interval holds {describe_no_usable(features, counts)}")
+    benchmark = _benchmark(fitting_work, cutoff)
     coverage = _coverage(fitting_view, dataset_content_hash, retrieved_at, policy)
     calibration = calibrate_model(features, assumptions, coverage)
 

@@ -336,8 +336,10 @@ If no pull request is usable, and either the history was rebuilt or any pull
 request was observed after the cutoff, `calibrate_model` raises a `ValueError`
 that names the cause, and nothing is written. That includes a dataset whose pull
 requests were all created at or after the cutoff, which needs no rebuild.
+`prepare-validation` refuses a [fitting interval without a usable pull
+request](validation.md#split-semantics) in the same way.
 
-It also raises one, naming the cause and what to do, when no [complete training
+`calibrate_model` also raises one, naming the cause and what to do, when no [complete training
 week](feature-builder.md#complete-training-weeks) is left. A dataset without any pull
 request always fails, because nothing shows when its list was observed.
 
