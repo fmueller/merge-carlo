@@ -1,11 +1,11 @@
 ---
 id: T-117-finish-weekly-mutation-run
 title: Get the weekly mutation run to finish
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#mutation-discovery
 dependencies: []
-updated_at: "2026-12-26T09:38:30Z"
+updated_at: "2026-12-26T12:00:27Z"
 ---
 
 # T-117-finish-weekly-mutation-run Get the weekly mutation run to finish
@@ -41,3 +41,5 @@ On 2026-12-26 the maintainer chose the first of these remedies:
 - 2026-12-26T02:38:07Z: Needs the maintainer to choose the remedy: split the run, faster tests, a stack depth limit, or a mutmut release.
 - mutmut finds no covering test for the 17 mutants of `configuration._local_time`. Its only calls are in class bodies, so it runs while the module is imported and not during a test. That is the likely cause, not yet confirmed in mutmut. Such mutants stay unchecked however the run is split, so keep them apart from mutants that a missing part leaves out.
 - 2026-12-26T09:38:30Z: The maintainer chose the split into parallel jobs on 2026-12-26.
+- 2026-12-26T12:00:27Z: verification pass
+- 2026-12-26T12:00:27Z: Split into ten parts by the last digit of the mutant number. The cause of the 17 unchecked _local_time mutants is confirmed: mutmut discards calls made before the first test, and records them as no tests.

@@ -28,7 +28,7 @@ run = "bash scripts/mutate-diff.sh"
 description = "Run the full mutation gate and enforce the per-module efficacy floor"
 run = [
   "uv run mutmut run",
-  "uv run mutmut results --all true | bash scripts/check-mutation-floor.sh",
+  "bash -o pipefail -c 'uv run mutmut results --all true | bash scripts/check-mutation-floor.sh'",
 ]
 
 [tasks."test:mutation-floor"]
@@ -46,5 +46,6 @@ run = [
   "bash scripts/check-push-messages-test.sh",
   "bash scripts/check-author-test.sh",
   "bash scripts/check-mutation-floor-test.sh",
+  "bash scripts/combine-mutation-parts-test.sh",
   "bash scripts/check-orb-setup-test.sh",
 ]

@@ -72,9 +72,11 @@ policy guard suites, then the test suite on Python 3.12, 3.13, and 3.14. The
 hooks are local and opt-in, so CI is the backstop for the commit policy.
 
 The `Mutation tests` workflow runs the full mutation gate weekly and on manual
-dispatch, never on a pull request: mutmut re-runs the suite once per mutant. For
-a logic-heavy change, run `mise run test:mutate` locally instead — it mutates
-only the modules your change touched.
+dispatch, never on a pull request: mutmut re-runs the suite once per mutant. Ten
+parallel jobs share the mutants, and the last job, `Mutation Gate`, enforces the
+floor on their combined results. It also fails if a part is missing or did not
+finish. For a logic-heavy change, run `mise run test:mutate` locally instead — it
+mutates only the modules your change touched.
 
 The [v0.1.0 mutation policy](docs/mutation-policy.md) sets the per-module floor
 to 70%, with a ten-mutant minimum, and the v0.2.0 spec keeps both. Raw counts and

@@ -37,7 +37,8 @@ introduced.
 The guard accepts repeated `--module <dotted-name>` arguments; without them,
 the full gate still evaluates every discovered module independently. Unrelated
 cached results cannot fail or inflate a differential verdict. Missing selected
-results or selected `not checked` mutants fail, even below ten mutants.
+results or selected `not checked` mutants fail, even below ten mutants. Since T-117
+the full gate also fails on any `not checked` mutant.
 Each differential run deletes `mutants/mutmut-stats.json` first (T-044):
 against a saved cache mutmut 3.7.0 profiles only new tests, so an existing test
 that reaches a newly added function would never run against its mutants and
@@ -45,6 +46,100 @@ they would be reported as false survivors. Other cached mutant state is kept.
 Completed small samples still report insufficient evidence. Counts and survivor
 denominators are unchanged; `uv run mutmut results --all true` retains all raw
 outcomes, including unrelated modules.
+
+## Weekly run in ten parts (T-117)
+
+One hosted runner is not expected to finish the full gate within the 180-minute job
+limit, so the weekly workflow shares it between ten parallel jobs. Every module and mutant stays in the
+gate, with the same floor and ten-mutant minimum.
+
+Part N runs `mutmut run "*__mutmut_*N"`, which selects the mutants whose number ends in
+N. Every number has exactly one last digit, so the parts cover any future module or
+function without a list to maintain. Each part generates all mutants itself, and mutmut
+lists those of the other parts as `not checked`.
+
+The last job, `Mutation Gate`, always runs. `scripts/combine-mutation-parts.sh` builds one
+result list and fails if:
+
+- a part is missing, failed, was stopped, or has no results;
+- a mutant has no result, or has one from more than one part;
+- a mutant is not listed exactly once by every part.
+
+`scripts/check-mutation-floor.sh` then scores the modules. It exits with 1 if a module is
+below the floor. Incomplete results exit with 2, even if a module is also weak, so an
+incomplete run does not look like a weak score. The summary shows the scores that exist even then, and names the
+problems first. In an incomplete run, a score counts every missing mutant as not killed.
+The raw results of each part stay available as `mutation-part-N` artifacts, and the
+combined list as `mutation-results`.
+
+A mutant without a covering test is different from a missing one. mutmut runs nothing for
+it and records `no tests`. It counts as not killed. This applies to the 17 mutants of
+`configuration._local_time`: the function is called only while its module is imported, and
+mutmut discards calls made before the first test starts.
+
+### Expected time
+
+**No hosted run has confirmed these times yet.** The code at `5bd32bf` (2026-12-26) has
+21,933 mutants, and a part runs 2,009 to 2,392 of them.
+
+| | Expected time of a part |
+| --- | --- |
+| Average part, at the speed of the two hosted runs with mutmut 3.10.0 | 62 to 83 min |
+| Heaviest part, at the speed of the slowest hosted run | about 110 min |
+| The same, at the upper end of the sampling error | about 145 min |
+| Limit of the mutation step | 165 min |
+| Limit of the job | 180 min |
+
+The step stops before the job does, so a slow part still uploads its results.
+
+The estimate scales the hosted runs listed under
+[Weekly run limit](#weekly-run-limit-t-103) by work measured on a two-core orb: 22.4 hours
+of one worker, up from 18 at `957cedb` and 2.0 at `00f69dc`. The 22.4 hours come from 159
+mutants, drawn at random by expected cost (95% bootstrap interval 15.2 to 30.0 hours). About
+7 minutes per part, as measured on the orb, are added for generating mutants, coverage and
+the clean run. Eight parts with the same imbalance would reach about 177 minutes at the upper
+end, which is why there are ten.
+
+The sample contained no timeouts, so the table leaves them out. The hosted runs of
+2026-12-14 and 2026-12-21 had 14 each, about 1.2 hours of one orb worker in total. The three
+slowest, in `engine.run_fifo`, take about 21 minutes each at the test times of the orb. The
+limit follows the test times that a hosted runner measures, so it can be longer there. mutmut
+starts such mutants near the end of a part, so a part can take that much longer. The heaviest
+part on the slowest runner should still finish within the step limit, but the upper end of the
+sampling error leaves no margin for a timeout. How many mutants time out in the current code
+is unknown.
+
+### Balance
+
+Survivors take about 86% of the time, so the parts are only even if the survivors are.
+Three measurements support the split by last digit:
+
+- If every mutant ran all its covering tests, the heaviest part would take 9% more than the
+  average and the lightest 8% less. Numbers start at 1 in each function, so the digit 1 is
+  the most frequent.
+- With one mutant in ten surviving at random, the heaviest part takes 14% more than the
+  average in the median of 500 simulated runs, and 23% more at the 95th percentile. An exact
+  round robin gives 10% and 16%, but it needs a list of names.
+- The hosted run of 2026-12-21 had 1,531 survivors, and 133 to 176 of them per last digit.
+
+### Memory
+
+With one worker, a single process reached 2.4 GB while generating mutants, and `mutmut run`
+starts one worker per core. Generation with two workers has run out of memory on orbs with
+4 GB. Four processes of that size would need less than 10 GB, and a hosted runner for a public
+repository has 16 GB.
+
+On a small machine, use one worker instead of `mise run test:mutate:gate`:
+
+```bash
+uv run mutmut run --max-children 1 &&
+  uv run mutmut results --all true > mutants/results.txt &&
+  bash scripts/check-mutation-floor.sh < mutants/results.txt
+```
+
+If a local run was killed, delete `mutants/` before the next one. mutmut reads a half-written
+result file as empty and then leaves out that module without a message. The weekly parts
+always start without old results.
 
 ## Historical T-005 verification and current follow-up
 
@@ -247,13 +342,14 @@ affected most.
 
 ### Weekly run limit (T-103)
 
-The weekly job stops after 180 minutes, up from 90, as the maintainer decided on
-2026-12-24. Every module and mutant stays in the full gate.
+This section records the measurements of a single weekly job, before
+[ten parallel parts](#weekly-run-in-ten-parts-t-117) replaced it.
 
-**The v0.2.0 code is not expected to finish within that limit.** The estimate for a
-hosted run is about 7 to 10 hours. No hosted run of the merged code has confirmed it
-yet. A run stopped by the limit uploads no results and enforces no floor. T-117 tracks
-the remedy.
+The job stopped after 180 minutes, up from 90, as the maintainer decided on
+2026-12-24. The v0.2.0 code was not expected to finish within that limit: the
+estimate for a hosted run was about 7 to 10 hours. No hosted run of the merged code
+confirmed it. A run stopped by the limit would have uploaded no results and enforced
+no floor.
 
 The estimate starts from the "Run mutation tests" step of the last 13 complete hosted
 runs of `main`, which had 10,417 or 10,427 mutants:
