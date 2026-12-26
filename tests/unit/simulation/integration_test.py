@@ -469,11 +469,54 @@ def test_measures_count_work_that_crosses_either_edge_of_the_window(adverse: set
         branch_lifetime_median=Metric(1100),
         branch_lifetime_p95=measured.branch_lifetime_p95,
         open_batches_end=2,
+        # Only C waits, from 1200 to 1300.
+        blocking_review_queue_peak=Metric(1),
+        blocking_review_queue_time_average=Metric(100 / 8000),
+        completed_blocking_reviews=Metric(5),  # A as the window starts, B, C and E twice
+        blocking_reviews_requesting_changes=Metric(1),
     )
     assert (measured.batch_age_p95.value, measured.branch_lifetime_p95.value) == pytest.approx((285, 1610))
     # Demanded: B 200, C 100, E 200 twice, F 200. F receives only 100 of it, and A's review ends as the window starts.
     assert result.metrics.review_service == ReviewService(8000, Metric(900), 800, 200)
     assert replace(result, metrics=None) == simulate(*increments, loops=loops())
+
+
+def test_the_queue_for_blocking_review_counts_batches_until_a_review_starts(
+    adverse: set[tuple[str | int, ...]],
+) -> None:
+    def two(name: str, ready: float, *leaves: float | None) -> list[WorkIncrement]:
+        deadlines = leaves or (None, None)
+        return [work(f"{name}{i}", ready, deadline, name) for i, deadline in enumerate(deadlines, 1)]
+
+    adverse |= {("b1", 1, CHANGE), ("e1", 1, CHANGE), ("e2", 1, CHANGE)}
+    # Batches enter the queue when they are ready. Rob is off duty from 1200 to 1300.
+    increments = (
+        *two("a", 800),  # Reviewed 800-1100.
+        # Waits 900-1100, also after B2 left. Reviewed 1100-1200 and 1300-1350, and again at once 1450-1600.
+        *two("b", 900, None, 1050),
+        *two("c", 950, 1000, 1000),  # Leaves the queue as the window starts.
+        *two("d", 1150, 1400, 1400),  # Waits 1150-1350. Its review ends without a result.
+        *two("e", 1500),  # Waits 1500-1600, requests changes once at 1700 and waits again from 1800.
+        *two("f", 1500),  # Waits 1500-1700. Its review would end at the horizon.
+        *two("g", 1600, 1800, 1800),  # Enters as E leaves, and leaves as E enters.
+        *two("i", 1900),  # Waits until the horizon.
+    )
+    per_increment = {"a": 150, "b": 150, "e": 50, "f": 150}
+    result = simulate(
+        *increments,
+        effort={i.increment_id: per_increment.get(i.increment_id[0], 100) for i in increments},
+        loops=loops(0),
+        duty=((0, 1200), (1300, 2000)),
+        until=2000,
+        measurement=MetricWindow(1000, 2000, 60, 0),
+    )
+    assert result.metrics is not None
+    measured = result.metrics.integration
+    assert measured.blocking_review_queue_peak == Metric(2)
+    # B 100, D 200, E 100 and 200, F 200, G 200 and I 100 seconds of 1000.
+    assert measured.blocking_review_queue_time_average == Metric(1.1)
+    assert measured.completed_blocking_reviews == Metric(4)  # A, B twice and E
+    assert measured.blocking_reviews_requesting_changes == Metric(2)  # B and E
 
 
 def test_a_visit_queued_as_the_window_starts_demands_its_effort(adverse: set[tuple[str | int, ...]]) -> None:
@@ -652,6 +695,7 @@ def test_measures_of_review_after_integration(adverse: set[tuple[str | int, ...]
     integration = result.metrics.integration
     assert (integration.integrated_batches, integration.open_increments_end) == (5, 0)
     assert integration.bypassed_increments == Metric(None, "no_review_bypass")
+    assert integration.blocking_review_queue_peak == Metric(None, "reviewed_after_integration")
     assert integration.branch_lifetime_median == Metric(None, "no_pull_request_branch")
 
 
@@ -709,6 +753,8 @@ def test_a_batch_bypasses_review_only_when_no_increment_needs_one(
     assert result.review_items is None
     assert result.metrics is not None and result.metrics.post_integration_review is None
     assert result.metrics.integration.bypassed_increments == Metric(0 if visits else len(batch.increments))
+    # This bypass allows reviews, so a run without one has a zero.
+    assert result.metrics.integration.completed_blocking_reviews == Metric(visits)
     assert (result.metrics.review_service.demanded_seconds == Metric(0)) == batch.review_bypassed
 
 
@@ -906,7 +952,8 @@ def test_a_conflict_is_checked_before_integration_and_waits_once(
     # Later draws of a passed verification or an approval would be unfavorable.
     adverse |= {(name, count, purpose) for name in "xy" for count in (2, 3) for purpose in (VERIFICATION, CHANGE)}
     friction = Friction(conflicts=conflicting(delay=delay))
-    result = simulate(work("x"), work("y"), loops=loops(), workflow=rubbing(friction, workflow))
+    window = MetricWindow(0, 9000, 60, 0)
+    result = simulate(*(work("x"), work("y")), loops=loops(), workflow=rubbing(friction, workflow), measurement=window)
     # Three rounds of 600 seconds of verification and any blocking review of 200, with two delays between them.
     integrated = 3 * 600 + visits * 200 + 2 * waits
     assert outcome(result) == [("integrated", "x y", "", integrated)]
@@ -917,6 +964,11 @@ def test_a_conflict_is_checked_before_integration_and_waits_once(
         200 * visits,
     )
     assert batch.review_bypassed == (workflow not in (pull_requests, direct))
+    if visits:
+        assert result.metrics is not None
+        # Every review approves. A conflict is not a requested change.
+        assert result.metrics.integration.completed_blocking_reviews == Metric(visits)
+        assert result.metrics.integration.blocking_reviews_requesting_changes == Metric(0)
     # A batch that conflicts is not reviewed as if it had integrated.
     assert result.reviewers[0].active_seconds == 200 * (1 if workflow is direct else visits)
     if workflow is direct:
@@ -1244,6 +1296,11 @@ def test_a_new_review_after_an_ejection_demands_the_effort_of_what_is_left(
     assert result.metrics is not None
     # The first visit is demanded before the window, and 50 of its seconds fall inside.
     assert result.metrics.review_service == ReviewService(6150, Metric(150), 200, 150)
+    measured = result.metrics.integration
+    # It waits again from the end of the rework at 1800 until 3000. The ejection is not a requested change.
+    assert measured.blocking_review_queue_time_average == Metric(1200 / 7950)
+    assert measured.completed_blocking_reviews == Metric(2)
+    assert measured.blocking_reviews_requesting_changes == Metric(0)
 
 
 @pytest.mark.parametrize("leaves,visited,integrated", [(100, 0, 700), (101, 1, 800)])
@@ -1564,7 +1621,7 @@ REVIEWERS = (Reviewer("rob", (span(0, 25), span(31, 50))), Reviewer("sue", (span
     st.integers(0, 999),
     st.sampled_from([(0.5, 0.0, 0.0), (0.0, 0.6, 0.4)]),
     st.integers(0, 6),
-    st.sampled_from([None, ReviewBypass(0.6, 0.4), ReviewBypass(None, 0.4), ReviewBypass(1, 0)]),
+    st.sampled_from([None, ReviewBypass(0.6, 0.4), ReviewBypass(None, 0.4), ReviewBypass(0.6, 0), ReviewBypass(1, 0)]),
 )
 def test_single_increments_behave_like_pull_requests(
     proposals: tuple[PullRequest, ...],
@@ -1626,6 +1683,19 @@ def test_single_increments_behave_like_pull_requests(
         reference.ready_to_merge_p95.value,
     )
     assert measured.bypassed_increments.value == (None if bypass is None else reference.unreviewed_merges)
+    reviews = (
+        measured.blocking_review_queue_peak,
+        measured.blocking_review_queue_time_average,
+        measured.blocking_reviews_requesting_changes,
+    )
+    if bypass == ReviewBypass(1, 0):
+        assert reviews == (Metric(None, "every_review_bypassed"),) * 3
+    else:
+        assert reviews == (
+            Metric(reference.queue_peak),
+            Metric(reference.queue_time_average),
+            Metric(reference.requested_changes),
+        )
     ends = {
         PullRequestState.MERGED: "integrated",
         PullRequestState.CLOSED_WITHOUT_MERGE: "closed",

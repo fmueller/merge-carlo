@@ -232,6 +232,12 @@ class IntegrationMetrics:
     branch_lifetime_median: Metric
     branch_lifetime_p95: Metric
     open_batches_end: int
+    # Batches that wait for a blocking review to start, unlike the items that wait after integration.
+    # These four are undefined if the workflow rules out every blocking review.
+    blocking_review_queue_peak: Metric
+    blocking_review_queue_time_average: Metric
+    completed_blocking_reviews: Metric
+    blocking_reviews_requesting_changes: Metric
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,9 +374,27 @@ def draw_increments(
     return tuple(increments)
 
 
+def _measure_blocking_reviews(
+    waits: list[tuple[float, float | None]],
+    reviews: list[tuple[float, bool]],
+    window: MetricWindow,
+    workflow: IntegrationWorkflow,
+) -> tuple[Metric, Metric, Metric, Metric]:
+    if workflow.review != "blocking_review":
+        return (Metric(None, "reviewed_after_integration"),) * 4
+    if workflow.bypass == ReviewBypass(1, 0):
+        return (Metric(None, "every_review_bypassed"),) * 4
+    peak, time_average = queue_length(waits, window)
+    # Every completion is before the horizon.
+    inside = [requested_changes for at, requested_changes in reviews if at >= window.start]
+    return Metric(peak), Metric(time_average), Metric(len(inside)), Metric(sum(inside))
+
+
 def _measure(
     increments: tuple[WorkIncrement, ...],
     batches: tuple[BatchResult, ...],
+    waits: list[tuple[float, float | None]],
+    reviews: list[tuple[float, bool]],
     window: MetricWindow,
     workflow: IntegrationWorkflow,
 ) -> IntegrationMetrics:
@@ -411,6 +435,7 @@ def _measure(
         *per_batch([r.batch.closed_at - r.batch.opened_at for r, _ in inside if r.batch.closed_at is not None]),
         *lifetimes,
         len(unfinished),
+        *_measure_blocking_reviews(waits, reviews, window, workflow),
     )
 
 
@@ -545,6 +570,10 @@ def run_integration(
     finished_attempts: list[VerificationAttempt] = []
     finished_conflicts: list[Conflict] = []
     curve_values: list[CurveValue] = []
+    # When each wait for a blocking review began and ended, without an end at the horizon.
+    review_waits: list[tuple[float, float | None]] = []
+    # When each blocking review completed, and whether it requested changes.
+    blocking_reviews: list[tuple[float, bool]] = []
 
     def undecided(run: _BatchRun, purpose: str) -> list[str]:
         """Return the increments without a favorable result, which are the ones that draw."""
@@ -677,6 +706,10 @@ def run_integration(
         run.queued_at = float(at)
         if measurement is not None and run.queued_at >= measurement.start:
             demanded += review_effort(run)
+
+    def stop_waiting(run: _BatchRun, at: float | None) -> None:
+        if run.state is BatchState.QUEUED_FOR_REVIEW:
+            review_waits.append((run.queued_at, at))
 
     def go_on(run: _BatchRun, at: Fraction) -> None:
         """Take a batch on that is verified or has a merge queue ahead: to a blocking review it needs, or to trunk."""
@@ -813,7 +846,7 @@ def run_integration(
             None
             if measurement is None or truncated
             else BatchRunMetrics(
-                _measure(increments, batches, measurement, workflow),
+                _measure(increments, batches, review_waits, blocking_reviews, measurement, workflow),
                 review_service(capacity.duty_within(measurement), demanded, consumed, repeat_visits),
                 measure_friction(
                     friction_log,
@@ -860,6 +893,7 @@ def run_integration(
         if now == horizon:
             for run in runs.values():
                 if run.ended_at is None:
+                    stop_waiting(run, None)
                     run.end(BatchState.CENSORED, now)
             return result(truncated=False)
         for run, increment in leaving.pop(now, []):
@@ -873,6 +907,7 @@ def run_integration(
                     queue.withdraw(run.batch.batch_id, QueueOutcome.ABANDONED, now)
                 finish_attempt(run, now, None)
                 finish_conflict(run, now)
+                stop_waiting(run, float(now))
                 run.end(BatchState.CLOSED, now)
             elif run.state is BatchState.VERIFYING:
                 wait(run, BatchState.VERIFYING, now, loops.verification_seconds)
@@ -888,10 +923,12 @@ def run_integration(
             if run.item is not None:
                 run.item.completed_at = float(now)
                 run.item.findings = changes
-            elif changes:
-                wait(run, BatchState.REWORK, now, loops.author_response_seconds)
             else:
-                approach_trunk(run, now)
+                blocking_reviews.append((float(now), bool(changes)))
+                if changes:
+                    wait(run, BatchState.REWORK, now, loops.author_response_seconds)
+                else:
+                    approach_trunk(run, now)
         for run in packaged.pop(now, []):
             if run.members:
                 start(run, now)
@@ -941,6 +978,7 @@ def run_integration(
                 continue
             if run.review_visit_count >= loops.max_review_visits:
                 return result(truncated=True)
+            stop_waiting(run, float(now))
             run.state = BatchState.IN_REVIEW
             run.review_visit_count += 1
         for at in capacity.next_events(now):

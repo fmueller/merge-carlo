@@ -53,8 +53,9 @@ Notable user-facing changes are recorded here using
 - Compare short-lived with long-lived pull requests over the same work: `integration` in a
   scenario groups arrivals into batches by count, age or a regular cadence, and takes each batch
   through verification and review into trunk. The report accounts for every piece of work and shows
-  the resolved limits, the time from ready to integration, batch size and age, branch lifetime and
-  unfinished work. The two policy names change nothing by themselves; the batching and review you
+  the resolved limits, the time from ready to integration, batch size and age, branch lifetime,
+  unfinished work, how many batches wait for a blocking review, and how many reviews request
+  changes. The two policy names change nothing by themselves; the batching and review you
   declare do. Trunk breakage is not modeled. Start from
   [`examples/integration-policies.yaml`](examples/integration-policies.yaml); see
   [compare integration policies](docs/configuration.md#compare-integration-policies).
@@ -126,7 +127,7 @@ Notable user-facing changes are recorded here using
 ### Changed
 
 - `simulate` refuses a run before it starts when its saved summary could become too
-  large to read. The limit is about 180 pairs of assumption set and scenario with
+  large to read. The limit is about 175 pairs of assumption set and scenario with
   10-character names, down from 1,001. Each run and comparison now saves more measures,
   and the check assumes the longest possible values, so it also refuses some runs that
   would have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).

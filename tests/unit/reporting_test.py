@@ -527,6 +527,10 @@ INTEGRATION_COLUMNS = {
     "Branch lifetime, median": "integration.branch_lifetime_median",
     "Branch lifetime, p95": "integration.branch_lifetime_p95",
     "Batches open at the end": "integration.open_batches_end",
+    "Batches waiting, time average": "integration.blocking_review_queue_time_average",
+    "Batches waiting, peak": "integration.blocking_review_queue_peak",
+    "Blocking reviews completed": "integration.completed_blocking_reviews",
+    "Reviews requesting changes": "integration.blocking_reviews_requesting_changes",
     "Duty": "review_service.duty_seconds",
     "Utilization": "all_work.review_utilization",
     "Demanded service": "review_service.demanded_seconds",
@@ -588,7 +592,7 @@ def batched(*policies: Mapping[str, object]) -> dict[str, Any]:
         ),
         pytest.param(
             "Integration policies",
-            batched(POLICY | {"bypass": {"eligible_fraction": 0.5, "audit_fraction": 0.1}}),
+            batched(POLICY | {"bypass": {"eligible_fraction": 0.5, "audit_fraction": 0}}),
             INTEGRATION_COLUMNS | {"Increments that bypassed review": "integration.bypassed_increments"},
             id="review bypass",
         ),
@@ -690,7 +694,14 @@ def test_reject_queue_settings_without_one_simulated_scenario(scenarios: list[st
 
 def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
     (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY)))
-    assert "| bounded | 2 to 3 (maximum 4) | 0.5 to 7654321 (maximum 7654321) | 1234567 |" in render_report(tmp_path)
+    report = render_report(tmp_path)
+    assert "| bounded | 2 to 3 (maximum 4) | 0.5 to 7654321 (maximum 7654321) | 1234567 |" in report
+    # The fixture lacks these measures, as an older file does.
+    unrecorded = "| low | load |" + " null (not&#95;recorded) |" * 4
+    assert f"| Blocking reviews completed | Reviews requesting changes |\n{'| --- ' * 6}|\n{unrecorded}\n" in report
+    after = POLICY | {"review": "continuous_post_integration_review"}
+    (tmp_path / "summary.json").write_text(json.dumps(batched(after)))
+    assert "Blocking reviews completed" not in render_report(tmp_path)
     for eligible, shown in ((None, "as labeled"), (0.7654321, "0.7654321")):
         bypass = {"eligible_fraction": eligible, "audit_fraction": 0.1234567}
         (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY | {"bypass": bypass})))
