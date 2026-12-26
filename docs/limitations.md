@@ -22,9 +22,9 @@ history](cohort-collection.md#merge-queue-history) states few removal reasons an
 the last merge group of each queue attempt, and only if GitHub Actions checked it. Turning
 its durations into a simulation assumption is unsupported.
 The store persists extraction manifests and allowlisted observations with
-workspace-scoped actor pseudonyms. API-version metadata accompanies every
-transport result for the extraction writer. Raw responses must not be
-stored as datasets. Conditional `304` results require a caller-held prior
+workspace-scoped actor pseudonyms and [check codes](projected-store.md#check-codes).
+API-version metadata accompanies every transport result for the extraction writer. Raw
+responses must not be stored as datasets. Conditional `304` results require a caller-held prior
 representation. Collection limits and failures are explicit, not evidence of
 complete history. Tests use synthetic responses, not live repository data.
 

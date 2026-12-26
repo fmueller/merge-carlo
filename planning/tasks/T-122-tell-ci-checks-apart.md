@@ -1,13 +1,13 @@
 ---
 id: T-122-tell-ci-checks-apart
 title: Tell CI checks apart without storing names
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#ci-enrichment
 dependencies:
     - T-020-ci-enrichment
     - T-077-collect-merge-queue-history-read-only
-updated_at: "2026-12-26T16:20:16Z"
+updated_at: "2026-12-26T17:03:13Z"
 ---
 
 # T-122-tell-ci-checks-apart Tell CI checks apart without storing names
@@ -37,3 +37,5 @@ A stored CI check has no name, so a rerun of one check looks the same as a diffe
 `src/merge_carlo/store.py` (`WorkspaceKey`, `_CIRecord`), `cohort.py` and `inspection.py`.
 
 ## Implementation Notes
+
+- 2026-12-26T17:03:13Z: verification pass

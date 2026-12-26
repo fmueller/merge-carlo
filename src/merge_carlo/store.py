@@ -26,7 +26,10 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StringConstraints,
     ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
     model_validator,
 )
 
@@ -36,7 +39,7 @@ class StoreError(ValueError):
 
 
 class WorkspaceKey:
-    """Local secret outside datasets; no reversible actor mapping is retained.
+    """Local secret outside datasets; no reversible mapping of actors or check names is retained.
 
     Create once in an owner-only directory, then reopen it for every dataset in
     that workspace. Losing the key loses stable cross-extraction identities.
@@ -72,8 +75,24 @@ class WorkspaceKey:
             raise StoreError("invalid private workspace") from None
         self._key = key
 
+    def _code(self, subject: str) -> str:
+        return hmac.new(self._key, subject.encode(), hashlib.sha256).hexdigest()
+
     def actor(self, actor_id: int) -> str:
-        return hmac.new(self._key, f"github-actor:{actor_id}".encode(), hashlib.sha256).hexdigest()
+        return self._code(f"github-actor:{actor_id}")
+
+    def check(self, source: object, name: str | None, app_id: int | None) -> str | None:
+        """Code a check by what GitHub tells it apart by, or return None if that is unknown.
+
+        Two apps can report check runs of one name. The context of a commit status
+        belongs to no app, and GitHub ignores its case. The prefixes keep the codes
+        of actors, check runs and commit statuses apart.
+        """
+        if name is None:
+            return None
+        if source == "commit_status":
+            return self._code(f"github-commit-status:{name.lower()}")
+        return None if app_id is None else self._code(f"github-check-run:{app_id}:{name}")
 
 
 Identifier = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
@@ -270,6 +289,28 @@ class _CI(_Projection):
     head_sha: Sha | None = None
 
 
+def _valid_or_none(value: object, validate: ValidatorFunctionWrapHandler) -> object:
+    try:
+        return validate(value)
+    except ValidationError:
+        return None
+
+
+class _Check(_Projection):
+    """What tells a check from others. A missing or malformed value is None and does not reject the record.
+
+    `save` replaces the transient name and app with a code. An already coded check is refused.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[
+        Annotated[str, StringConstraints(strict=True, pattern=r"\S")] | None, WrapValidator(_valid_or_none)
+    ] = Field(default=None, repr=False)
+    app_id: Annotated[Identifier | None, WrapValidator(_valid_or_none)] = None
+    # GitHub Actions opens a suite per workflow run, and a rerun belongs to the same run. Commit statuses have none.
+    suite_id: Annotated[Identifier | None, WrapValidator(_valid_or_none)] = None
+
+
 class _CIRecord(_CI):
     """An observation that states its origin. Rows without a source come from older datasets and stay as they are."""
 
@@ -281,6 +322,8 @@ class _CIRecord(_CI):
     # When a commit status was reported. It has neither a start nor a completion time.
     created_at: Timestamp | None = None
     observed_at: Timestamp
+    # Older datasets lack it.
+    check: _Check | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _Feature(_Projection):
@@ -411,7 +454,7 @@ def known_from(row: Mapping[str, object]) -> object:
 
 
 def project_observation(kind: Kind, raw: dict[str, object]) -> dict[str, object]:
-    """Validate and allowlist a transient record; actor pseudonymization is at save."""
+    """Validate and allowlist a transient record; actors and check names are coded at save."""
     model = _CIRecord if kind == "ci_observations" and "source" in raw else _MODELS[kind]
     try:
         return model.model_validate(raw).model_dump(mode="json")
@@ -551,6 +594,11 @@ class ProjectedStore:
                         if actor is not None:
                             assert isinstance(actor, dict)
                             actor["id"] = self._key.actor(actor["id"])
+                    check = data.get("check")
+                    if check is not None:
+                        assert isinstance(check, dict)
+                        code = self._key.check(data["source"], check["name"], check["app_id"])
+                        data["check"] = {"code": code, "suite_id": check["suite_id"]}
                     scope, source = (cast(str, data.get(name, "")) for name in ("scope", "source"))
                     if batch.kind == "ci_observations" and (scope or "pull_request_head") != (
                         batch.scope or "pull_request_head"

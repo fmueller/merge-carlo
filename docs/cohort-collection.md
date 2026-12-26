@@ -146,7 +146,11 @@ What the stored checks can and cannot show:
   by default 90 days since October 2026. `collect` and `inspect` count the pull requests
   without any check and call their result unknown.
 - **A success may not be the first attempt.** Reruns that GitHub still returns are stored
-  separately. GitHub does not number them, so the attempt is stored as unknown.
+  separately. The list of checks does not number them, so the attempt is stored as unknown.
+- **Names are stored only as codes.** A code made with your private workspace key, together with
+  GitHub's ID of the check suite, tells a rerun from a different check. An unknown name is never
+  matched with another. You cannot select a check by its name later. See [check
+  codes](projected-store.md#check-codes) for what GitHub's answer cannot separate.
 - **A commit status has no runtime.** GitHub states only when it was reported.
 - If a commit has more than 1,000 check suites, GitHub returns check runs of the latest
   1,000 only and `collect` does not notice.
@@ -194,7 +198,7 @@ What is stored:
   not document that it is the commit of the merge group. merge-carlo stores its checks only if
   GitHub Actions has a workflow run for that commit that the `merge_group` event started. Only
   the checks of those runs are stored, because trunk can move to the same commit and get
-  checks of its own.
+  checks of its own. Their names are stored as [codes](#ci-checks) too.
 
 `inspect` summarizes this in `merge_queue` of `inspection.json` and in `report.md`:
 

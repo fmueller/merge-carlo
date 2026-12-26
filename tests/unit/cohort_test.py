@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from merge_carlo.attribution import AttributionConfig, OriginDeclaration
-from merge_carlo.cohort import _batch, collect_cohort
+from merge_carlo.cohort import _batch, _check_run, collect_cohort
 from merge_carlo.features import build_features
 from merge_carlo.github import Collection, GitHubTransport, TransportLimits
 from merge_carlo.inspection import inspect_dataset, read_dataset, render_inspection
@@ -501,6 +501,7 @@ RUN = {
     "id": 70,
     "head_sha": SHA,
     "name": "PRIVATE",
+    "app": {"id": 15368, "name": "PRIVATE"},
     "output": {"title": "PRIVATE"},
     "status": "completed",
     "conclusion": "failure",
@@ -552,6 +553,8 @@ def test_ci_keeps_reruns_and_shared_ids_apart_and_never_names_a_first_attempt(tm
     common = {"pr_id": 1, "scope": "pull_request_head", "head_sha": SHA, "observed_at": "2026-03-01T00:00:00Z"}
     common.update(attempt=None, status="completed")
     run = {"source": "check_run", "created_at": None, "completed_at": RUN["completed_at"]}
+    for row in rows(data, "ci_observations"):
+        assert cast(dict[str, object], row.pop("check"))["code"]
     assert sorted(
         (row for row in rows(data, "ci_observations") if row["pr_id"] == 1),
         key=lambda row: (cast(int, row["id"]), str(row["source"])),
@@ -571,6 +574,50 @@ def test_ci_keeps_reruns_and_shared_ids_apart_and_never_names_a_first_attempt(tm
     assert "PRIVATE" not in str(data)
     assert b"PRIVATE" not in (tmp_path / "data.sqlite").read_bytes()
     assert next(url for url in urls if url.path.endswith("/check-runs")).params["filter"] == "all"
+
+
+def test_a_rerun_shares_code_and_suite_and_another_check_does_not(tmp_path: Path) -> None:
+    first = {**RUN, "check_suite": {"id": 9}}
+    checks = {
+        70: first,
+        71: {**first, "conclusion": "success"},
+        # Another workflow of the same app may use the same job name. GitHub gives each workflow run its own suite.
+        72: {**first, "check_suite": {"id": 10}},
+        73: {**first, "app": {"id": 5}, "check_suite": {"id": 11}},
+        74: {**first, "app": "PRIVATE", "check_suite": None},
+        75: first,
+    }
+    found = [{**check, "id": number} for number, check in checks.items()]
+    # Renamed before the second page: which name the result belongs to is unknown, but no check is missing.
+    renamed = {**found[-1], "name": "PRIVATE 2"}
+    data, _ = collect_ci(
+        tmp_path,
+        {
+            "check-runs": httpx.Response(200, json={"check_runs": found}, headers={"Link": '<?page=2>; rel="next"'}),
+            "check-runs2": httpx.Response(200, json={"check_runs": [renamed]}),
+        },
+    )
+    assert {row["status"] for row in rows(data, "collection_status")} == {"complete"}
+    ordered = sorted(rows(data, "ci_observations"), key=lambda row: cast(int, row["id"]))
+    stored = {(row["source"], row["id"]): cast(dict[str, object], row["check"]) for row in ordered}
+    status = stored.pop(("commit_status", 70))
+    code = stored[("check_run", 70)]["code"]
+    assert [(check["code"] == code, check["code"] is None, check["suite_id"]) for check in stored.values()] == [
+        (True, False, 9),
+        (True, False, 9),
+        (True, False, 10),
+        (False, False, 11),
+        (False, True, None),
+        (False, True, 9),
+    ]
+    # A new name does not hide two different results.
+    run = _check_run(first, SHA, "pull_request_head")
+    changed = _check_run({**renamed, "id": 70, "conclusion": "success"}, SHA, "pull_request_head")
+    assert _batch("ci_observations", [fetched(run, changed)], NOW, 1).reason == "conflicting_records"
+    assert status["code"] not in {None, *(check["code"] for check in stored.values())}
+    assert status["suite_id"] is None
+    assert {row["attempt"] for row in rows(data, "ci_observations")} == {None}
+    assert b"private" not in (tmp_path / "data.sqlite").read_bytes().lower()
 
 
 @pytest.mark.parametrize(
@@ -783,6 +830,10 @@ def test_queue_history_keeps_what_github_states_and_separates_group_checks(
         ("pull_request_head", 1, 70, SHA, None),
         ("pull_request_head", 1, 70, SHA, None),
     ]
+    # The same job keeps its code on another commit, where its workflow run has another suite.
+    identities = {row["id"]: row["check"] for row in rows(data, "ci_observations") if row["source"] == "check_run"}
+    head, group = (cast(dict[str, object], identities[number]) for number in (70, 80))
+    assert (group["code"], group["suite_id"], head["suite_id"]) == (head["code"], 9, None)
     assert set(optional_statuses(data).values()) == {("complete", None)}
     assert len(optional_statuses(data)) == 4
     assert b"PRIVATE" not in (tmp_path / "data.sqlite").read_bytes()

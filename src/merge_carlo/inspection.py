@@ -141,6 +141,11 @@ class _StoredEvent(_StoredModel):
     dismissed_review: _StoredDismissedReview | None = None
 
 
+class _StoredCheck(_StoredModel):
+    code: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None
+    suite_id: Identifier | None
+
+
 class _StoredCI(_StoredModel):
     id: Identifier
     status: Literal["queued", "in_progress", "completed", "waiting", "requested", "pending"]
@@ -167,6 +172,7 @@ class _StoredCI(_StoredModel):
     attempt: Identifier | None = None
     created_at: AwareDatetime | None = None
     observed_at: AwareDatetime | None = None
+    check: _StoredCheck | None = None
 
 
 class _StoredFeature(_StoredModel):

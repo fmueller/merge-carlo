@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from merge_carlo import store as store_module
 from merge_carlo.inspection import InspectionError, read_dataset
-from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey
+from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey, _CIRecord
 
 pytestmark = pytest.mark.unit
 STAMP = "2026-01-02T03:04:05Z"
@@ -488,7 +488,7 @@ def test_one_check_stays_separate_by_source_and_scope_and_needs_a_parent_only_as
         store.save(
             manifest(),
             [
-                Batch("pull_requests", [pull()]),
+                Batch("pull_requests", [{**pull(), "user": None}]),
                 Batch("ci_observations", head, pr_id=7),
                 Batch("ci_observations", group, pr_id=7, scope="merge_group"),
                 Batch("ci_observations", group, scope="merge_group"),
@@ -514,6 +514,9 @@ def test_one_check_stays_separate_by_source_and_scope_and_needs_a_parent_only_as
             {"kind": "ci_observations", "pr_id": 7, "scope": "merge_group", "status": "complete", "reason": None},
             {"kind": "pull_requests", "pr_id": None, "status": "complete", "reason": None},
         ]
+        # Computed for the same records by the last commit before checks had codes.
+        before = "14fa24e61a0b14dfe8dd29f6b3d7119370694e53587c230ed08512270bc3b0df"
+        assert store.content_hash(manifest().id) == before
         old_shape = {"id": 13, "status": "queued"}
         for bad in (ci_record(), old_shape, group[0], ci_record(scope="trunk", head_sha=None)):
             with pytest.raises(StoreError):
@@ -525,6 +528,73 @@ def test_one_check_stays_separate_by_source_and_scope_and_needs_a_parent_only_as
         db.execute("UPDATE ci_observations SET pr_id = NULL")
     with pytest.raises(InspectionError, match="invalid dataset"):
         read_dataset(path)
+
+
+def test_a_check_code_tells_checks_apart_without_the_name(tmp_path: Path, key: WorkspaceKey) -> None:
+    name = "PRIVATE build (3.12)"
+    run = {"name": name, "app_id": 5, "suite_id": 9}
+    runs = {
+        "first": run,
+        "rerun": run,
+        "other_app": {**run, "app_id": 6, "suite_id": 10},
+        "other_name": {**run, "name": "PRIVATE build (3.13)"},
+        "other_case": {**run, "name": name.lower()},
+        "no_name": {"app_id": 5, "suite_id": 9},
+        "blank": {**run, "name": " "},
+        "no_text": {**run, "name": ["PRIVATE"]},
+        "no_unicode": {**run, "name": "PRIVATE \ud800"},
+        "no_app": {**run, "app_id": None},
+        "no_suite": {**run, "suite_id": "PRIVATE"},
+    }
+    # GitHub ignores the case of a context.
+    contexts = {"status": {"name": name}, "status_case": {"name": name.upper()}, "status_actor": {"name": "42"}}
+    labels = [*runs, *contexts]
+    records = [ci_record(scope="trunk", check=check) for check in runs.values()]
+    records += [ci_record(scope="trunk", source="commit_status", check=check) for check in contexts.values()]
+    records = [{**record, "id": number} for number, record in enumerate(records, 1)]
+    batch = Batch("ci_observations", records, scope="trunk")
+    assert "PRIVATE" not in repr(batch) + repr(_CIRecord.model_validate(records[0]))
+
+    def save(path: Path, key: WorkspaceKey) -> dict[str, dict[str, object]]:
+        with ProjectedStore(path, key) as store:
+            store.save(manifest(), [batch])
+        rows = cast(list[dict[str, object]], read_dataset(path)["ci_observations"])
+        assert b"private" not in path.read_bytes().lower()
+        return {labels[cast(int, row["id"]) - 1]: cast(dict[str, object], row["check"]) for row in rows}
+
+    stored = save(tmp_path / "store.sqlite", key)
+    codes = {label: check["code"] for label, check in stored.items()}
+    unknown = {"no_name", "blank", "no_text", "no_unicode", "no_app"}
+    assert {label for label, code in codes.items() if code is None} == unknown
+    secret = (tmp_path / "private" / "actor.key").read_bytes()
+    # A later version must give the same codes, or its datasets would not match older ones.
+    assert [codes["first"], codes["status"]] == [
+        hmac.new(secret, subject.encode(), "sha256").hexdigest()
+        for subject in (f"github-check-run:5:{name}", "github-commit-status:private build (3.12)")
+    ]
+    assert stored["first"] == stored["rerun"]
+    assert codes["no_suite"] == codes["first"] and codes["status_case"] == codes["status"]
+    assert {label: check["suite_id"] for label, check in stored.items() if check["suite_id"] != 9} == {
+        "other_app": 10,
+        "no_suite": None,
+        **dict.fromkeys(contexts),
+    }
+    distinct = [codes[label] for label in ("first", "other_app", "other_name", "other_case", "status", "status_actor")]
+    assert len({*distinct, key.actor(42)}) == 7
+    other = save(tmp_path / "other.sqlite", WorkspaceKey.create(tmp_path / "other"))
+    assert not {code for code in codes.values() if code} & {check["code"] for check in other.values()}
+
+    # Neither a rejected record nor a failed write shows the name, not even in a chained error.
+    rejected = Batch("ci_observations", [{**records[0], "head_sha": "PRIVATE"}], scope="trunk")
+    # An exported check has lost its name, so saving it again would silently lose the code too.
+    coded = Batch("ci_observations", [{**records[0], "check": stored["first"]}], scope="trunk")
+    orphan = Batch("reviews", [], pr_id=99)
+    with ProjectedStore(tmp_path / "store.sqlite", key) as store:
+        for batches in ([rejected], [coded], [batch, orphan]):
+            with pytest.raises(StoreError) as error:
+                store.save(manifest(), batches)
+            chained = error.value.__cause__ or error.value.__context__
+            assert "PRIVATE" not in f"{error.value!r}{chained!r}"
 
 
 def test_a_development_file_without_collection_scopes_is_refused_when_opened(tmp_path: Path, key: WorkspaceKey) -> None:

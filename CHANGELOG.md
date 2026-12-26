@@ -132,6 +132,9 @@ Notable user-facing changes are recorded here using
   pull request's head commit. Reruns stay separate, and a missing check is unknown, never
   passed. If your token may not read checks, the rest of the dataset is still complete and
   the exit code is 0. Repeat the option with `--resume`, or the stored checks are removed.
+  Check names are stored only as codes made with your private workspace key, here and for
+  merge groups, so a rerun can be told from another check. You cannot select a check by its
+  name later.
   No model parameter uses the checks yet. See [CI checks](docs/cohort-collection.md#ci-checks).
 - Collect merge queue history with `collect --merge-queue`: when pull requests entered and
   left GitHub's queue and why, the current queue settings, and the GitHub Actions checks of

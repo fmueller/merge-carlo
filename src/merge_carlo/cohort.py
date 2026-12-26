@@ -98,6 +98,12 @@ def _batch(
                 continue
             identifier = (row.get("source"), row["id"])
             previous = records.get(identifier)
+            if previous is not None and previous.get("check") != row.get("check"):
+                # Two pages disagree on what identifies a check, such as after a rename. No result is missing, so the
+                # differing part becomes unknown instead of a conflict.
+                old, new = (cast(dict[str, object], item["check"]) for item in (previous, row))
+                row["check"] = {name: value if new[name] == value else None for name, value in old.items()}
+                previous = {**previous, "check": row["check"]}
             if previous is not None and previous != row:
                 # Updated PR snapshots supersede older ones; equal-time conflicts
                 # and mutable child conflicts remain explicitly incomplete.
@@ -115,6 +121,16 @@ def _batch(
     return Batch(kind, list(records.values()), pr_id=pr_id, scope=scope, status=status, reason=reason_to_keep(reasons))
 
 
+def _number(value: object) -> int | None:
+    return value if isinstance(value, int) else None
+
+
+def _linked_id(raw: dict[str, object], name: str) -> int | None:
+    """Return the ID of an object nested in a check run, such as its app or check suite."""
+    linked = raw.get(name)
+    return _number(linked.get("id")) if isinstance(linked, dict) else None
+
+
 def _check_run(raw: dict[str, object], sha: object, scope: CIScope, attempt: int | None = None) -> dict[str, object]:
     return {
         "id": raw.get("id"),
@@ -127,6 +143,11 @@ def _check_run(raw: dict[str, object], sha: object, scope: CIScope, attempt: int
         "conclusion": raw.get("conclusion"),
         "started_at": raw.get("started_at"),
         "completed_at": raw.get("completed_at"),
+        "check": {
+            "name": raw.get("name"),
+            "app_id": _linked_id(raw, "app"),
+            "suite_id": _linked_id(raw, "check_suite"),
+        },
     }
 
 
@@ -152,6 +173,7 @@ def _collect_ci(transport: GitHubTransport, base: str, pull: dict[str, object], 
             "status": status,
             "conclusion": conclusion,
             "created_at": raw.get("created_at"),
+            "check": {"name": raw.get("context")},
         }
 
     commit = f"{base}/commits/{sha}"
@@ -162,10 +184,6 @@ def _collect_ci(transport: GitHubTransport, base: str, pull: dict[str, object], 
         replace(statuses, records=[commit_status(raw) for raw in statuses.records]),
     ]
     return _batch("ci_observations", results, clock(), pr_id)
-
-
-def _number(value: object) -> int | None:
-    return value if isinstance(value, int) else None
 
 
 def _gap(transport: GitHubTransport, status: Status, reason: str | None) -> Collection:
@@ -191,10 +209,7 @@ def _group_checks(transport: GitHubTransport, base: str, sha: object) -> list[Co
         missing = _gap(transport, "unavailable", runs.reason or "unavailable")
         return [missing, _gap(transport, checks.status, checks.reason)]
     attempts = {_number(run.get("check_suite_id")): 1 if run.get("run_attempt") == 1 else None for run in found}
-    suites = [
-        _number(suite.get("id") if isinstance(suite := raw.get("check_suite"), dict) else None)
-        for raw in checks.records
-    ]
+    suites = [_linked_id(raw, "check_suite") for raw in checks.records]
     results = [_gap(transport, runs.status, runs.reason)]
     # A run that does not match the request, or a run or check that names no suite, cannot be linked, so a check of the
     # group may be missing.

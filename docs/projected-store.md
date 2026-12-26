@@ -8,9 +8,9 @@ shareable artifact directory. Reopen with `WorkspaceKey(Path("private-workspace"
 The directory is owner-only (0700), and `actor.key` is a random 32-byte secret
 (0600). Existing unsafe permissions, symlinks, and invalid keys are rejected.
 Back up this directory privately: there is no key recovery or automatic rotation.
-No reversible actor mapping is retained. HMAC-SHA256 maps immutable GitHub actor
-IDs into workspace-specific identifiers **before SQLite storage**, retaining actor
-kind separately. Losing the key loses continuity; a store rejects a different key.
+No reversible mapping of actors or check names is retained. HMAC-SHA256 maps
+immutable GitHub actor IDs into workspace-specific identifiers **before SQLite
+storage**, retaining actor kind separately. Losing the key loses continuity; a store rejects a different key.
 Pseudonymization is not anonymization. Repository IDs and activity remain sensitive.
 
 ```python
@@ -97,10 +97,12 @@ A CI record is one check run or one commit status, never a summary of a commit:
 | `started_at`, `completed_at` | Check runs only |
 | `created_at` | Commit statuses only: when the status was reported |
 | `observed_at` | After the checks of the pull request had arrived |
+| `check` | What [tells the check from others](#check-codes): `code` and `suite_id`, each null if unknown. A commit status has no suite. A record of an earlier version lacks the field. |
 
 Extraction, `pr_id`, `scope`, `source` and `id` identify a record, so one check run can be
 stored for a merge group and for trunk. A `pull_request_head` record needs a `pr_id`; the
-other scopes may leave it null. Names, contexts, URLs and output are not stored.
+other scopes may leave it null. URLs and output are not stored, and names and contexts only
+as a code.
 
 Checks of merge groups and of trunk are collections of their own. Their batch names the
 scope, holds only records of that scope, and has its own status, so head checks can be
@@ -115,7 +117,67 @@ The exported status then has a `scope`. A batch without one covers head checks, 
 status is exported without the field, as before.
 
 A record without `source` has the shape of earlier versions. It still needs a `pr_id`, is
-stored without the new fields, and keeps its content hash.
+stored without the new fields, and keeps its content hash. A record with a `source` but
+without `check` is stored as it is and keeps its hash too.
+
+### Check codes
+
+`save` takes `check` with the plain `name`, `app_id` and `suite_id`, and stores only a code
+and the suite ID. The code is an HMAC-SHA256 with the workspace key, like that of an actor.
+It covers different text for actors, check runs and commit statuses, so their codes differ
+even if the name is the same. Another workspace gives other codes.
+
+| Kind | What the code covers | Why |
+|---|---|---|
+| Check run | App ID and exact name | [Branch protection](https://docs.github.com/en/rest/branches/branch-protection) can require a check from one app, because another app may report the same name. |
+| Commit status | Context in lower case | GitHub calls the context the label that tells one system from another, and [ignores its case](https://docs.github.com/en/rest/commits/statuses#create-a-commit-status). |
+
+The code alone does not show a rerun, because two GitHub Actions workflows may use [the same
+job name](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches).
+`suite_id` is GitHub's ID of the check suite. GitHub Actions [creates one for each workflow
+run](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks),
+and a rerun [keeps the workflow run](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#github-context).
+For other apps, a suite [holds the check runs of one app for one
+commit](https://docs.github.com/en/rest/guides/using-the-rest-api-to-interact-with-checks).
+Compare two check runs like this:
+
+- **The same `id`: one check run stored twice**, for example for a merge group and for trunk.
+- **Different IDs with the same code, suite and commit: a rerun**, except in the cases below. Both
+  values must be known. The pair does not say which attempt came first, and the code never sets
+  `attempt`. If both have attempt 1, the workflow run was not repeated, so two jobs share the name
+  or a workflow created the checks itself.
+- **The same code in different suites of one commit: no rerun of a GitHub Actions job.** It is
+  another workflow with the same job name, or a second run of the same workflow, for example for
+  another event.
+- **The same code on different commits: the same app and name.** That is the same check unless two
+  workflows share the job name.
+- **An unknown code matches nothing**, not even another unknown one. The code is unknown if
+  GitHub's answer has no usable name, no app for a check run, or contradictory names or apps for
+  one check. The record is still stored.
+
+What GitHub's answer cannot separate:
+
+- Two jobs with the same name in one workflow run look like a rerun. This includes matrix jobs
+  whose `name` uses only some of the matrix values. GitHub does not document how it names other
+  matrix jobs. Its [public
+  code](https://github.com/actions/runner/blob/55f52e57985ab40b2bce0e5747564787525abaae/src/Sdk/WorkflowParser/Conversion/JobNameBuilder.cs)
+  adds the values to a fixed name, which normally gives each job its own code, and cuts names of
+  more than 100 characters, which can make two equal.
+- A check run that a workflow creates itself with `GITHUB_TOKEN` [can land in the
+  suite](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
+  of another workflow run. If it has the name of a job there, it looks like a rerun of that job. A
+  real repeat of it can land in yet another suite and then does not look like one.
+- An app other than GitHub Actions [may update its check
+  run](https://docs.github.com/en/rest/checks/runs#rerequest-a-check-run) instead of creating a
+  new one. The dataset then has only the later result.
+- A name that changes with every attempt gives a new code each time.
+
+Several statuses with one context are successive reports, such as `pending` and then `success`.
+They do not show whether the check was repeated.
+
+**A check cannot be selected by its name later.** The name is not in the dataset, and no command
+turns a name into a code or back. Only someone with the workspace key could compute the code of a
+name they already know.
 
 ## Merge queue records
 
