@@ -68,6 +68,21 @@ scenarios:
   - name: demand-trunk-then-review
     demand: *demand
     integration: *trunk-then-review
+  # Both reviewers are away for the last three weeks while more work arrives. Nothing is reviewed, so review debt
+  # grows with every batch that integrates, whatever the model, and work that needs its review first stays open.
+  - name: away-review-first
+    demand: *demand
+    absences: &away
+      - reviewer: reviewer-a
+        absences: &three-weeks
+          - {start: "2026-09-14T00:00:00", end: "2026-10-05T00:00:00"}
+      - reviewer: reviewer-b
+        absences: *three-weeks
+    integration: *review-first
+  - name: away-trunk-then-review
+    demand: *demand
+    absences: *away
+    integration: *trunk-then-review
 comparisons:
   - run: {assumption: base, scenario: trunk-then-review}
     compared_with: {assumption: base, scenario: review-first}
@@ -79,3 +94,5 @@ comparisons:
     compared_with: {assumption: base, scenario: absence-review-first}
   - run: {assumption: base, scenario: demand-trunk-then-review}
     compared_with: {assumption: base, scenario: demand-review-first}
+  - run: {assumption: base, scenario: away-trunk-then-review}
+    compared_with: {assumption: base, scenario: away-review-first}

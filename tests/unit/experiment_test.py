@@ -4,9 +4,11 @@ import hashlib
 import html
 import json
 import re
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
@@ -50,6 +52,7 @@ from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateA
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import ReviewBypass
+from merge_carlo.simulation.randomness import random_stream
 from merge_carlo.simulation.runner import ServiceDistribution
 from merge_carlo.validation import Estimate, ValidationResult
 
@@ -2062,7 +2065,7 @@ def test_integration_policies_save_and_report_the_same_work_in_different_batches
     assert "It is neither a deployment nor a release." in report
     assert not re.search(r"deploys|deployed|released", report)
     # Before every table of these runs, the report says that trunk breakage is missing.
-    assert report.count("Trunk breakage is not modeled: a batch") == 2
+    assert report.count("Trunk breakage is not modeled: a batch") == 3
     # Tables of pull requests leave these runs out instead of filling them with nulls.
     assert "| base | long | all_work" not in report and "not_a_pull_request_run" not in report
 
@@ -2505,6 +2508,8 @@ comparisons:
     assert f"| base | plain | base / idle | {delay} (seconds) | no value" in compared
     # The runs of trunk are extrapolated too, but not compared.
     assert "base / conflicting (12 of 14 values)." in compared and "base / trunk" not in compared
+    trade_offs = sections["Trade-offs of each scenario"]
+    assert "base / conflicting (12 of 14 values), base / trunk (2 of 8 values)." in trade_offs
     assert f"| base | conflicting | base / idle | {delay} (seconds) | 1200 [1200, 1200]; 2/2" in compared
     undefined = next(line for line in compared.splitlines() if f"base / baseline | {delay} " in line)
     assert undefined.endswith("0/2 defined | no_integration_policy: 2 |")
@@ -2690,6 +2695,263 @@ def test_every_policy_accounts_for_the_same_increments(tmp_path: Path, change: s
     expected = sorted((p["pr_id"], p["origin"], p["abandonment_deadline"]) for p in pulls)
     assert held["short"] == held["long"] == expected
     assert len({deadline for _, _, deadline in expected}) > 2
+
+
+SUITE = """
+  - name: short
+    integration: &short {policy: short_lived_pull_request, packaging: {rule: one_increment_per_batch},
+      gate: direct_verification, review: blocking_review}
+    pipeline: &prompt {trigger: per_integration, duration_seconds: [600], increment_failure_probability: 0.1,
+      flake_probability: 0, max_run_attempts: 1, fix_forward_seconds: 900}
+    friction: &friction {conflicts: {probability: 0.2, delay_seconds: [400]}}
+  - name: long
+    integration: &long {<<: *short, policy: long_lived_pull_request, packaging: {rule: bounded, batch_sizes: [3],
+      max_batch_size: 3, batch_age_seconds: [3000], max_batch_age_seconds: 3000}}
+    pipeline: *prompt
+    friction: *friction
+  - name: trunk
+    integration: &trunk {<<: *short, policy: direct_to_trunk, review: continuous_post_integration_review}
+    pipeline: *prompt
+    friction: *friction
+  - name: trunk-queue
+    integration: {<<: *trunk, gate: merge_queue}
+    merge_queue: &queue {build_seconds: [600]}
+    friction: *friction
+  - name: short-queue
+    integration: {<<: *short, gate: merge_queue}
+    merge_queue: *queue
+    friction: *friction
+  - name: strained-short
+    demand: &demand {kind: additive_ai, fraction: 1}
+    absences: &away [{reviewer: reviewer, absences: [{start: 2026-09-07T00:00:00, end: 2026-09-09T00:00:00}]}]
+    integration: *short
+    friction: *friction
+  - name: strained-long
+    demand: *demand
+    absences: *away
+    integration: *long
+    friction: *friction
+  - name: strained-trunk
+    demand: *demand
+    absences: *away
+    integration: *trunk
+    friction: *friction
+  - name: recovering-trunk
+    demand: *demand
+    absences: [{reviewer: reviewer, absences: [{start: 2026-09-07T00:00:00, end: 2026-09-08T12:00:00}]}]
+    integration: *trunk
+    friction: *friction
+  - name: trunk-scheduled
+    integration: *trunk
+    pipeline: {<<: *prompt, trigger: scheduled, cadence_seconds: 43200}
+    friction: *friction
+  - name: short-slow
+    integration: *short
+    pipeline: &slow {<<: *prompt, duration_seconds: [1200], increment_failure_probability: 0.3}
+    friction: *friction
+  - name: long-slow
+    integration: *long
+    pipeline: *slow
+    friction: *friction
+  - name: trunk-slow
+    integration: *trunk
+    pipeline: *slow
+    friction: *friction
+comparisons:
+"""
+
+
+def test_the_scenario_suite_of_the_spec_shows_every_trade_off_over_the_same_work(tmp_path: Path) -> None:
+    pairs = (
+        *(("short", "long"), ("trunk", "long"), ("trunk", "short")),
+        *(("trunk-queue", "trunk"), ("trunk-queue", "short-queue"), ("trunk", "short-queue")),
+        *(("strained-short", "strained-long"), ("strained-trunk", "strained-short")),
+        *(("trunk-scheduled", "trunk"), ("short-slow", "long-slow"), ("trunk-slow", "short-slow")),
+    )
+    text = SUITE.lstrip("\n") + "".join(
+        f"  - {{run: {{assumption: base, scenario: {run}}}, compared_with: {{assumption: base, scenario: {other}}}}}\n"
+        for run, other in pairs
+    )
+    sets = BATCH_SETS.replace("{kind: constant, seconds: 300}", "{kind: empirical, seconds: [200, 300, 400]}").replace(
+        "600}", "600, author_response_seconds: 100, verification_failure_probability: 0.3}"
+    )
+    out = tmp_path / "out"
+    args = batch_args(tmp_path, out, text, sets, (80_000, 90_000, 90_200, 90_400))
+    scenarios = tmp_path / "scenarios.yaml"
+    once = "replications: 1\n  trace_replications: [0]"
+    scenarios.write_text(scenarios.read_text().replace("replications: 2\n  trace_replications: [1]", once))
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+
+    # Every scenario starts from the same increments, whatever its policy, gate, demand or pipeline.
+    held: dict[str, dict[str, tuple[Any, ...]]] = {}
+    rows = [json.loads(line) for line in (out / "traces.jsonl").open()]
+    traces = {row["scenario"]: row["diagnostics"][1] for row in rows}
+    names = ("author_id", "origin", "ready_at", "abandonment_deadline")
+    pulls = {p["pr_id"]: tuple(p[name] for name in names) for p in rows[0]["diagnostics"][0]["pull_requests"]}
+    assert [ready for _, _, ready, _ in pulls.values()] == [80_000, 90_000, 90_200, 90_400]
+
+    def draws(name: str, purpose: str, probability: float) -> int:
+        """Count the unfavorable draws of an increment before its first favorable one, by the key in the spec."""
+        number = 1
+        while random_stream(7, 0, name, number, purpose).random() < probability:
+            number += 1
+        return number - 1
+
+    strained = ("strained-short", "strained-long", "strained-trunk", "recovering-trunk")
+    for scenario, run in traces.items():
+        work = [(batch, item) for batch in run["batches"] for item in batch["increments"] + batch["abandoned"]]
+        held[scenario] = {item["increment_id"]: tuple(item[name] for name in names) for _, item in work}
+        assert len(work) == len(held[scenario]) == (8 if scenario in strained else 4)
+        assert held[scenario].items() >= pulls.items()
+        reviewed = {item["batch_id"]: item for item in run.get("review_items", ())}
+        ejected = Counter(
+            v["item_id"] for v in run.get("merge_queue", {}).get("visits", ()) if v["outcome"] == "member_failure"
+        )
+        for batch in run["batches"]:
+            members = [item["increment_id"] for item in batch["increments"]]
+            if batch["state"] != "integrated":
+                continue
+            # A batch fails as often as its most often failing increment, and conflicts as often as in any packaging.
+            failures = max(draws(name, "verification", 0.3) for name in members)
+            conflicts = max(draws(name, "integration-conflict", 0.2) for name in members)
+            batch_id = members[0]
+            found = [c for c in run["friction"]["conflicts"] if c["batch_id"] == batch_id]
+            assert len(found) == conflicts
+            if "merge_queue" in run:
+                assert ejected[batch_id] == failures
+            else:
+                assert batch["verification_count"] == 1 + failures + conflicts
+            effort = sum(
+                (200, 300, 400)[int(random_stream(7, 0, name, "review-effort").integers(3))] for name in members
+            )
+            visit = reviewed.get(batch_id)
+            if visit is None:
+                assert batch["active_review_seconds"] == effort * batch["review_visit_count"] > 0
+            elif visit["completed_at"] is not None:
+                assert visit["active_review_seconds"] == effort
+        for name in pulls if scenario.endswith("-slow") else ():
+            failed = sum(name in item["failed_increments"] for item in run["pipeline"]["runs"])
+            assert failed == draws(name, "deployment-failure", 0.3)
+    assert all(held[scenario] == held["strained-trunk"] for scenario in strained)
+    # The first and third increments never fail. The second conflicts once, and the last fails twice.
+    base = sorted(pulls)
+    assert [draws(name, "verification", 0.3) for name in base] == [0, 0, 0, 2]
+    assert [draws(name, "integration-conflict", 0.2) for name in base] == [0, 1, 0, 0]
+    assert held["long"].keys() == pulls.keys() and len(traces["long"]["batches"]) == 2
+
+    report = html.unescape((out / "report.md").read_text())
+    shown = report.split("### Trade-offs of each scenario\n")[1].split("\n#")[0]
+    header, _, *lines = [line for line in shown.splitlines() if line.startswith("|")]
+    columns = [cell.strip() for cell in header.strip("|").split("|")]
+    cells = {
+        (line.split(" | ")[1], scenario): cell.strip().split(" [")[0]
+        for line in lines
+        for scenario, cell in zip(columns[2:], line.strip("| ").split(" | ")[2:], strict=True)
+    }
+    times = ("Ready to integration, median (s)", "Increments open at the end")
+    deployments = (
+        *("Ready to deployment, median (s)", "Integrated increments not in production at the end"),
+        *("Run failure rate", "Time blocked by fix-forward (s)"),
+    )
+    debt = ("Unfinished reviews at the end", "Unreviewed increments at the end", "Debt age, median (s)")
+    costs = (
+        *("Attempts per integrated increment, mean", "Builds started"),
+        "Conflict delay per integrated increment, mean (s)",
+    )
+
+    def column(scenario: str, labels: tuple[str, ...]) -> list[str]:
+        return [cells[label, scenario] for label in labels]
+
+    # Verification takes 600 seconds, rework 100 and a conflict 400. The second increment integrates 1600 seconds
+    # after it was ready, the third 600 and the last, which fails twice, 2000.
+    assert column("trunk", times) == ["1600", "0"]
+    # A blocking review adds 400, 300 and 200 seconds, the first because the conflict needs another one.
+    assert column("short", times) == ["2000", "0"]
+    # One batch closes at 90400, fails twice, is reviewed for 700 seconds, conflicts and repeats both until 94800.
+    assert column("long", times) == ["4600", "0"]
+    # The conflict comes before the build. Builds end at 90800, 91400 and, after two failed ones, 93400.
+    assert column("trunk-queue", times) == ["1400", "0"]
+    # Reviews come before the queue and again after the conflict and each failure. Merges at 91100, 92300 and 93800.
+    assert column("short-queue", times) == ["2300", "0"]
+    # The added increments, ready at 80000, 90200, 90000 and 90400, need one verification each except the first.
+    assert column("strained-trunk", times) == ["600", "0"]
+    for scenario in ("strained-short", "strained-long"):
+        assert column(scenario, times) == ["no value (no_integrated_increments)", "8"]
+        assert column(scenario, debt) == ["no value (no_post_integration_review)"] * 3
+    # Without a reviewer all eight items stay, integrated between 80600 and 92400. After an absence that ends at
+    # noon, 2300 seconds of review clear them.
+    assert column("strained-trunk", debt) == ["8", "8", "82000"]
+    assert column("recovering-trunk", debt) == ["0", "0", "no value (no_review_debt)"]
+    saved = {(r["scenario"], r["metric"]): r for r in json.loads((out / "summary.json").read_text())["rows"]}
+    for scenario, finished in (("strained-trunk", 0), ("recovering-trunk", 8)):
+        for name, count in (("review_debt_start", 2), ("created_items", 6), ("completed_items", finished)):
+            assert saved[scenario, f"post_integration_review.{name}"]["summary"]["median"]["value"] == count
+
+    # Runs take 600 seconds and the last increment fails its first one, which blocks 900.
+    assert column("trunk", deployments) == ["2200", "0", "0.25", "900"]
+    assert column("short", deployments) == ["2600", "0", "0.25", "900"]
+    assert column("long", deployments) == ["6700", "0", "0.5", "900"]
+    # The run at 86400 deploys the first increment. The one at 129600 fails with the other three, until the horizon.
+    assert column("trunk-scheduled", deployments) == ["7000", "3", "0.5", "900"]
+    assert column("trunk-scheduled", times) == column("trunk", times)
+    # Runs of 1200 seconds: the second increment fails twice and the last once, partly in one run.
+    assert column("trunk-slow", deployments) == ["7000", "0", "0.5", "1800"]
+    assert column("short-slow", deployments) == ["7300", "0", "0.5", "1800"]
+    assert column("long-slow", deployments) == ["10000", "0", "0.666667", "1800"]
+    assert column("strained-trunk", deployments) == ["no value (no_pipeline)"] * 4
+
+    # Two, one and three attempts, or four for the whole batch. In the queue, a conflict causes no build.
+    for scenario in ("trunk", "short"):
+        assert column(scenario, costs) == ["2", "no value (no_merge_queue)", "133.333"]
+    assert column("long", costs) == ["4", "no value (no_merge_queue)", "400"]
+    for scenario in ("trunk-queue", "short-queue"):
+        assert column(scenario, costs) == ["1.66667", "5", "133.333"]
+    assert column("baseline", costs)[1:] == ["no value (no_merge_queue)", "no value (no_integration_policy)"]
+    assert "Trunk breakage is not modeled, with or without a merge queue." in shown
+    # Attempts leave out rework that is not modeled, and count something else for a batch in a queue.
+    assert "Rework after a post-integration finding is not modeled" in shown
+    assert "With the gate merge_queue, they are the builds with a result" in shown
+    compared = report.split("### Comparisons with an integration policy\n")[1].split("\n#")[0]
+    assert "Trunk breakage is not modeled, with or without a merge queue." in compared
+    for (run, other), delta in (
+        *((("short", "long"), -2600), (("trunk", "long"), -3000), (("trunk", "short"), -400)),
+        *((("trunk-queue", "trunk"), -200), (("trunk-queue", "short-queue"), -900), (("trunk", "short-queue"), -700)),
+        (("trunk-scheduled", "trunk"), 0),
+    ):
+        measure = "integration.ready_to_integration_median (seconds)"
+        assert f"| base | {run} | base / {other} | {measure} | {delta} [" in compared
+    assert not re.search(r"released|(is|are) safe|superior|winner is", report)
+
+
+def test_a_reversal_between_sets_names_the_input_to_measure(tmp_path: Path) -> None:
+    text = f"""  - name: short
+    integration: &short{SINGLE}  - name: trunk
+    integration: {{<<: *short, policy: direct_to_trunk, review: continuous_post_integration_review,
+      packaging: {{rule: bounded, batch_sizes: [3], max_batch_size: 3, batch_age_seconds: [3000],
+        max_batch_age_seconds: 3000}}}}
+comparisons:
+""" + "".join(
+        f"  - {{run: {{assumption: {name}, scenario: trunk}}, "
+        f"compared_with: {{assumption: {name}, scenario: short}}}}\n"
+        for name in ("base", "slow")
+    )
+    # The batch waits 3000 seconds to close, which takes longer than one short review and less than a long one.
+    slow = BATCH_SETS.split("assumptions:\n")[1].replace("base", "slow").replace("seconds: 300}", "seconds: 9000}")
+    out = tmp_path / "out"
+    result = CliRunner().invoke(app, batch_args(tmp_path, out, text, BATCH_SETS + slow))
+    assert result.exit_code == 0, result.output
+    report = html.unescape((out / "report.md").read_text())
+    directions = report.split("### Direction of comparisons with an integration policy\n")[1].split("\n## ")[0]
+    measure = "integration.ready_to_integration_median (seconds)"
+    assert f"| trunk vs. short | {measure} | base (2 of 2 pairs) | slow (2 of 2 pairs) | - | - |" in directions
+    # Both sets differ in the review effort alone, so that is what to measure.
+    assert (
+        f"- Reversal: trunk vs. short, {measure}: higher under base (2 of 2 pairs) and lower under slow (2 of 2 "
+        "pairs). Measure active_service, which differs between these sets, before relying on either direction."
+    ) in directions
+    assert directions.count("Reversal: ") == 1
+    assert "loops" not in directions and "lost to a limit" not in directions
 
 
 DEPLOY = (

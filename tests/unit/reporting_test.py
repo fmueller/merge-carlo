@@ -877,7 +877,8 @@ def test_report_names_the_extrapolated_run_on_either_side(tmp_path: Path) -> Non
     pair = data["comparisons"][0]
     pair |= {"scenario": "baseline", "compared_with": {"assumption": "low", "scenario": "load"}}
     (tmp_path / "summary.json").write_text(json.dumps(data | {"comparisons": [pair]}))
-    assert "friction curve: low / load (4 of 9 values)." in render_report(tmp_path)
+    compared = render_report(tmp_path).split("### Comparisons with an integration policy\n")[1]
+    assert "friction curve: low / load (4 of 9 values)." in compared
 
 
 def at_deployment_limit(reached: int | None) -> dict[str, Any]:
@@ -951,6 +952,167 @@ def test_report_says_how_many_runs_the_deployment_values_leave_out(tmp_path: Pat
         # Older files count such a run as engine-truncated, and that is still what they mean.
         assert (whole in pipeline) is (reached is None)
         assert ("The column Replications at the deployment limit counts" in pipeline) is (reached is not None)
+
+
+def test_the_whole_trade_off_of_a_scenario_is_in_one_column(tmp_path: Path) -> None:
+    measures = {
+        "Ready to integration, median (s)": "integration.ready_to_integration_median",
+        "Increments open at the end": "integration.open_increments_end",
+        "Ready to deployment, median (s)": "pipeline.ready_to_deployment_median",
+        "Integrated increments not in production at the end": "pipeline.undeployed_increments_end",
+        "Run failure rate": "pipeline.run_failure_rate",
+        "Time blocked by fix-forward (s)": "pipeline.blocked_seconds",
+        "Unfinished reviews at the end": "post_integration_review.review_debt_end",
+        "Unreviewed increments at the end": "post_integration_review.unreviewed_increments_end",
+        "Debt age, median (s)": "post_integration_review.review_debt_age_median",
+        "Increments that bypassed review": "integration.bypassed_increments",
+        "Attempts per integrated increment, mean": "friction.attempts_per_integrated_increment",
+        "Builds started": "merge_queue.builds",
+        "Conflict delay per integrated increment, mean (s)": "friction.conflict_delay_per_integrated_increment",
+    }
+    limited, unrecorded = {"engine_truncated": 2, "deployment_limit_reached": 3}, "null (not_recorded)"
+
+    def shown(*measured: str, bypass: dict[str, float] | None = None, unreviewed: int = 0) -> str:
+        data = at_deployment_limit(3)
+        data["integration_policies"][0] |= {"bypass": bypass}
+        merges = MetricSummary(10, 10, 0, Metric(2 if unreviewed else 0), Metric(0), Metric(unreviewed))
+        data["rows"][-2]["summary"] = TypeAdapter(MetricSummary).dump_python(merges, mode="json")
+        # The pipeline row of the fixture is not one of these measures.
+        for value, metric in enumerate(measures.values(), 100):
+            if metric not in measured:
+                continue
+            reasons = limited if metric.startswith("pipeline.") else {"engine_truncated": 2}
+            lost = sum(reasons.values())
+            stats = MetricSummary(10, 10 - lost, lost, *[Metric(value)] * 3)
+            row = SummaryRow(assumption="low", scenario="load", metric=metric, summary=stats, undefined_reasons=reasons)
+            data["rows"].append(row.model_dump(mode="json"))
+        (tmp_path / "summary.json").write_text(json.dumps(data))
+        report = html.unescape(render_report(tmp_path))
+        return report.split("### Trade-offs of each scenario\n")[1].split("\n## ")[0]
+
+    table = shown(*measures.values(), bypass={"eligible_fraction": 0.5, "audit_fraction": 0}, unreviewed=3)
+    assert "| Trade-off | Measure | baseline | load | more |\n| --- | --- | --- | --- | --- |\n" in table
+    # A run that one limit leaves out is counted beside the value, and a measure that a run lacks is not a zero.
+    for value, (label, metric) in enumerate(measures.items(), 100):
+        lost = ("5 of 10 (deployment_limit_reached: 3, " if metric.startswith("pipeline.") else "2 of 10 (") + (
+            "engine_truncated: 2)"
+        )
+        cell = f"{value} [{value}, {value}]; undefined in {lost}"
+        # A merge without a review is what a pull-request run has in place of a bypassed increment.
+        bypass = label == "Increments that bypassed review"
+        baseline, more = ("0 [0, 0]", "2 [0, 3]") if bypass else (unrecorded, unrecorded)
+        assert f"| {label} | {baseline} | {cell} | {more} |" in table
+    assert "do not mean that it is absent" in table
+    assert "No scenario has a value" not in table
+    # What no scenario has is listed with its reason. Without a bypass, a queue or review after integration, nothing
+    # explains them.
+    plain = shown("merge_queue.builds")
+    assert f"| Queue builds | Builds started | {unrecorded} | 111 [111, 111]" in plain and plain.count("\n| ") == 3
+    assert "No scenario has a value for these measures:\n\n- Ready to integration, median (s): not_recorded\n" in plain
+    for absent in ("bypassed review", "Builds started count every", "Rework after a post-integration finding"):
+        assert absent not in plain
+    # Pull requests can also merge without a review when no batch does.
+    assert "| Increments that bypassed review | 0 [0, 0] | null (not_recorded) | 2 [0, 3] |" in shown(unreviewed=3)
+    # A declared bypass that no run used is a zero worth showing.
+    declared = shown(bypass={"eligible_fraction": 0.5, "audit_fraction": 0})
+    assert "| Increments that bypassed review | 0 [0, 0] | null (not_recorded) | 0 [0, 0] |" in declared
+
+
+def test_directions_of_batch_comparisons_say_what_they_rest_on_and_what_to_measure(tmp_path: Path) -> None:
+    ready, attempts = "integration.ready_to_integration_median", "friction.attempts_per_integrated_increment"
+    deployed, blocked = "pipeline.ready_to_deployment_median", "pipeline.blocked_seconds"
+    delay = "friction.conflict_delay_per_integrated_increment"
+
+    def stats(value: float, defined: int = 10) -> dict[str, Any]:
+        shown = Metric(value) if defined else Metric(None, "no_defined_replications")
+        saved = MetricSummary(10, defined, 10 - defined, *[shown] * 3)
+        return dict(TypeAdapter(MetricSummary).dump_python(saved, mode="json"))
+
+    data = compared({"load": {"high": None, "low": None}}).model_dump(mode="json")
+    for count in data["replication_counts"]:
+        count |= {"unit": "batch", "deployment_limit_reached": 0}
+        if (count["assumption"], count["scenario"]) == ("high", "load"):
+            count |= {"usable": 9, "engine_truncated": 1, "deployment_limit_reached": 6}
+        elif count["scenario"] == "baseline":
+            count["scenario"] = "more"
+    # Seven pairs of the high set reached a limit, but only one of them before its integration was measured.
+    high = {
+        ready: stats(-5, 9),
+        deployed: stats(-5, 3),
+        attempts: stats(0, 9),
+        blocked: stats(0, 0),
+        delay: stats(-1, 9),
+    }
+    low = {ready: stats(4), deployed: stats(3), attempts: stats(2), blocked: stats(0, 0), delay: stats(1)}
+    early = {"engine_truncated": 1}
+    reasons = dict.fromkeys((ready, attempts, delay), early) | {deployed: early | {"deployment_limit_reached": 6}}
+    reasons[blocked] = early | {"deployment_limit_reached": 6, "not_recorded": 3}
+    for pair in data["comparisons"]:
+        pair |= (
+            {"other_measures": high, "undefined_reasons": reasons}
+            if pair["assumption"] == "high"
+            else {"other_measures": low, "undefined_reasons": {blocked: {"not_recorded": 10}}}
+        ) | {"compared_with": {"assumption": pair["assumption"], "scenario": "more"}}
+    # A comparison between two sets has no direction, and must not end the search for the others.
+    across = data["comparisons"][0] | {"compared_with": {"assumption": "low", "scenario": "load"}}
+    data["comparisons"].insert(0, across)
+    load = POLICY | {
+        "pipeline": PIPELINE,
+        "friction": FRICTION | {"conflict_probability": {"smallest": 0.5, "largest": 0.5}},
+    }
+    data |= {"comparison_incomplete": True, "integration_policies": [load, load | {"scenario": "more"}]}
+
+    def directions(loops: dict[str, float] | None) -> str:
+        (tmp_path / "summary.json").write_text(json.dumps(data))
+        resolved = tmp_path / "resolved-scenarios.json"
+        resolved.unlink(missing_ok=True)
+        if loops is not None:
+            sets = [{"name": "low", "loops": dict.fromkeys(loops, 0)}, {"name": "high", "loops": loops}]
+            resolved.write_text(json.dumps({"schema_version": 1, "experiment": {"scenarios": [], "assumptions": sets}}))
+        report = html.unescape(render_report(tmp_path))
+        return report.split("### Direction of comparisons with an integration policy\n")[1].split("\n## ")[0]
+
+    text = directions({"verification_seconds": 9, "first_change_probability": 1, "max_review_visits": 5})
+    full, some = "low (10 of 10 pairs)", "high (9 of 10 pairs, 1 lost to a limit)"
+    few = "high (3 of 10 pairs, 7 lost to a limit)"
+    assert f"| load vs. more | {ready} (seconds) | {full} | {some} | - | - |" in text
+    assert f"| load vs. more | {deployed} (seconds) | {full} | {few} | - | - |" in text
+    assert f"| load vs. more | {delay} (seconds) | {full} | {some} | - | - |" in text
+    # An unchanged median is no reversal.
+    assert f"| load vs. more | {attempts} (attempts) | {full} | - | {some} | - |" in text
+    assert text.count("Reversal: ") == 3
+    # A measure without a value does not disappear.
+    lost = "high (0 of 10 pairs, 7 lost to a limit), low (0 of 10 pairs)"
+    assert f"| load vs. more | {blocked} (seconds) | - | - | - | {lost} |" in text
+    # A safety limit is not something to measure.
+    named = "Measure loops.first_change_probability, loops.verification_seconds, which differ between these sets"
+    assert f"{deployed} (seconds): higher under {full} and lower under {few}. {named}" in text
+    assert "can point another way" in text and "**Higher does not mean better.**" in text
+    assert "Trunk breakage is not modeled: a batch" in text
+    assert "a reason to measure, not a ranking of policies" in text and "sign reversed" not in text
+    # Without the file that has the inputs, the advice stays general.
+    assert "Measure the inputs that differ between these sets, such as active review effort" in directions(None)
+    limits = directions({"max_review_visits": 5})
+    assert "These sets differ only in safety limits. Raise them" in limits and "Measure " not in limits.split("|")[-1]
+
+    # The low set declares the pair the other way round, so its signs count reversed.
+    data["comparisons"] = [
+        pair
+        if pair["assumption"] == "high"
+        else pair | {"scenario": "more", "compared_with": {"assumption": "low", "scenario": "load"}}
+        for pair in data["comparisons"]
+    ]
+    text = directions(None)
+    assert f"| load vs. more | {ready} (seconds) | - | {some}, {full} | - | - |" in text
+    assert "sign reversed" in text and "Reversal: " not in text
+    assert "No measure in this table is higher under one set and lower under another." in text
+
+    # If only one run has a pipeline or conflicts, a limit is not what keeps their measures from a value.
+    smooth = FRICTION | {"conflict_probability": None, "conflict_delay_seconds": None}
+    data["integration_policies"][1] = POLICY | {"scenario": "more", "friction": smooth}
+    text = directions(None)
+    assert attempts in text and not any(name in text for name in (deployed, blocked, delay))
+    assert "sign reversed" in text
 
 
 @pytest.mark.parametrize(

@@ -547,7 +547,7 @@ integrates, afterwards, or not at all:
 | `review: blocking_review` with `bypass` | A batch gets no human review if every increment in it is eligible and none is audited. Every other batch gets a blocking review. | The two pull-request policies; `direct_to_trunk` only with `{eligible_fraction: 1, audit_fraction: 0}` |
 
 [`examples/review-policies.yaml`](../examples/review-policies.yaml) compares them over the same work
-and the same packaging, also with an absence and with added demand.
+and the same packaging, also with an absence, with added demand, and with both while nobody reviews.
 [Its assumptions file](../examples/review-policies-assumptions.yaml) sets the verification time, the
 rework delay and how often a review finds something. All numbers in both files are invented:
 
@@ -594,6 +594,13 @@ comparisons:
   - run: {assumption: base, scenario: trunk-then-review}
     compared_with: {assumption: base, scenario: review-first}
 ```
+
+**Review debt grows in `away-trunk-then-review`.** Both reviewers are away for the last three of four weeks, and
+half as much work arrives on top. Batches still integrate, so each one adds a review that nobody does. In the report,
+`Review after integration` shows the debt at the start and at the end and its age, and `Trade-offs of each scenario` shows
+it beside the time to integration. In `away-review-first`, the same work stays open instead. The absence, like every
+other number in the file, is invented: it makes the effect visible with any model that has weekly arrivals, and says
+nothing about how fast debt grows in your team.
 
 `bypass` stands beside `integration`, as in a scenario of pull requests. **Always set
 `eligible_fraction` in a scenario file.** Without it, only work that an operator labeled is eligible,
