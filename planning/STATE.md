@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-26T09:35:24Z"
+updated_at: "2026-12-26T09:39:40Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,8 +10,7 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
-    - 'T-117-finish-weekly-mutation-run: Needs the maintainer to choose the remedy: split the run, faster tests, a stack depth limit, or a mutmut release.'
-next_action: Resolve blocker on T-117-finish-weekly-mutation-run
+next_action: 'Start task T-081-compare-trunk-based-integration-scenarios-in-saved: Compare trunk-based integration scenarios in saved reports'
 last_verification_result: pass for T-113-keep-integration-results-at-the-deployment-limit at 2026-12-26T09:35:24Z
 relevant_artifacts: []
 continuation_notes:
@@ -37,7 +36,6 @@ continuation_notes:
 - T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.
 - T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.
 - T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.
-- T-117-finish-weekly-mutation-run: Needs the maintainer to choose the remedy: split the run, faster tests, a stack depth limit, or a mutmut release.
 
 ## Last Verification
 
@@ -45,7 +43,7 @@ continuation_notes:
 
 ## Next Action
 
-- Resolve blocker on T-117-finish-weekly-mutation-run
+- Start task T-081-compare-trunk-based-integration-scenarios-in-saved: Compare trunk-based integration scenarios in saved reports
 
 ## Relevant Artifacts
 
@@ -57,8 +55,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 20
+- todo: 22
 - in_progress: 0
 - completed: 95
-- blocked: 4
+- blocked: 3
 - cancelled: 0
