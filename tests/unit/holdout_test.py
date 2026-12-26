@@ -579,6 +579,18 @@ def test_missing_attribution_is_rejected(tmp_path: Path) -> None:
         value.prepare(tmp_path / "out")
 
 
+def test_checks_collected_after_the_cutoff_are_unavailable_to_the_model_not_unrequested(tmp_path: Path) -> None:
+    value = dataset()
+    pr_id = value.data["pull_requests"][0]["id"]
+    ci = {"kind": "ci_observations", "pr_id": pr_id, "status": "not_requested", "reason": None}
+    value.data["collection_status"].append(ci)
+    for collected, stated in (("not_requested", "not_requested"), ("complete", "unavailable")):
+        ci["status"] = collected
+        value.prepare(tmp_path / collected)
+        card = (tmp_path / collected / "model/model-card.md").read_text(encoding="utf-8")
+        assert f'"ci_observations": "{stated}"' in card
+
+
 def test_a_later_draft_cycle_does_not_move_an_arrival(tmp_path: Path) -> None:
     value = dataset()
     value.pull(40, "2026-02-04T00:00:00Z", merged_at="2026-02-13T00:00:00Z")

@@ -166,20 +166,28 @@ class GitHubTransport:
         etag: str | None = None,
         last_modified: str | None = None,
         single: bool = False,
+        records_key: str | None = None,
         stamp: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> Collection:
         """Fetch a JSON object-array collection, following Link rel=next.
 
         Conditional headers apply only to the initial resource. `not_modified`
         is unavailable, never a falsely complete empty collection. Validators
-        are returned only for a single-page complete response. `stamp` is the
-        clock behind `Collection.requested_at`.
+        are returned only for a single-page complete response. `records_key` names
+        the list in a response that wraps it in an object. `stamp` is the clock
+        behind `Collection.requested_at`.
         """
         with self._lock, _private_diagnostics():
-            return self._collect(path, etag, last_modified, single, stamp)
+            return self._collect(path, etag, last_modified, single, records_key, stamp)
 
     def _collect(
-        self, path: str, etag: str | None, last_modified: str | None, single: bool, stamp: Callable[[], datetime]
+        self,
+        path: str,
+        etag: str | None,
+        last_modified: str | None,
+        single: bool,
+        records_key: str | None,
+        stamp: Callable[[], datetime],
     ) -> Collection:
         records: list[dict[str, object]] = []
         requested_at: list[datetime] = []
@@ -274,6 +282,8 @@ class GitHubTransport:
                         if not isinstance(data, dict):
                             return failed("invalid_payload")
                         data = [data]
+                    if records_key is not None:
+                        data = data.get(records_key) if isinstance(data, dict) else None
                     if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
                         return failed("invalid_payload")
                     room = self.limits.max_records - len(records)

@@ -14,7 +14,7 @@ Last updated: 2026-10-31 (T-067 first PyPI release, v0.1.1, published and verifi
 | M1 | Domain contracts, duty calendars and deterministic FIFO engine | Complete |
 | M2 | Keyed randomness, revisions, abandonment, demand/capacity scenarios and bypass | Complete |
 | M3 | Replication runner, metrics, artifacts, report and synthetic demo | Complete; persisted simulate/report CLI added |
-| M4 | Read-only transport/store, cohort collection, attribution and inspection | Implemented; optional CI enrichment deferred to v0.2.0 |
+| M4 | Read-only transport/store, cohort collection, attribution and inspection | Implemented; optional CI checks added after v0.1.1 |
 | M5 | Frozen features, provenance-tagged calibration and descriptive validation/benchmark | Complete through Python APIs and offline calibration and validation CLIs |
 | M6 | Schemas, release evidence, performance benchmark, weekly mutation checks and publishing | Complete; v0.1.1 published and verified on PyPI |
 
@@ -180,8 +180,8 @@ Open work, tracked against the active v0.2.0 spec unless noted, includes:
 
 - T-102 mutation testing of decorated functions such as `@property` methods and
   Pydantic validators, which waits for a mutmut release.
-- T-020 optional CI enrichment. v0.1.0 collection does not gather check-run or
-  commit-status observations, so CI-derived estimates are unavailable.
+- T-077 and T-082 collection of merge-queue, trunk and deployment history. Optional CI
+  checks cover pull-request heads only, and no parameter is calibrated from them.
 - T-036 Taskrail reopening support. Taskrail 0.4.0 can unblock blocked tasks
   but cannot reopen completed work; completed T-028/T-029 history is preserved,
   with preparation and publication tracked separately in T-063/T-064.

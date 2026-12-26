@@ -62,9 +62,9 @@ event is stored as `converted_to_draft`; datasets collected with version 0.1.1 o
 earlier lack it. A `review_dismissed` event keeps the ID and original state of the
 dismissed review, but not the dismissal message; repeat the command with `--resume` to add
 them to an older dataset. A state or ID that merge-carlo does not support is [stored as
-unknown](feature-builder.md#dismissed-reviews) and counted. CI is explicitly
-`not_requested`; derived attribution features are computed locally. Any other malformed
-record, or two conflicting snapshots of one record, makes the collection
+unknown](feature-builder.md#dismissed-reviews) and counted. CI is
+`not_requested` unless you [ask for it](#ci-checks); derived attribution features are
+computed locally. Any other malformed record, or two conflicting snapshots of one record, makes the collection
 [incomplete](#when-a-collection-is-incomplete); newer PR `updated_at` values supersede
 older ones.
 Collection is not a point-in-time transaction on GitHub: concurrent changes or
@@ -74,11 +74,11 @@ deletions can still prevent reconstructing an exact historical repository state.
 `--max-payload-bytes` configure the bounded transport. Budgets apply per
 collection (payload bytes per page), not to the whole extraction. A limit or
 failed child collection cannot become empty complete history. Exit codes are
-0 for complete requested collections, 3 for incomplete/source data or access
-failure, and 2 for invalid input.
+0 for complete core collections, 3 for incomplete core data or a source or access
+failure, and 2 for invalid input. Missing [CI checks](#ci-checks) do not change the code.
 
 A first extraction writes an incomplete manifest before enumerating PRs. Final
-replacement is transactional; an interruption preserves that partial marker or
+replacement is transactional; an interruption before it preserves that partial marker or
 the prior extraction. Resume replaces observations and children rather than
 appending duplicates or reusing a saved page offset.
 
@@ -94,6 +94,62 @@ export.
 Snapshot observation time affects semantic hashes; identical observations at the
 same observation time hash independently of page order. Resume at a later time
 can legitimately change the content hash even if the API fields do not change.
+
+## CI checks
+
+Add `--ci-checks` to also read the check runs and commit statuses of each pull request's
+head commit:
+
+```bash
+uv run merge-carlo collect --repo OWNER/REPO \
+  --start 2026-01-01T00:00:00Z --end 2026-02-01T00:00:00Z \
+  --out out/cohort --workspace /private/path/merge-carlo-key --ci-checks
+```
+
+This takes two more requests per pull request, or more for long lists, sent after all other
+data. Only the head commit in the stored pull request is read, not earlier commits, merge
+groups or trunk. If you stop a first collection during these requests, the other data is
+already saved, and CI is `unavailable` with the reason `interrupted`.
+
+`--resume` replaces the whole dataset, so repeat `--ci-checks` with it. Without the option,
+the stored checks are removed. With it, they stay with the rest of the earlier dataset
+until the new run ends, so stopping that run keeps nothing new. They are then replaced even
+if GitHub denied the new request or no longer has them. Copy the dataset first if you need
+them.
+
+CI is optional. If GitHub denies it, the rest of the dataset is still complete, the exit
+code is 0, and a message says how many pull requests are affected and why:
+
+- `complete`: both requests succeeded, even if they found nothing.
+- `partial`: some checks may be missing, for example because a limit was reached. Those
+  that arrived are stored.
+- `unavailable`: a request was refused or failed and no check was found, or the stored
+  pull request has no head commit.
+
+Only `complete` collections reach the [CI
+observations](feature-builder.md#ci-observations) of the feature builder.
+
+For a private repository, check runs need a token with read access to checks, or a classic
+token with the `repo` scope. Commit statuses need read access to commit statuses. A token
+can have one without the other, and a fine-grained personal token may not offer access to
+checks. To add checks later, use a token with the missing access and repeat the command
+with `--resume --ci-checks`.
+
+What the stored checks can and cannot show:
+
+- **No check is not a passed check.** GitHub deletes checks and statuses after a [retention
+  period](https://docs.github.com/en/organizations/managing-organization-settings/configuring-the-retention-period-for-github-actions-artifacts-and-logs-in-your-organization),
+  by default 90 days since October 2026. `collect` and `inspect` count the pull requests
+  without any check and call their result unknown.
+- **A success may not be the first attempt.** Reruns that GitHub still returns are stored
+  separately. GitHub does not number them, so the attempt is stored as unknown.
+- **A commit status has no runtime.** GitHub states only when it was reported.
+- If a commit has more than 1,000 check suites, GitHub returns check runs of the latest
+  1,000 only and `collect` does not notice.
+
+`inspect`, `calibrate` and `prepare-validation` refuse a dataset of more than 1,000,000
+records, and checks count. If yours is refused, collect without `--ci-checks` or a shorter
+interval.
 
 ## When a collection is incomplete
 

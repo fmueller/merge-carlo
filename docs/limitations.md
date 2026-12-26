@@ -15,7 +15,9 @@ through a Python API and the offline `calibrate` command. Persisted
 without validating it; `prepare-validation` calibrates for a held-out split.
 Enumeration is not a point-in-time GitHub transaction; later
 snapshots cannot establish earlier draft, size or review state. The conservative
-historical reader excludes such snapshots. Optional CI is not requested.
+historical reader excludes such snapshots. [Optional CI checks](cohort-collection.md#ci-checks) cover only the last known
+head commit. They show neither which attempt a result came from nor whether GitHub
+deleted earlier checks, so they give no first-attempt failure rate.
 The store persists extraction manifests and allowlisted observations with
 workspace-scoped actor pseudonyms. API-version metadata accompanies every
 transport result for the extraction writer. Raw responses must not be

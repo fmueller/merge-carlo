@@ -14,6 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from merge_carlo import store as store_module
+from merge_carlo.inspection import InspectionError, read_dataset
 from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey
 
 pytestmark = pytest.mark.unit
@@ -56,7 +57,7 @@ def test_migration_reopen_foreign_keys_and_future_version(tmp_path: Path, key: W
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
-        db.execute("INSERT INTO schema_migrations VALUES (2)")
+        db.execute("INSERT INTO schema_migrations VALUES (3)")
     with pytest.raises(StoreError, match="unsupported schema"):
         ProjectedStore(path, key)
 
@@ -425,3 +426,88 @@ def test_duplicate_batches_and_empty_orphans_are_not_complete(tmp_path: Path, ke
             store.save(manifest(), [Batch("reviews", [], pr_id=7)])
         with pytest.raises(StoreError, match="^extraction not found$"):
             store.export(manifest().id)
+
+
+def ci_record(**fields: object) -> dict[str, object]:
+    return {
+        "id": 13,
+        "source": "check_run",
+        "scope": "pull_request_head",
+        "head_sha": "a" * 40,
+        "status": "completed",
+        "conclusion": "success",
+        "observed_at": STAMP,
+        **fields,
+    }
+
+
+def test_older_ci_rows_keep_their_hash_when_a_new_record_upgrades_the_file(tmp_path: Path, key: WorkspaceKey) -> None:
+    path = tmp_path / "store.sqlite"
+    head = {"sha": "a" * 40}
+    old = [
+        {
+            "id": 13,
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": STAMP,
+            "completed_at": STAMP,
+            "head_sha": "a" * 40,
+        },
+        {"id": 14, "status": "queued"},
+    ]
+    # Computed for the same rows by the last commit before the source and scope existed.
+    before = "cd5e9f8409d1a08047ca1786a58506f92aa816ffef688bbfee3ddcdc21e513a2"
+    with ProjectedStore(path, key) as store:
+        store.save(
+            manifest(),
+            [Batch("pull_requests", [{**pull(), "user": None, "head": head}]), Batch("ci_observations", old, pr_id=7)],
+        )
+        # The upgrade is part of the save, so one that fails later leaves the file as it was.
+        orphan = Batch("reviews", [], pr_id=99)
+        with pytest.raises(StoreError, match="cannot save"):
+            store.save(manifest(2), [Batch("ci_observations", [ci_record(scope="trunk")]), orphan])
+        assert (store.schema_version, store.content_hash(manifest().id)) == (1, before)
+        store.save(manifest(2), [Batch("pull_requests", [pull()]), Batch("ci_observations", [ci_record()], pr_id=7)])
+    with ProjectedStore(path, key, existing_only=True) as store:
+        assert (store.schema_version, store.content_hash(manifest().id)) == (2, before)
+        store.save(manifest(2), [Batch("pull_requests", [pull(8)])])
+        assert store.export(manifest(2).id)["ci_observations"] == []
+    assert read_dataset(path, manifest().id, content_hash=True)["dataset_content_hash"] == before
+
+
+def test_one_check_stays_separate_by_source_and_scope_and_needs_a_parent_only_as_a_head_check(
+    tmp_path: Path, key: WorkspaceKey
+) -> None:
+    path = tmp_path / "store.sqlite"
+    # A merge queue moves trunk to the commit of the group, so one check run can belong to both scopes.
+    parentless = [ci_record(scope="merge_group"), ci_record(scope="trunk"), ci_record(scope="trunk", id=14, attempt=2)]
+    head = [ci_record(), ci_record(source="commit_status", conclusion="error", created_at=STAMP)]
+    head.append(ci_record(scope="merge_group"))
+    with ProjectedStore(path, key) as store:
+        store.save(
+            manifest(),
+            [
+                Batch("pull_requests", [pull()]),
+                Batch("ci_observations", head, pr_id=7),
+                Batch("ci_observations", parentless),
+            ],
+        )
+        stored = cast(list[dict[str, object]], store.export(manifest().id)["ci_observations"])
+        assert sorted(
+            (str(row["pr_id"]), row["scope"], row["source"], row["id"], row["attempt"]) for row in stored
+        ) == [
+            ("7", "merge_group", "check_run", 13, None),
+            ("7", "pull_request_head", "check_run", 13, None),
+            ("7", "pull_request_head", "commit_status", 13, None),
+            ("None", "merge_group", "check_run", 13, None),
+            ("None", "trunk", "check_run", 13, None),
+            ("None", "trunk", "check_run", 14, 2),
+        ]
+        for bad in (ci_record(), {"id": 13, "status": "queued"}, ci_record(scope="trunk", head_sha=None)):
+            with pytest.raises(StoreError):
+                store.save(manifest(), [Batch("ci_observations", [bad])])
+    assert len(cast(list[object], read_dataset(path)["ci_observations"])) == 6
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE ci_observations SET pr_id = NULL")
+    with pytest.raises(InspectionError, match="invalid dataset"):
+        read_dataset(path)

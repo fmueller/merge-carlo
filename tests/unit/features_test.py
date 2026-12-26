@@ -217,6 +217,40 @@ def test_hand_computed_features_and_labels() -> None:
     assert result.ci_observations[0].runtime == timedelta(minutes=10)
 
 
+def test_a_green_snapshot_is_no_first_attempt_and_only_known_head_checks_count() -> None:
+    data = fixture()
+    observed = {"pr_id": 1, "status": "completed", "conclusion": "success", "head_sha": "a" * 40, "attempt": None}
+    observed.update(scope="pull_request_head", source="check_run", observed_at=CUTOFF.isoformat())
+    run = {**observed, "id": 50, "started_at": "2026-01-05T10:00:00Z", "completed_at": "2026-01-05T10:05:00Z"}
+    status = {**observed, "id": 50, "source": "commit_status", "created_at": CUTOFF.isoformat()}
+    data["ci_observations"] = [
+        status,
+        run,
+        {**status, "id": 51, "status": "pending", "conclusion": None},
+        {**run, "id": 52, "observed_at": "2026-01-15T00:00:01Z"},
+        {**run, "id": 53, "scope": "trunk", "pr_id": None},
+        {**run, "id": 54, "scope": "merge_group"},
+    ]
+
+    result = build(data)
+
+    assert [(row.source, row.observation_id, row.attempt, row.runtime) for row in result.ci_observations] == [
+        ("check_run", 50, None, timedelta(minutes=5)),
+        ("commit_status", 50, None, None),
+    ]
+    assert result.ci_observations[1].completed_at == CUTOFF
+    assert result.ci_coverage == (2, 2)
+
+    statuses = data["collection_status"]
+    assert isinstance(statuses, list)
+    for row in statuses:
+        if row["kind"] == "ci_observations":
+            row.update(status="partial", reason="permission")
+    disabled = build(data)
+    assert (disabled.ci_observations, disabled.ci_coverage) == ((), (0, 0))
+    assert disabled.pull_requests == result.pull_requests
+
+
 def test_late_snapshots_are_rebuilt_from_dated_history_only() -> None:
     data = fixture()
     pulls, reviews, events = data["pull_requests"], data["reviews"], data["lifecycle_events"]

@@ -155,8 +155,16 @@ still reach the result; see [split semantics](validation.md#split-semantics).
 
 ## CI observations
 
-Optional CI observations are counted only when completed by the cutoff. A
-feature is emitted only when its SHA matches the PR head snapshot known by the
-cutoff, and runtime is absent when no valid start time exists. `ci_coverage` is
-the `(validly_attributed, observed)` count. CI collection remains optional and
-is implemented separately from this feature boundary.
+[Optional CI checks](cohort-collection.md#ci-checks) are counted only when their collection
+is complete, and when they finished and were observed by the cutoff. A check without an
+observation time comes from an older dataset and needs only to have finished. Checks on
+merge groups and trunk are left out. A feature is emitted only when its SHA matches the PR
+head snapshot known by the cutoff. `ci_coverage` is the `(validly_attributed, observed)`
+count. A [rebuilt history](#datasets-collected-after-the-cutoff) has no CI
+observations, so `prepare-validation` states CI as `unavailable` even if `collect` read it.
+
+Each check stays a separate observation with its source and attempt. Runtime is absent
+without a valid start time, so a commit status never has one, and its `completed_at` is the
+time it was reported. An attempt of `None` is unknown: a success may follow failures that
+nobody recorded, so these observations give no first-attempt failure probability.
+Calibration does not use them for any parameter.

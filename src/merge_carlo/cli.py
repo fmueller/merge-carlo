@@ -16,6 +16,8 @@ from merge_carlo.attribution import AttributionConfig
 from merge_carlo.calibration import calibrate_model, write_calibration
 from merge_carlo.cohort import SourceError, collect_cohort
 from merge_carlo.completeness import (
+    ci_summary,
+    describe_ci,
     describe_incomplete,
     describe_unknown_dismissals,
     dismissal_counts,
@@ -181,6 +183,9 @@ def collect(
         typer.Option(help="Local YAML with readiness policy and explicit actor-origin declarations."),
     ] = None,
     resume: Annotated[bool, typer.Option(help="Reconcile the existing extraction from page one.")] = False,
+    ci_checks: Annotated[
+        bool, typer.Option("--ci-checks", help="Also request check runs and commit statuses of pull-request heads.")
+    ] = False,
     api_version: Annotated[str, typer.Option(help="GitHub REST API version.")] = "2022-11-28",
     max_pages: Annotated[int, typer.Option(min=1, help="Page budget per collection.")] = 100,
     max_requests: Annotated[int, typer.Option(min=1, help="Request budget per collection.")] = 1000,
@@ -227,6 +232,7 @@ def collect(
                         analysis_end,
                         resume=resume,
                         attribution=attribution,
+                        ci=ci_checks,
                     )
                     data = store.export(manifest.id)
                 finally:
@@ -244,7 +250,11 @@ def collect(
         raise typer.Exit(code=2) from None
     incomplete = describe_incomplete(incomplete_collections(data))
     exit_code = 3 if incomplete else 0
-    for line in [*(incomplete or ["Collection complete."]), *describe_unknown_dismissals(dismissal_counts(data))]:
+    for line in [
+        *(incomplete or ["Collection complete."]),
+        *describe_ci(ci_summary(data)),
+        *describe_unknown_dismissals(dismissal_counts(data)),
+    ]:
         _emit(ctx, line, exit_code, err=False)
     if exit_code:
         raise typer.Exit(code=exit_code)
@@ -271,7 +281,8 @@ def inspect(
     _emit(ctx, f"Dataset inspection: {out / 'report.md'}")
     _emit(ctx, f"Dataset content hash: {inspected['dataset_content_hash']}")
     incomplete = describe_incomplete(cast(dict[str, object], inspected["incomplete_collections"]))
-    for line in [*incomplete, *describe_unknown_dismissals(cast(dict[str, int], inspected["dismissals"]))]:
+    ci = describe_ci(cast(dict[str, object], inspected["ci_checks"]))
+    for line in [*incomplete, *ci, *describe_unknown_dismissals(cast(dict[str, int], inspected["dismissals"]))]:
         _emit(ctx, line)
 
 

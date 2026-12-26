@@ -11,8 +11,17 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from merge_carlo.completeness import describe_incomplete, dismissal_counts, incomplete_collections
+from merge_carlo.completeness import (
+    ci_summary,
+    describe_ci,
+    describe_incomplete,
+    dismissal_counts,
+    incomplete_collections,
+)
 from merge_carlo.store import (
+    SUPPORTED_VERSIONS,
+    CIScope,
+    CISource,
     Count,
     DismissedState,
     Identifier,
@@ -133,12 +142,18 @@ class _StoredCI(_StoredModel):
             "action_required",
             "stale",
             "startup_failure",
+            "error",
         ]
         | None
     ) = None
     started_at: AwareDatetime | None = None
     completed_at: AwareDatetime | None = None
     head_sha: Sha | None = None
+    source: CISource | None = None
+    scope: CIScope | None = None
+    attempt: Identifier | None = None
+    created_at: AwareDatetime | None = None
+    observed_at: AwareDatetime | None = None
 
 
 class _StoredFeature(_StoredModel):
@@ -172,7 +187,7 @@ class _StoredStatus(_StoredModel):
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
-        if (self.kind == "pull_requests") != (self.pr_id is None):
+        if self.kind != "ci_observations" and (self.kind == "pull_requests") != (self.pr_id is None):
             raise ValueError("invalid collection parent")
         if self.status in ("complete", "not_requested") and self.reason is not None:
             raise ValueError("invalid collection reason")
@@ -209,7 +224,8 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
         db = _connect(path.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             db.execute("BEGIN")
-            if db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall() != [(1,)]:
+            versions = db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
+            if versions not in SUPPORTED_VERSIONS:
                 raise InspectionError("unsupported dataset schema")
             page_count = cast(int, db.execute("PRAGMA page_count").fetchone()[0])
             page_size = cast(int, db.execute("PRAGMA page_size").fetchone()[0])
@@ -250,7 +266,8 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
                 validated = []
                 for row in records:
                     payload = _STORED_MODELS[family].model_validate_json(row[-1]).model_dump(mode="json")
-                    if payload["id"] != row[-2] or type(row[0]) is not int:
+                    parentless = row[0] is None and payload.get("scope") in ("merge_group", "trunk")
+                    if payload["id"] != row[-2] or not (parentless or type(row[0]) is int):
                         raise InspectionError("invalid dataset")
                     validated.append({**({} if family == "pull_requests" else {"pr_id": row[0]}), **payload})
                 result[family] = validated
@@ -350,18 +367,25 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
     eligible = sum(bool(row["fit_eligible"]) for row in features)
     excluded = len(features) - eligible
     incomplete = incomplete_collections(data)
+    ci = ci_summary(data)
     limitations = [
         "Snapshot reconciliation is not a point-in-time GitHub transaction.",
         "GitHub activity Events are not used as an archive; only allowlisted issue lifecycle events are retained.",
         "Unknown readiness is excluded from ready-based calibration rather than replaced with zero draft time.",
     ]
-    if incomplete["total"]:
+    if incomplete["total"] or ci["incomplete"]:
         limitations.append(
             "Partial and unavailable endpoint collections are incomplete evidence and must not be interpreted as "
             "empty, complete history."
         )
     if any(row["status"] == "not_requested" for row in statuses):
         limitations.append("Not-requested endpoint collections provide no evidence for that collection family.")
+
+    if ci["requested"]:
+        limitations.append(
+            "CI checks do not show which result came from a first attempt: GitHub numbers no attempt and may have "
+            "deleted earlier ones. A commit status has no start or completion time, so it counts as missing both."
+        )
 
     return {
         "schema_version": 1,
@@ -379,6 +403,7 @@ def inspect_dataset(path: Path, extraction: UUID | None = None) -> dict[str, obj
         },
         "endpoint_coverage": endpoint_coverage,
         "incomplete_collections": incomplete,
+        "ci_checks": ci,
         "dismissals": dismissal_counts(data),
         "readiness_basis": _distribution(features, "readiness_basis"),
         "origin_attribution": _distribution(features, "origin"),
@@ -438,6 +463,9 @@ def render_inspection(report: dict[str, object]) -> str:
     if incomplete:
         lines.extend(["", "## Incomplete collections", ""])
         lines.extend(line if line.startswith("- ") else f"- {line}" for line in incomplete)
+    ci = describe_ci(cast(dict[str, object], report["ci_checks"]))
+    if ci:
+        lines.extend(["", "## Optional CI checks", "", *(f"- {line}" for line in ci)])
     dismissals = cast(dict[str, int], report["dismissals"])
     if dismissals["stored"]:
         lines.extend(
