@@ -1,5 +1,6 @@
 """Fixed artifact fixture: rendering is independent of simulation."""
 
+import html
 import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from merge_carlo.reporting import (
+    COMPARED_MEASURES,
     Comparison,
     Evidence,
     MergeQueueSettings,
@@ -668,7 +670,12 @@ def test_report_shows_each_measure_under_its_label(
     values = {metric: 100 + index for index, metric in enumerate(dict.fromkeys(columns.values()))}
     rows = [
         SummaryRow(
-            assumption="low", scenario="load", metric=metric, summary=MetricSummary(10, 8, 2, *[Metric(value)] * 3)
+            assumption="low",
+            scenario="load",
+            metric=metric,
+            summary=MetricSummary(10, 8, 2, *[Metric(value)] * 3),
+            # One reason for some of the runs, which must not hide the value of the others.
+            undefined_reasons={"engine_truncated": 2},
         ).model_dump(mode="json")
         for metric, value in values.items()
     ]
@@ -681,6 +688,188 @@ def test_report_shows_each_measure_under_its_label(
     assert {label.removesuffix(" |"): cell.split(" [")[0] for label, cell in shown.items()} == {
         label: str(values[metric]) for label, metric in columns.items()
     }
+
+
+def mixed(
+    policy: Mapping[str, object],
+    *,
+    unreviewed: float = 0,
+    limitations: tuple[str, ...] = ("only_declared_comparisons",),
+) -> dict[str, Any]:
+    """Return a bundle in which `load` integrates batches and `more` merges pull requests, each against the baseline."""
+    data = batched(policy)
+    data["replication_counts"].append(data["replication_counts"][0] | {"scenario": "more"})
+    pair = data["comparisons"][0] | {
+        "compared_with": {"assumption": "low", "scenario": "baseline"},
+        "other_measures": dict.fromkeys(COMPARED_MEASURES, data["comparisons"][0]["absolute"]),
+    }
+    merges = MetricSummary(10, 10, 0, Metric(0), Metric(0), Metric(unreviewed))
+    row = SummaryRow(assumption="low", scenario="baseline", metric="all_work.unreviewed_merges", summary=merges)
+    saved = row.model_dump(mode="json")
+    return data | {
+        "comparisons": [pair, pair | {"scenario": "more"}],
+        "limitations": list(limitations),
+        "rows": [*data["rows"], saved, saved | {"scenario": "more"}],
+    }
+
+
+BATCHES_ELSEWHERE = "Comparisons with a run that has an integration policy are left out"
+
+
+@pytest.mark.parametrize("limitations", [(), ("only_declared_comparisons",)])
+def test_tables_of_pull_requests_leave_out_batches_and_say_where_they_are(
+    tmp_path: Path, limitations: tuple[str, ...]
+) -> None:
+    settings = POLICY | {"friction": FRICTION | {"conflict_probability": {"smallest": 0, "largest": 0}}}
+    # The only queue holds batches, and the first scenario has a pipeline.
+    data = mixed(settings | {"gate": "merge_queue", "pipeline": PIPELINE}, limitations=limitations) | QUEUE
+    (tmp_path / "summary.json").write_text(json.dumps(data))
+    report = html.unescape(render_report(tmp_path))
+    assert "The first tables cover pull requests" in report
+    robustness = report.split("\n## Uncertainty and robustness")[1].split("\n## ")[0]
+    merges, rest = robustness.split("\n### Comparisons with an integration policy\n")
+    batches, backlog = rest.split("Backlog threshold exceedance")
+    ratio = backlog.split("\n### Merge difference per added arrival\n")[1]
+    for table in (merges, ratio):
+        assert BATCHES_ELSEWHERE in table
+        assert "| low | more |" in table and "| low | load |" not in table
+    assert "Only the declared comparisons are shown" not in report
+    assert "| low | load |" in batches and "| low | more |" not in batches
+    assert "- low / load" not in backlog and "The next list leaves out runs with an integration policy" in batches
+    for group in ("integration.", "friction.", "pipeline.", "merge_queue."):
+        assert group not in merges
+    # What only a queue of pull requests makes true.
+    assert "the time after the first review start also includes the time in that queue" not in report
+    assert "attempts are the checks outside the queue" not in report
+    # What a batch does only without a queue.
+    assert "With the gate direct_verification, an attempt without a failing increment can flake." in report
+    assert "through the same checks" not in report
+
+
+@pytest.mark.parametrize(
+    "reasons,cell,delta",
+    [
+        ({"no_merges": 2}, "5 [5, 5]; 8/10 defined", "5 [5, 5]; 8/10 defined"),
+        ({"no_merges": 10}, "no value (no_merges); 0/10 defined", "no value; 0/10 defined"),
+        ({"no_merges": 7, "engine_truncated": 3}, *["null [null, null]; 0/10 defined"] * 2),
+    ],
+)
+def test_only_a_value_that_every_run_lacks_for_one_reason_is_put_in_words(
+    tmp_path: Path, reasons: dict[str, int], cell: str, delta: str
+) -> None:
+    data, missing = mixed(POLICY), sum(reasons.values())
+    value = Metric(5) if missing < 10 else Metric(None, "no_defined_replications")
+    stats, metric = MetricSummary(10, 10 - missing, missing, value, value, value), "all_work.merge_latency_median"
+    row = SummaryRow(assumption="low", scenario="more", metric=metric, summary=stats, undefined_reasons=reasons)
+    data["rows"].append(row.model_dump(mode="json"))
+    pair, arrivals = data["comparisons"][1], "all_work.arrivals"
+    measures = pair["other_measures"] | {arrivals: data["rows"][-1]["summary"]}
+    data["comparisons"][1] = pair | {"other_measures": measures, "undefined_reasons": {arrivals: reasons}}
+    (tmp_path / "summary.json").write_text(json.dumps(data))
+    report = html.unescape(render_report(tmp_path))
+    assert f"| low | more | {metric} | {cell} |" in report
+    assert f"| low | more | low / baseline | all_work.arrivals (count) | {delta} | " in report
+    assert f"| low | more | low / baseline | no value; 0/10 defined | {delta} | null (not_recorded) | " in report
+
+
+@pytest.mark.parametrize("limitations", [(), ("only_declared_comparisons",)])
+@pytest.mark.parametrize(
+    "truncated,relative,reasons",
+    [
+        (0, "no value; 0/10 defined", "relative delta: zero_baseline: 10"),
+        # The relative delta then lacks its value for two reasons.
+        (2, "null [null, null]; 0/10 defined", "engine_truncated: 2, relative delta: zero_baseline: 8"),
+    ],
+)
+def test_a_baseline_without_merges_gives_the_reason_beside_each_missing_value(
+    tmp_path: Path, limitations: tuple[str, ...], truncated: int, relative: str, reasons: str
+) -> None:
+    data, defined = mixed(POLICY, limitations=limitations), 10 - truncated
+    lacking = MetricSummary(10, 0, 10, *[Metric(None, "no_defined_replications")] * 3)
+    clock = SummaryRow(
+        assumption="low",
+        scenario="more",
+        metric="all_work.ready_to_merge_median",
+        summary=lacking,
+        undefined_reasons={"no_merges": 10},
+    ).model_dump(mode="json")
+    data["rows"].append(clock)
+    pair = Comparison(
+        assumption="low",
+        scenario="more",
+        absolute=MetricSummary(10, defined, truncated, *[Metric(0)] * 3),
+        relative=lacking,
+        more_merges=Probability(successes=0, trials=defined, estimate=Metric(0), low=0, high=0.3),
+        undefined_reasons={"all_work.merges": {"engine_truncated": truncated}} if truncated else {},
+    )
+    data["comparisons"][1] = pair.model_dump(mode="json")
+    (tmp_path / "summary.json").write_text(json.dumps(data))
+    report = html.unescape(render_report(tmp_path))
+    assert "the cell says no value, which is not a zero" in report
+    lines = report.splitlines()
+    at = next(index for index, line in enumerate(lines) if f"| 0/{defined}; 0 [95% Wilson" in line)
+    header, rule, merges = lines[at - 2 : at + 1]
+    assert header.endswith("| Undefined pairs |") and header.count("|") == rule.count("|") == merges.count("|")
+    assert f"| 0 [0, 0]; {defined}/10 defined | {relative} |" in merges and merges.endswith(f"| {reasons} |")
+    assert "| low | more | all_work | Ready to merge, with bypassed merges | no value (no_merges) |" in report
+
+
+def test_a_report_without_batch_comparisons_leaves_none_out(tmp_path: Path) -> None:
+    data = mixed(POLICY)
+    (tmp_path / "summary.json").write_text(json.dumps(data | {"comparisons": data["comparisons"][1:]}))
+    report = render_report(tmp_path)
+    assert BATCHES_ELSEWHERE not in report and "Only the declared comparisons are shown" in report
+    # No reason stands beside a value that is defined, or for a relative delta that lacks nothing more.
+    assert "baseline: 0" not in html.unescape(report)
+
+
+def test_comparisons_say_which_rules_favor_batches_and_queues(tmp_path: Path) -> None:
+    def compared_with(policy: dict[str, Any], other: dict[str, Any] | None = None, unreviewed: float = 0) -> str:
+        data = mixed(policy, unreviewed=unreviewed)
+        data["comparisons"].pop()
+        policies = [policy]
+        if other is not None:
+            data["replication_counts"][2]["unit"] = "batch"
+            data["comparisons"][0]["compared_with"]["scenario"] = "more"
+            policies.append(other | {"scenario": "more"})
+        queues = [
+            QUEUE["merge_queues"][0] | {"scenario": p["scenario"]} for p in policies if p["gate"] == "merge_queue"
+        ]
+        data |= {"integration_policies": policies, "merge_queues": queues}
+        (tmp_path / "summary.json").write_text(json.dumps(data))
+        report = html.unescape(render_report(tmp_path))
+        return report.split("### Comparisons with an integration policy\n")[1].split("Backlog threshold")[0]
+
+    kept, verified = "A batch keeps a passed verification", "do not mean fewer failures"
+    unreviewed = "In low / baseline, pull requests also merge without a review"
+    direct: dict[str, Any] = POLICY | {"friction": FRICTION | {"conflict_probability": {"smallest": 0, "largest": 0}}}
+    queued = direct | {"gate": "merge_queue"}
+    after = {"review": "continuous_post_integration_review"}
+    # A pull request draws its verification again; another batch does not.
+    assert kept in compared_with(POLICY) and kept not in compared_with(POLICY, POLICY)
+    # Without friction, a queue or a second assumption set, nothing explains them.
+    plain = compared_with(POLICY, POLICY)
+    for absent in ("Attempts per integrated", "Queue times", "A comparison between assumption sets", "friction."):
+        assert absent not in plain
+    # A blocking review can request changes, which only a run without a queue verifies again at once.
+    assert verified in compared_with(queued, direct) and verified in compared_with(direct, queued)
+    assert verified in compared_with(queued)
+    assert verified not in compared_with(queued, direct | after)
+    # A conflict also verifies a batch again, whenever its review comes.
+    conflicts = {"friction": FRICTION | {"conflict_probability": {"smallest": 0, "largest": 0.5}}}
+    assert verified in compared_with(queued, direct | after | conflicts)
+    assert verified not in compared_with(direct, direct) and verified not in compared_with(queued, queued)
+    assert verified not in compared_with(POLICY | {"gate": "merge_queue"}, POLICY)  # no attempts are shown
+    # The pull requests of the other run can lack a review, although every batch has one.
+    assert unreviewed in compared_with(POLICY, unreviewed=2) and unreviewed not in compared_with(POLICY)
+
+
+def test_report_names_the_extrapolated_run_on_either_side(tmp_path: Path) -> None:
+    data = mixed(POLICY | {"friction": FRICTION}) | {"curve_uses": [CURVE_USE]}
+    pair = data["comparisons"][0]
+    pair |= {"scenario": "baseline", "compared_with": {"assumption": "low", "scenario": "load"}}
+    (tmp_path / "summary.json").write_text(json.dumps(data | {"comparisons": [pair]}))
+    assert "friction curve: low / load (4 of 9 values)." in render_report(tmp_path)
 
 
 @pytest.mark.parametrize("scenarios", [["gone"], ["load", "load"]])
@@ -713,7 +902,9 @@ def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
         ({"trigger": "per_integration", "cadence_seconds": None}, "per&#95;integration | none | 0.5 to 7654321 "),
     ):
         (tmp_path / "summary.json").write_text(json.dumps(batched(POLICY | {"pipeline": PIPELINE | changes})))
-        assert f"| load | {shown}| 0.1234567 | 0.7654321 | 3 | 7654322 |" in render_report(tmp_path)
+        # Without the file that has the last limit, the report names it.
+        unread = "see resolved-scenarios&#46;json"
+        assert f"| load | {shown}| 0.1234567 | 0.7654321 | 3 | 7654322 | {unread} |" in render_report(tmp_path)
     data = batched(POLICY | {"friction": FRICTION}) | {"curve_uses": [CURVE_USE]}
     (tmp_path / "summary.json").write_text(json.dumps(data))
     report = render_report(tmp_path)
@@ -739,9 +930,50 @@ def test_report_shows_declared_limits_in_full(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    "values,shown",
+    [
+        ((0, 0.5, 0.7654321), "0 to 0.7654321, rising curve over"),
+        ((0.7654321, 0.7654321, 0), "0.7654321 to 0, falling curve over"),
+        ((0.5, 0.7654321, 0), "0 to 0.7654321, rising and falling curve over"),
+    ],
+)
+def test_friction_table_shows_the_direction_of_a_curve(tmp_path: Path, values: tuple[float, ...], shown: str) -> None:
+    settings = FRICTION | {"flake_probability": FRICTION["conflict_probability"]}
+    data = batched(POLICY | {"friction": settings}) | {"curve_uses": [CURVE_USE]}
+    (tmp_path / "summary.json").write_text(json.dumps(data))
+    curve = {"input": "branch_age_seconds", "points": [{"at": at, "value": value} for at, value in enumerate(values)]}
+    friction = {
+        "retries": {"flake_probability": curve},
+        "conflicts": {"probability": curve, "delay_seconds": [60, 7654322]},
+    }
+    scenarios = [{"name": "load", "integration": {"friction": friction}}, {"name": "pulls", "demand": None}]
+    resolved = tmp_path / "resolved-scenarios.json"
+    resolved.write_text(json.dumps({"schema_version": 1, "experiment": {"scenarios": scenarios}}))
+    assert render_report(tmp_path).count(f"| {shown} branch&#95;age&#95;seconds from 0.5 to 7654321") == 2
+    resolved.write_bytes(b" " * (16 * 1024 * 1024 + 1))
+    assert "| 0 to 0.7654321, curve over" in render_report(tmp_path)
+    resolved.write_text(json.dumps({"schema_version": 2, "experiment": {"scenarios": scenarios}}))
+    with pytest.raises(ValidationError):
+        render_report(tmp_path)
+
+
+def test_reject_pipeline_values_without_pipeline_settings() -> None:
+    data = batched(POLICY)
+    row = data["rows"][0] | {"metric": "pipeline.finished_runs"}
+    data["rows"].append(row | {"summary": data["comparisons"][0]["absolute"]})
+    Summary.model_validate(data)
+    data["rows"][-1] = row
+    with pytest.raises(ValidationError, match="pipeline values need the settings of a pipeline"):
+        Summary.model_validate(data)
+    Summary.model_validate(data | {"integration_policies": [POLICY | {"pipeline": PIPELINE}]})
+
+
+@pytest.mark.parametrize(
     "policies,message",
     [
         ([], "one entry per scenario that counts batches"),
+        ([POLICY | {"bypass": {"eligible_fraction": 1.1, "audit_fraction": 0}}], "less than or equal to 1"),
+        ([POLICY | {"bypass": {"eligible_fraction": 1, "audit_fraction": 1.1}}], "less than or equal to 1"),
         ([POLICY, POLICY], "one entry per scenario that counts batches"),
         ([POLICY, POLICY | {"scenario": "baseline"}], "one entry per scenario that counts batches"),
         ([POLICY, POLICY | {"scenario": "gone"}], "one entry per scenario that counts batches"),

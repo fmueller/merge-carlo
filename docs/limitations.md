@@ -1033,9 +1033,10 @@ counts elapsed seconds from the start of the run, warm-up included. The start it
 | Flake | leading increment, attempts that have carried it, `deployment-flake` | As for the duration. |
 
 The leading increment of a run is the first increment of its first batch. Scenarios that group the work
-differently, start runs at other times or fail differently mostly have other leading increments, so
-their durations and flakes differ by chance. With varying durations or flakes, compare them over many
-replications.
+differently, start runs at other times or fail differently can have other leading increments, and then draw
+other durations and flakes. **How many draws two scenarios share depends on the load.** When little work
+arrives, most runs carry one batch and nearly all draws can be the same. When much work waits, few are. With
+varying durations or flakes, compare scenarios over many replications.
 
 **Not modeled:** rollback, runner capacity, staged rollouts, several environments and feature
 activation. Reaching production does not mean that users received the change. A failed run is a
@@ -1047,15 +1048,16 @@ With blocking review, with or without a bypass, a batch of one increment behaves
 `run_fifo` with the same seed, except:
 
 - After requested changes, a pull request draws its verification again and can fail. A batch
-  cannot. Results differ only if both failures and requested changes occur.
+  cannot, which favors it. Results differ only if both failures and requested changes occur.
 - There is no coordination delay between approval and integration. An experiment rejects an
   assumption set that declares one together with an integration policy.
 - Probabilities and effort factors for a declared origin do not apply, because a batch can mix
   origins. An experiment rejects sets that use them, unless they repeat the shared values.
 - An increment stores its deadline as a rounded floating-point number, while `run_fifo` compares
-  exact sums. With fractional seconds, when a review or rework ends at almost the same moment as
-  the deadline, either model can count the deadline first. One can then integrate or reach a
-  limit while the other abandons the work.
+  exact sums. With fractional seconds, when a verification, review or rework ends at almost the same
+  moment as the deadline, either model can count the deadline first. One can then integrate or reach a
+  limit while the other abandons the work. After a verification, only one of them may demand the review,
+  so demanded service can differ too.
 - A pull request that arrives with a revision above one uses that number in its verification
   draws. An increment always starts with its first draw. Generated arrivals have revision one.
 - An arrival at or after the horizon raises `ValueError` instead of being left out.
@@ -1218,7 +1220,7 @@ happened and did not. With a merge queue, [some definitions differ](#queue-and-f
 | `flaky_retries` | Those of the `finished_attempts` that flaked and were retried. Each retry starts in the same moment. | `no_flaky_verification`, if the scenario declares no `retries` |
 | `exhausted_verifications` | Those of the `finished_attempts` that flaked as the last allowed attempt of a verification. | `no_flaky_verification` |
 | `unfinished_attempts_end` | Attempts in progress at the horizon. They have no result, neither passed nor failed. | - |
-| `conflicts` | Conflict checks in the window that stop a batch. All checks in the window are these plus the `integrated_batches`, which is the denominator of a conflict rate. | `no_declared_conflicts`, if the scenario declares no `conflicts` |
+| `conflicts` | Conflict checks in the window that stop a batch. All checks in the window are `conflicts` plus `integrated_batches`, so a conflict rate is `conflicts` divided by that sum. | `no_declared_conflicts`, if the scenario declares no `conflicts` |
 | `conflict_delay_seconds` | Seconds of the window that batches spend in a conflict delay, added up over all batches, also those that never integrate. A delay that crosses an edge of the window counts with its part inside. | `no_declared_conflicts` |
 | `conflict_delay_per_integrated_increment` | Mean seconds of conflict delay of the batch that an increment integrated in, over the `integrated_increments`. All delays of that batch count in full, also before the window. An increment without any counts as zero. | `no_declared_conflicts`, `no_integrated_increments` |
 | `conflict_delays_unfinished_end` | Batches in a conflict delay at the horizon. | `no_declared_conflicts` |
@@ -1324,8 +1326,11 @@ and an increment is the same unit in every run:
   pull request outside the queue, including those after an ejection. Group builds and their flaky retries do not count,
   so the measure leaves out part of the verification of such a run. In a batch run with a merge queue, it counts
   those builds, because they are the only verification. **The two kinds of run therefore do not compare with each
-  other**, and give `different_units`. A batch run with a queue does compare with batches without one: both sides say how
-  often work was verified until it integrated, but a build can also repeat because of another batch.
+  other**, and give `different_units`. A batch run with a queue does compare with batches under `direct_verification`:
+  both sides say how often work was verified until it integrated, but a build can also repeat because of another batch.
+  `direct_verification` verifies a batch again after every requested change and every conflict, while with a queue both
+  come before the next build and add none. **Fewer attempts with a queue therefore do not mean fewer failures.** Pull
+  requests without a queue are also verified again after every requested change.
 - **Conflict delay per integrated increment** (`conflict_delay_per_integrated_increment`). It compares only two runs that
   declare conflicts. For any other pair, compare the time from ready to integration, which includes the delay.
 
@@ -1343,9 +1348,17 @@ costlier without being so. If both runs have a queue, the pair gives `different_
 one has none, it gives `no_merge_queue`, or `different_units` for `builds_per_merge` of a batch run and a pull-request
 run. Compare the time from ready to integration instead.
 
-Counts of pull requests and batches are different units. Their differences are undefined with the
-reason `different_units`, which includes merges, arrivals, open pull requests and the merge
-difference per added arrival. Two runs with an integration policy have no merges to compare
+Counts of pull requests and batches are different units. Between a pull-request run and a batch run, these
+differences are always undefined with the reason `different_units`:
+
+- merges (`all_work.merges`), arrivals (`all_work.arrivals`) and the merge difference per added arrival
+  (`merges_per_added_arrival`)
+- open pull requests at the end (`all_work.wip_end`) and the average queue length (`all_work.queue_time_average`)
+- checks per merge (`all_work.verification_attempts_per_merge`) and builds per merge
+  (`merge_queue.builds_per_merge`), also if neither run has a queue
+
+If both runs have a merge queue, `merge_queue.enqueue_to_merge_median` and
+`friction.attempts_per_integrated_increment` join them. Two runs with an integration policy have no merges to compare
 either, and give `not_a_pull_request_run`. Batch counts are not compared at all: batches of
 different size are different units, and smaller batches would look like more output.
 

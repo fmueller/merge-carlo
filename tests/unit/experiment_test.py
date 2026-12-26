@@ -1992,6 +1992,11 @@ def test_integration_policies_save_and_report_the_same_work_in_different_batches
         "baseline": "pull_request",
         **dict.fromkeys(("short", "capped", "long"), "batch"),
     }
+    assert [item["scenario"] for item in summary["integration_policies"]] == ["capped", "long", "short"]
+    assert "trunk_breakage_not_modeled" in summary["limitations"]
+    # Every review comes first, and nothing deploys.
+    assert "post_integration_remediation_not_modeled" not in summary["limitations"]
+    assert "rollback_runner_capacity_and_activation_not_modeled" not in summary["limitations"]
 
     against_pulls, against_short = summary["comparisons"]
     assert against_pulls["compared_with"]["scenario"] == "baseline"
@@ -2049,8 +2054,11 @@ def test_integration_policies_save_and_report_the_same_work_in_different_batches
     )
     assert "| base | long | 2 [2, 2] | 3 [3, 3] | 4 [4, 4] | 0 [0, 0] | 1 [1, 1] | 4500 [4500, 4500] |" in report
     assert "| base | baseline | 0 [0, 0] | 3 [3, 3] | 2 [2, 2] | 0 [0, 0] | 1 [1, 1] | 900 [900, 900] |" in report
-    assert "| base | long | short | " not in report
     assert "(increments) | 2 [2, 2]; 2/2 defined | - |" in report
+    assert (
+        "| base | long | base / baseline | integration.branch_lifetime_median (seconds) | no value; 0/2 defined |"
+        in report
+    )
     assert "It is neither a deployment nor a release." in report
     assert not re.search(r"deploys|deployed|released", report)
     # Before every table of these runs, the report says that trunk breakage is missing.
@@ -2171,7 +2179,8 @@ def test_review_after_integration_and_bypass_are_saved_and_reported(tmp_path: Pa
     after = sections["Review after integration"]
     assert "Remediation after a post-integration finding is not modeled" in after
     assert "| base | continuous | 1 [1, 1] | 2 [2, 2] | 2 [2, 2] | 1 [1, 1] | 1 [1, 1] | 200 [200, 200] |" in after
-    assert "| base | nobody | 0 [0, 0] | null [null, null]; undefined in 2 of 2 (no_started_reviews: 2) |" in after
+    assert "| base | nobody | 0 [0, 0] | no value (no_started_reviews) |" in after
+    assert "Trunk breakage is not modeled" in after
     assert "| base | bypass |" not in after
     assert "need not add up" in after
     policies = sections["Integration policies"]
@@ -2189,7 +2198,7 @@ def test_review_after_integration_and_bypass_are_saved_and_reported(tmp_path: Pa
     compared = sections["Comparisons with an integration policy"]
     assert "Remediation after a post-integration finding is not modeled" in compared
     # The debt stands beside the deltas, so that faster integration does not read as finished work.
-    assert "| base | continuous | 1 [1, 1] | 1 [1, 1] | null [null, null]; undefined in 2 of 2" in compared
+    assert "| base | continuous | 1 [1, 1] | 1 [1, 1] | no value (no_review_bypass) |" in compared
     assert "| base | nobody |" not in compared
     # A pull-request run has no row in that table, whether or not it bypasses reviews.
     assert "A bypass can leave out whole reviews" in compared
@@ -2208,7 +2217,7 @@ def test_review_after_integration_and_bypass_are_saved_and_reported(tmp_path: Pa
     assert "Remediation after a post-integration finding is not modeled" in after_integration
     assert "leave out whole reviews" not in after_integration and "Bypassed merges" not in after_integration
     assert "leave out whole reviews" in bypassed and "Remediation after" not in bypassed
-    assert "| base | bypass | null" in bypassed and "| base | stuck | null" not in bypassed
+    assert "| base | bypass | no value" in bypassed and "| base | stuck | no value" not in bypassed
     assert not re.search(r"deploys|deployed|released|(is|are) safe", report)
 
 
@@ -2236,8 +2245,9 @@ PIPELINES = f"""  - name: plain
     pipeline: &failing {{<<: *prompt, increment_failure_probability: 1}}
   - name: truncated
     integration: *single
-    pipeline: {{<<: *failing, max_deployment_attempts: 1}}
+    pipeline: {{<<: *failing, duration_seconds: [600, 900, 300], max_deployment_attempts: 1}}
 comparisons:
+  - {{run: {{assumption: base, scenario: plain}}, compared_with: {{assumption: base, scenario: prompt}}}}
   - {{run: {{assumption: base, scenario: scheduled}}, compared_with: {{assumption: base, scenario: prompt}}}}
   - {{run: {{assumption: base, scenario: failing}}, compared_with: {{assumption: base, scenario: plain}}}}
   - {{run: {{assumption: base, scenario: plain}}, compared_with: {{assumption: base, scenario: baseline}}}}
@@ -2297,7 +2307,7 @@ def test_pipelines_deploy_the_same_integrations_at_other_times(tmp_path: Path) -
     for name in others:
         assert rows["plain", name]["summary"] == rows["prompt", name]["summary"] == rows["scheduled", name]["summary"]
 
-    failing, _, scheduled = summary["comparisons"]
+    failing, _, _, scheduled = summary["comparisons"]
     deltas = {name: stats["median"]["value"] for name, stats in scheduled["other_measures"].items()}
     assert {name: value for name, value in deltas.items() if name.startswith("pipeline.")} == {
         "pipeline.deployed_increments": 0,
@@ -2329,23 +2339,26 @@ def test_pipelines_deploy_the_same_integrations_at_other_times(tmp_path: Path) -
     report = html.unescape((out / "report.md").read_text())
     sections = {part.splitlines()[0]: part for part in re.split(r"\n##+ ", report)}
     pipeline = sections["Deployment pipeline"]
-    assert "| prompt | per_integration | none | 600 | 0 | 0 | 1 | 1000 |" in pipeline
+    assert "| prompt | per_integration | none | 600 | 0 | 0 | 1 | 1000 | 100 |" in pipeline
+    assert "| truncated | per_integration | none | 300 to 900 | 1 | 0 | 1 | 1000 | 1 |" in pipeline
     assert "| weekly | scheduled | weekly times: 1, Europe/Berlin | 600 |" in pipeline
     assert "Fix-forward is not modeled as coding effort." in pipeline
     assert "not evidence of a defect. Rollback, runner capacity and feature activation are not modeled." in pipeline
     assert "Deployed work has reached production. That does not mean that users received it." in pipeline
-    assert "| base | failing | 2 [2, 2] | 2 [2, 2] | 0 [0, 0] | 4 [4, 4] | null [null, null]; undefined in 2 of 2" in (
+    assert "| base | failing | 2 [2, 2] | 2 [2, 2] | 0 [0, 0] | 4 [4, 4] | no value (no_deployed_increments) |" in (
         pipeline
     )
     assert "undeployed at the end is neither deployed nor failed." in pipeline
     assert "| base | plain |" not in pipeline
     assert "It is neither a deployment nor a release." in sections["Integration policies"]
-    assert "would need more attempts than its limit allows is engine-truncated" in pipeline
+    assert "would need more attempts than the limit per increment above is engine-truncated" in pipeline
     compared = sections["Comparisons with an integration policy"]
     assert "base / prompt | pipeline.integration_to_deployment_median (seconds) | 600 [600, 600]; 2/2" in compared
     assert "Counts of runs, the run failure rate" in compared
     # A pair without any pipeline has no rows about one.
-    assert "| base | failing | base / plain | pipeline.blocked_seconds (seconds) | null" in compared
+    assert "| base | failing | base / plain | pipeline.blocked_seconds (seconds) | no value" in compared
+    assert "| base | plain | base / prompt | pipeline.blocked_seconds (seconds) | no value" in compared
+    assert "How many depends on the load" in compared
     assert "| base | plain | base / baseline | integration." in compared
     assert "| base | plain | base / baseline | pipeline." not in compared
     limits = next(part for name, part in sections.items() if name.startswith("Interpretation"))
@@ -2373,6 +2386,7 @@ def test_friction_reaches_the_saved_measures_and_the_report(tmp_path: Path) -> N
     friction:
       conflicts:
         probability: {{input: intervening_integrations, points: [{{at: 0, value: 0}}, {{at: 0.5, value: 0}}]}}
+        delay_seconds: {{input: batch_size, points: [{{at: 1, value: 5}}, {{at: 2, value: 7}}, {{at: 3, value: 7}}]}}
   - name: truncated
     integration: *trunk
     friction:
@@ -2392,6 +2406,7 @@ def test_friction_reaches_the_saved_measures_and_the_report(tmp_path: Path) -> N
 comparisons:
   - {{run: {{assumption: base, scenario: conflicting}}, compared_with: {{assumption: base, scenario: idle}}}}
   - {{run: {{assumption: base, scenario: conflicting}}, compared_with: {{assumption: base, scenario: baseline}}}}
+  - {{run: {{assumption: base, scenario: idle}}, compared_with: {{assumption: base, scenario: conflicting}}}}
   - {{run: {{assumption: base, scenario: plain}}, compared_with: {{assumption: base, scenario: idle}}}}
 """
     out = tmp_path / "out"
@@ -2441,7 +2456,7 @@ comparisons:
     ]
     assert "friction_curve_extrapolated" in summary["limitations"]
 
-    with_baseline, with_idle, _ = summary["comparisons"]
+    with_baseline, with_idle, _, _ = summary["comparisons"]
     delay, count = (f"friction.{name}" for name in (conflicts[-1], attempts[-1]))
     assert with_idle["other_measures"][delay]["median"]["value"] == 1200
     # A pull request is one increment, and its checks are its attempts.
@@ -2449,8 +2464,9 @@ comparisons:
     assert with_baseline["undefined_reasons"][delay] == {"no_integration_policy": 2}
 
     resolved = json.loads((out / "resolved-scenarios.json").read_text())["experiment"]["scenarios"]
-    declared = {item["name"]: item["integration"].get("friction") for item in resolved if "integration" in item}
-    assert declared["plain"] is None and declared["conflicting"]["conflicts"]["delay_seconds"] == [1200]
+    declared = {item["name"]: item["integration"] for item in resolved if "integration" in item}
+    assert "friction" not in declared["plain"]
+    assert declared["conflicting"]["friction"]["conflicts"]["delay_seconds"] == [1200]
     card = json.loads((out / "model-card.json").read_text())["friction_provenance"]
     assert set(card) == {"conflicting", "idle", "trunk", "truncated"}
     assert card["conflicting"] == {"conflicts": {"probability": "assumed", "delay_seconds": "proxy"}}
@@ -2466,8 +2482,14 @@ comparisons:
     event = "not evidence of a defect or a measure of developer productivity"
     assert event in friction and event in sections["Comparisons with an integration policy"]
     assert (
-        "| conflicting | not modeled | not modeled | 0 to 1, curve over branch_age_seconds from 1000 to 1001 | 1200 |"
-        in friction
+        "| conflicting | not modeled | not modeled | 1 to 0, falling curve over branch_age_seconds from 1000 to 1001 | "
+        "1200 |"
+    ) in friction
+    assert "| 5 to 7, rising curve over batch_size from 1 to 3 |" in friction
+    # The size matters only where a curve says so.
+    assert (
+        "In truncated, trunk, friction also follows a declared curve over batch_size."
+        in sections["Integration policies"]
     )
     assert "| base | conflicting | 14 | **12** | 2 |" in friction
     assert "| base | truncated | 0 | 0 | 0 |" in friction
@@ -2475,7 +2497,8 @@ comparisons:
     assert "| base | plain | 5 " not in friction and "| base | baseline |" not in friction
     compared = sections["Comparisons with an integration policy"]
     assert "**Some of these results are extrapolated.**" in compared
-    assert "a merge queue, attempts" not in compared
+    assert "with a merge queue, attempts" not in compared
+    assert f"| base | plain | base / idle | {delay} (seconds) | no value" in compared
     # The runs of trunk are extrapolated too, but not compared.
     assert "base / conflicting (12 of 14 values)." in compared and "base / trunk" not in compared
     assert f"| base | conflicting | base / idle | {delay} (seconds) | 1200 [1200, 1200]; 2/2" in compared
@@ -2564,14 +2587,21 @@ comparisons:
     assert "Trunk breakage is not modeled, with or without a merge queue." in compared
     assert "do not mean that it is absent" in compared
     assert "Queue times and builds are not compared if an entry is a batch" in compared
-    assert "In a run with a merge queue, attempts are the checks of a pull request" in compared
+    assert "In a pull-request run with a merge queue, attempts are the checks outside the queue" in compared
+    # With a queue, other batches can hold up one that does not wait for its review.
+    assert "can integrate earlier than with blocking review" in sections["Review after integration"]
+    assert "A batch integrates earlier than with blocking review" not in report
     queue = sections["Merge queue"]
     assert "| trunk | oracle_isolation (optimistic bound) | 3 | 1 | constant | batches |" in queue
     assert "| pulls | oracle_isolation (optimistic bound) | 1 | 1 | constant | pull requests |" in queue
     # Merged entries are batches: three of one increment, and one of three.
     assert "| base | trunk | 600 [600, 600] | 600 [600, 600] | 3 [3, 3] |" in queue
     assert "| base | packed | 600 [600, 600] | 600 [600, 600] | 1 [1, 1] |" in queue
-    assert "limit of verification attempts have no effect" in sections["Integration policies"]
+    # What every run lacks for one reason has no numbers, in tables of batches and of pull requests.
+    assert "no value (no_declared_conflicts)" in queue and "null [null, null]" not in report
+    policies = sections["Integration policies"]
+    assert "one verification attempt, or one build of a merge queue, takes the same time for a batch of any" in policies
+    assert "limit of verification attempts have no effect" in policies
     assert "Conflicts and integrated batches then do not add up" in sections["Verification retries and conflicts"]
 
 
@@ -2591,10 +2621,11 @@ comparisons:
         assert "Trunk breakage is not modeled, with or without a merge queue." in section
         assert "Trunk breakage is not modeled: a batch" in section
     assert "| base | short |" not in report.split("### Merge queue\n")[1].split("\n#")[0]
-    assert "In a run with a merge queue, attempts are the checks of a pull request outside the queue" in report
+    assert "In a pull-request run with a merge queue, attempts are the checks outside the queue" in report
     # The queue delays the merge by 600 seconds, and the batch has no queue.
     assert "| base | short | base / queue | integration.ready_to_integration_median (seconds) | -600 " in report
-    assert "No comparison has pull requests on both sides." in report
+    elsewhere = "Comparisons with a run that has an integration policy are left out; they are under"
+    assert f"No comparison has pull requests on both sides. {elsewhere}" in report
 
 
 @pytest.mark.parametrize(
