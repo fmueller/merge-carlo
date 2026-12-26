@@ -340,7 +340,14 @@ def test_queue_history_is_never_reported_as_no_queue(
         assert inspected.stdout.splitlines()[2:] == lines[name][1:]
         report = json.loads((inspection / "inspection.json").read_text(encoding="utf-8"))
         assert report["merge_queue"]["history"]["status"] == "unavailable"
-        assert ("ci_observations:merge_group" in report["endpoint_coverage"]) == (name == "denied")
+        # The head checks were not requested, whatever happened to those of the merge group.
+        coverage = {
+            part: {status for status, count in row["statuses"].items() if count}
+            for part, row in report["endpoint_coverage"].items()
+            if part.startswith("ci_observations")
+        }
+        group = {"ci_observations:merge_group": {"unavailable"}} if name == "denied" else {}
+        assert coverage == {"ci_observations": {"not_requested"}, **group}
         markdown = (inspection / "report.md").read_text(encoding="utf-8")
         assert ("## Merge queue" in markdown) == ("No simulation assumption" in markdown) == (name == "denied")
         assert ("Partial and unavailable endpoint collections" in markdown) == (name == "denied")
