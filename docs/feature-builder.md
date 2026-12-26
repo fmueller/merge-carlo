@@ -29,9 +29,9 @@ uncensored population distribution. Fixed-horizon reviewed and merged outcomes
 are defined only for mature rows whose review observations and PR snapshot cover
 the horizon endpoint and are known by the cutoff. Empty review collections lack
 an observation timestamp in v0.1.0, so they cannot certify a negative outcome.
-Size fields retain their observation time and are descriptive metadata only;
-snapshots first observed later are omitted entirely, including their author and
-derived origin attribution, unless the dataset is
+Size fields retain the time by which their snapshot was known and are descriptive
+metadata only; snapshots first observed later are omitted entirely, including their
+author and derived origin attribution, unless the dataset is
 [rebuilt](#datasets-collected-after-the-cutoff).
 
 ## Complete training weeks
@@ -57,9 +57,15 @@ then counts even if it is empty.
 complete week, `calibrate_model` raises a `ValueError` that names the cause and what
 to do.
 
-`collect` stores one time for all pull requests, taken after it has read the list. A
-week that ended while the list was being read therefore still counts, although pull
-requests from its last minutes can be missing.
+`collect` stores for each pull request the time just before its page was requested, and
+reads the list of all states last. The earliest of these times is therefore never later
+than the time up to which the list is complete. A slow collection loses only weeks that
+ended after that earliest time.
+
+In a dataset [collected with version 0.1.1 or
+earlier](cohort-collection.md#observation-times), the time was taken after the whole list
+had been read. A week that ended meanwhile still counts there, although pull requests
+from its last minutes can be missing.
 
 ## Dismissed reviews
 
@@ -92,14 +98,15 @@ avoid both.
 
 ## Datasets collected after the cutoff
 
-When any pull request created before the cutoff, or any of its reviews, was
-observed after it, that snapshot cannot say what was known at the cutoff. The
-builder then rebuilds the whole dataset from events dated strictly before the
-cutoff, with the same code as
+When any pull request created before the cutoff, or any of its reviews, was observed
+after it, that snapshot cannot say what was known at the cutoff. For pull requests,
+the end of the list fetch decides; see [observation
+times](cohort-collection.md#observation-times). The builder then rebuilds the whole
+dataset from events dated strictly before the cutoff, with the same code as
 [`prepare-validation`](validation.md#split-semantics). A dismissal at or after the
-cutoff is read only to restore the state it replaced. An event exactly at the
-cutoff is left out of a rebuilt view; a dataset whose pull requests and reviews
-were all observed by the cutoff is not rebuilt and still includes it.
+cutoff is read only to restore the state it replaced. An event exactly at the cutoff
+is left out of a rebuilt view; a dataset whose pull requests and reviews were all
+observed by the cutoff is not rebuilt and still includes it.
 
 `collect` fetches the pull-request list first and the reviews afterwards, so a
 cutoff close to the collection time can fall between the two. The rebuilt view

@@ -1,6 +1,6 @@
 """Offline cohort reconciliation and historical observation boundaries."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
 from uuid import UUID
@@ -10,6 +10,7 @@ import pytest
 
 from merge_carlo.attribution import AttributionConfig, OriginDeclaration
 from merge_carlo.cohort import _batch, collect_cohort
+from merge_carlo.features import build_features
 from merge_carlo.github import Collection, GitHubTransport, TransportLimits
 from merge_carlo.inspection import read_dataset
 from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey, project_observation
@@ -87,6 +88,76 @@ def test_cohort_union_pagination_children_and_cutoff(tmp_path: Path) -> None:
         assert len(store.historical(manifest.id, END)["lifecycle_events"]) == 3
         assert store.historical(manifest.id, NOW)["pull_requests"] == data["pull_requests"]
         assert len(paths) == 10
+
+
+def test_a_slow_list_certifies_nothing_after_the_request_of_its_page(tmp_path: Path) -> None:
+    """Each list page takes five minutes; the seven-day horizon and the first week end at midnight, in between."""
+    now = datetime.fromisoformat("2026-01-11T23:50:00Z")
+    merge, midnight = "2026-01-11T23:58:00Z", datetime.fromisoformat("2026-01-12T00:00:00Z")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal now
+        if request.url.path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91})
+        if request.url.path.endswith("/reviews"):
+            return httpx.Response(200, json=[{"id": 5, "state": "COMMENTED", "submitted_at": "2026-01-06T00:00:00Z"}])
+        if not request.url.path.endswith("/pulls"):
+            return httpx.Response(200, json=[])
+        user = {"id": 42, "type": "User"}
+        first, second = [pull(1, user=user)], [pull(2, user=user)]
+        if now >= datetime.fromisoformat(merge):
+            # Pull request 3 was opened and closed between two requests, so no list ever shows it open.
+            brief = pull(3, "2026-01-11T23:56:00Z", user=user)
+            brief.update(state="closed", updated_at=merge, closed_at=merge)
+            first[0].update(state="closed", updated_at=merge, closed_at=merge, merged_at=merge)
+            second.append(brief)
+        now += timedelta(minutes=5)
+        if request.url.params["state"] == "open":
+            return httpx.Response(200, json=[row for row in first + second if row["state"] == "open"])
+        assert request.url.params["state"] == "all"
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=second)
+        return httpx.Response(200, json=first, headers={"Link": '<?state=all&page=2>; rel="next"'})
+
+    with (
+        GitHubTransport(transport=httpx.MockTransport(respond)) as transport,
+        ProjectedStore(tmp_path / "data.sqlite", WorkspaceKey.create(tmp_path / "key")) as store,
+    ):
+        manifest = collect_cohort(
+            transport,
+            store,
+            "example/repo",
+            START,
+            END,
+            attribution=AttributionConfig(readiness_policy="created_at_proxy"),
+            clock=lambda: now,
+        )
+        data = store.export(manifest.id)
+        # The second page was requested at midnight, but nothing shows what it held before it arrived.
+        assert store.historical(manifest.id, midnight)["pull_requests"] == []
+        assert len(store.historical(manifest.id, midnight + timedelta(minutes=5))["pull_requests"]) == 3
+
+    result = build_features(
+        data,
+        dataset_content_hash="a" * 64,
+        readiness_policy="created_at_proxy",
+        cutoff=midnight + timedelta(days=1),
+        timezone="UTC",
+        outcome_horizon=timedelta(days=7),
+        declared_human_reviewers=frozenset(),
+    )
+    # Pull request 1 merged within its horizon after its page was read; 2 was still open when it ended.
+    assert [(row.pr_id, row.merged_within_horizon) for row in result.pull_requests] == [
+        (1, None),
+        (2, False),
+        (3, None),
+    ]
+    assert (result.week_templates, result.unobserved_weeks) == ((), 1)
+    assert {row["id"]: row["observed_at"] for row in rows(data, "pull_requests")} == {
+        1: "2026-01-11T23:55:00Z",
+        2: "2026-01-12T00:00:00Z",
+        3: "2026-01-12T00:00:00Z",
+    }
 
 
 def test_collection_exports_readiness_origin_and_fit_exclusions(tmp_path: Path) -> None:
@@ -200,23 +271,37 @@ def test_partial_resume_restarts_enumeration_and_preserves_on_interrupt(tmp_path
         assert calls.count("/repos/example/repo/pulls") == 5
 
 
+def fetched(*records: dict[str, object]) -> Collection:
+    """One minute passes between the requests of two records, the last of them a minute before the list ended."""
+    requested_at = [NOW - timedelta(minutes=minutes) for minutes in range(len(records), 0, -1)]
+    return Collection("2022-11-28", "complete", None, list(records), requested_at)
+
+
 def test_reconciliation_prefers_newer_time_not_page_order() -> None:
     old = pull(1)
     new = {**old, "updated_at": "2026-01-05T00:00:00.100Z", "draft": True}
-    for records in ([old, new], [new, old]):
-        batch = _batch("pull_requests", [Collection("2022-11-28", "complete", None, records)], NOW)
+    # The stored time is that of the stored row, even if a later page still showed the older row.
+    for records, observed_at in (((old, new), "23:59"), ((new, old), "23:58")):
+        batch = _batch("pull_requests", [fetched(*records)], NOW)
         assert batch.status == "complete"
         assert batch.records[0]["draft"] is True
+        assert batch.records[0]["observed_at"] == f"2026-02-28T{observed_at}:00Z"
+        assert batch.records[0]["fetched_at"] == "2026-03-01T00:00:00Z"
+    # An unchanged row on two lists is no conflict, and the later request saw it unchanged.
+    for results in ([fetched(old, old)], [fetched(old), fetched(pull(2), old)], [fetched(old, pull(2)), fetched(old)]):
+        batch = _batch("pull_requests", results, NOW)
+        assert batch.status == "complete"
+        assert batch.records[0]["observed_at"] == "2026-02-28T23:59:00Z"
     conflict = {**old, "draft": False}
-    a = _batch("pull_requests", [Collection("2022-11-28", "complete", None, [old, conflict])], NOW)
-    b = _batch("pull_requests", [Collection("2022-11-28", "complete", None, [conflict, old])], NOW)
-    assert a == b
-    assert (a.status, a.reason) == ("partial", "invalid_payload")
+    a = _batch("pull_requests", [fetched(old, conflict)], NOW)
+    b = _batch("pull_requests", [fetched(conflict, old)], NOW)
+    assert [row["draft"] for row in a.records] == [row["draft"] for row in b.records]
+    assert (a.status, a.reason) == (b.status, b.reason) == ("partial", "invalid_payload")
 
 
 @pytest.mark.parametrize("event", [None, [], {"secret": "PRIVATE"}])
 def test_malformed_event_is_partial_not_silently_complete(event: object) -> None:
-    batch = _batch("lifecycle_events", [Collection("2022-11-28", "complete", None, [{"event": event}])], NOW, 1)
+    batch = _batch("lifecycle_events", [fetched({"event": event})], NOW, 1)
     assert (batch.status, batch.reason, batch.records) == ("partial", "invalid_payload", [])
 
 
@@ -333,7 +418,7 @@ def test_invalid_path_never_reaches_transport(tmp_path: Path, repository: str) -
 def test_github_draft_conversion_event_reaches_the_projected_lifecycle() -> None:
     """REST names it convert_to_draft; converted_to_draft is the webhook action."""
     raw: dict[str, object] = {"id": 1, "event": "convert_to_draft", "created_at": "2026-01-06T00:00:00Z"}
-    result = _batch("lifecycle_events", [Collection("2022-11-28", "complete", None, [raw])], NOW, 1)
+    result = _batch("lifecycle_events", [fetched(raw)], NOW, 1)
     assert result.status == "complete"
     assert [row["event"] for row in result.records] == ["converted_to_draft"]
 
@@ -354,7 +439,7 @@ def test_a_dismissal_keeps_only_its_review_id_and_original_state(
     raw: dict[str, object] = {"id": 1, "event": "review_dismissed", "created_at": "2026-01-06T00:00:00Z"}
     if dismissed is not None:
         raw["dismissed_review"] = {**dismissed, "dismissal_message": "PRIVATE", "dismissal_commit_id": "PRIVATE"}
-    batch = _batch("lifecycle_events", [Collection("2022-11-28", "complete", None, [raw])], NOW, 1)
+    batch = _batch("lifecycle_events", [fetched(raw)], NOW, 1)
     assert batch.status == "complete"
     path = tmp_path / "data.sqlite"
     extraction = Manifest(
@@ -390,7 +475,7 @@ def test_a_malformed_dismissal_makes_the_history_incomplete(dismissed: object) -
         "created_at": "2026-01-06T00:00:00Z",
         "dismissed_review": dismissed,
     }
-    batch = _batch("lifecycle_events", [Collection("2022-11-28", "complete", None, [raw])], NOW, 1)
+    batch = _batch("lifecycle_events", [fetched(raw)], NOW, 1)
     assert (batch.status, batch.reason, batch.records) == ("partial", "invalid_payload", [])
     with pytest.raises(StoreError) as error:
         project_observation("lifecycle_events", raw)

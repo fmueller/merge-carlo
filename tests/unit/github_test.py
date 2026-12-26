@@ -3,6 +3,7 @@
 import inspect
 import logging
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -482,33 +483,43 @@ def test_record_limit_preserves_prefix() -> None:
     assert result.status == "partial"
     assert result.reason == "record_limit"
     assert result.records == [{"id": 11}, {"id": 12}, {"id": 21}]
+    assert len(result.requested_at) == 3
     assert calls == 2
 
 
 def test_retry_budget_resets_per_page_and_multi_page_has_no_validators() -> None:
-    calls = 0
+    calls, now = 0, 0.0
 
     def respond(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
+        nonlocal calls, now
         calls += 1
+        now += 10
         if calls in (1, 3):
             return httpx.Response(503)
+        if calls == 4:
+            return httpx.Response(302, headers={"Location": "/moved"})
         return httpx.Response(
             200,
             json=[{"id": calls}],
             headers={"ETag": "tag", "Last-Modified": "now", **({"Link": '</next>; rel="next"'} if calls == 2 else {})},
         )
 
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
     with GitHubTransport(
         limits=TransportLimits(max_retries=1),
         transport=httpx.MockTransport(respond),
-        sleep=lambda _: None,
-        clock=lambda: 0,
+        sleep=sleep,
+        clock=lambda: now,
         jitter=lambda: 0,
     ) as github:
-        result = github.collect("/pulls")
+        result = github.collect("/pulls", stamp=lambda: datetime.fromtimestamp(now, UTC))
     assert result.status == "complete"
-    assert result.records == [{"id": 2}, {"id": 4}]
+    assert result.records == [{"id": 2}, {"id": 5}]
+    # Ten seconds per request and one before each retry: sent at 0, 11, 21, 32 and 42.
+    assert [at.timestamp() for at in result.requested_at] == [11, 42]
     assert result.etag is None
     assert result.last_modified is None
-    assert calls == 4
+    assert calls == 5

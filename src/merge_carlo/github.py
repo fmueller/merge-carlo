@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from types import TracebackType
 from typing import Literal, Self
@@ -61,12 +62,15 @@ class Collection:
 
     Records are transient raw JSON objects, not a projected dataset. A 304 has
     no records and requires the caller's previously stored representation.
+    `requested_at` holds, for each record, the time just before the request that
+    supplied its page was sent, after any wait, retry or redirect.
     """
 
     api_version: str
     status: Literal["complete", "partial", "unavailable"]
     reason: str | None
     records: list[dict[str, object]] = field(repr=False)
+    requested_at: list[datetime] = field(repr=False)
     etag: str | None = None
     last_modified: str | None = None
 
@@ -156,24 +160,35 @@ class GitHubTransport:
         return max(0, max(delays, default=fallback))
 
     def collect(
-        self, path: str, *, etag: str | None = None, last_modified: str | None = None, single: bool = False
+        self,
+        path: str,
+        *,
+        etag: str | None = None,
+        last_modified: str | None = None,
+        single: bool = False,
+        stamp: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> Collection:
         """Fetch a JSON object-array collection, following Link rel=next.
 
         Conditional headers apply only to the initial resource. `not_modified`
         is unavailable, never a falsely complete empty collection. Validators
-        are returned only for a single-page complete response.
+        are returned only for a single-page complete response. `stamp` is the
+        clock behind `Collection.requested_at`.
         """
         with self._lock, _private_diagnostics():
-            return self._collect(path, etag, last_modified, single)
+            return self._collect(path, etag, last_modified, single, stamp)
 
-    def _collect(self, path: str, etag: str | None, last_modified: str | None, single: bool) -> Collection:
+    def _collect(
+        self, path: str, etag: str | None, last_modified: str | None, single: bool, stamp: Callable[[], datetime]
+    ) -> Collection:
         records: list[dict[str, object]] = []
+        requested_at: list[datetime] = []
         pages = requests = retries = 0
         seen: set[str] = set()
 
         def failed(reason: str, *, partial: bool = False) -> Collection:
-            return Collection(self.api_version, "partial" if pages or partial else "unavailable", reason, records)
+            status: Literal["partial", "unavailable"] = "partial" if pages or partial else "unavailable"
+            return Collection(self.api_version, status, reason, records, requested_at)
 
         try:
             url = self._target(self._origin, path)
@@ -207,6 +222,7 @@ class GitHubTransport:
                     headers=headers,
                     extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool"), self.limits.timeout)},
                 )
+                sent_at = stamp()
                 try:
                     response = self._transport.handle_request(request)
                 except httpx.TransportError:
@@ -262,6 +278,7 @@ class GitHubTransport:
                         return failed("invalid_payload")
                     room = self.limits.max_records - len(records)
                     records.extend(data[:room])
+                    requested_at.extend([sent_at] * len(data[:room]))
                     pages += 1
                     if len(data) > room:
                         return failed("record_limit", partial=True)
@@ -274,7 +291,9 @@ class GitHubTransport:
                         if self._token:
                             etag = None if etag and self._token in etag else etag
                             last_modified = None if last_modified and self._token in last_modified else last_modified
-                        return Collection(self.api_version, "complete", None, records, etag, last_modified)
+                        return Collection(
+                            self.api_version, "complete", None, records, requested_at, etag, last_modified
+                        )
                     seen.add(str(url))
                     url = self._target(url, next_url)
                     if str(url) in seen:

@@ -22,21 +22,33 @@ class SourceError(StoreError):
     """Source metadata is unavailable; no valid extraction can be identified."""
 
 
-def _batch(kind: Kind, results: list[Collection], observed_at: datetime, pr_id: int | None = None) -> Batch:
+def _batch(kind: Kind, results: list[Collection], fetched_at: datetime, pr_id: int | None = None) -> Batch:
+    """Reconcile fetched collections. `fetched_at` must not precede the arrival of any of their pages."""
+
+    def rank(row: dict[str, object]) -> tuple[datetime, str, datetime]:
+        content = json.dumps({name: value for name, value in row.items() if name != "observed_at"}, sort_keys=True)
+        if kind != "pull_requests":
+            return fetched_at, content, fetched_at
+        updated_at, observed_at = (datetime.fromisoformat(str(row[name])) for name in ("updated_at", "observed_at"))
+        return updated_at, content, observed_at
+
     records: dict[int, dict[str, object]] = {}
     incomplete = next((result for result in results if result.status != "complete"), None)
     status = "partial" if incomplete else "complete"
     reason = incomplete.reason if incomplete else None
     for result in results:
-        for raw in result.records:
+        for raw, requested_at in zip(result.records, result.requested_at, strict=True):
             event = raw.get("event")
             if kind == "lifecycle_events" and isinstance(event, str):
                 event = _EVENT_ALIASES.get(event, event)
                 if event not in _EVENTS:
                     continue
                 raw = {**raw, "event": event}
+            times = {"observed_at": fetched_at}
+            if kind == "pull_requests":
+                times = {"observed_at": requested_at, "fetched_at": fetched_at}
             try:
-                row = project_observation(kind, {**raw, "observed_at": observed_at})
+                row = project_observation(kind, {**raw, **times})
             except StoreError:
                 status, reason = "partial", "invalid_payload"
                 continue
@@ -45,15 +57,11 @@ def _batch(kind: Kind, results: list[Collection], observed_at: datetime, pr_id: 
             if previous is not None and previous != row:
                 # Updated PR snapshots supersede older ones; equal-time conflicts
                 # and mutable child conflicts remain explicitly incomplete.
-                if kind != "pull_requests" or previous["updated_at"] == row["updated_at"]:
+                # The same snapshot on two pages is no conflict: the later request saw it unchanged.
+                (old_time, old_content, _), (new_time, new_content, _) = rank(previous), rank(row)
+                if old_time == new_time and old_content != new_content:
                     status, reason = "partial", "invalid_payload"
-                row = max(
-                    (previous, row),
-                    key=lambda item: (
-                        datetime.fromisoformat(str(item["updated_at"])) if kind == "pull_requests" else observed_at,
-                        json.dumps(item, sort_keys=True),
-                    ),
-                )
+                row = max(previous, row, key=rank)
             records[identifier] = row
     if not records and incomplete and all(result.status == "unavailable" for result in results):
         status = "unavailable"
@@ -113,9 +121,11 @@ def collect_cohort(
         store.save(manifest, [Batch("pull_requests", [], status="partial", reason="interrupted")])
 
     attribution = attribution or AttributionConfig()
+    # The list of all states comes last: its last page holds every pull request created before that request, so
+    # no stored observation time is later than a time up to which the list is known to be complete.
     results = [
-        transport.collect(f"{base}/pulls?state={state}&sort=created&direction=asc&per_page=100")
-        for state in ("all", "open")
+        transport.collect(f"{base}/pulls?state={state}&sort=created&direction=asc&per_page=100", stamp=clock)
+        for state in ("open", "all")
     ]
     pulls = _batch("pull_requests", results, clock())
     pulls.records[:] = [

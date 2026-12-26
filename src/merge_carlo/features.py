@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from merge_carlo.attribution import AttributionConfig, resolve_attribution
 from merge_carlo.simulation.arrivals import TemplateArrival, WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
+from merge_carlo.store import known_from
 
 Decision = Literal["approved", "changes_requested"]
 
@@ -281,13 +282,13 @@ def count_attributions(data: Mapping[str, object]) -> AttributionCounts:
 
 
 def _known_snapshot(row: dict[str, object], cutoff: datetime) -> bool:
-    observed_at = _optional_timestamp(row.get("observed_at"))
-    return observed_at is not None and observed_at <= cutoff
+    known = _optional_timestamp(known_from(row))
+    return known is not None and known <= cutoff
 
 
 def _late_snapshot(row: dict[str, object], cutoff: datetime) -> bool:
-    observed_at = _optional_timestamp(row.get("observed_at"))
-    return observed_at is not None and observed_at > cutoff
+    known = _optional_timestamp(known_from(row))
+    return known is not None and known > cutoff
 
 
 def _readiness(
@@ -345,9 +346,8 @@ def _complete_week_starts(analysis_start: datetime, limit: datetime, zone: ZoneI
 def _size(pull: dict[str, object], cutoff: datetime) -> SizeSnapshot | None:
     if not _known_snapshot(pull, cutoff):
         return None
-    observed_at = _timestamp(pull["observed_at"])
     return SizeSnapshot(
-        observed_at,
+        _timestamp(known_from(pull)),
         cast(int | None, pull.get("additions")),
         cast(int | None, pull.get("deletions")),
         cast(int | None, pull.get("changed_files")),
@@ -474,6 +474,8 @@ def build_features(
         if merged_at is not None and not ready_at <= merged_at <= cutoff:
             merged_at = None
         horizon_end = ready_at + outcome_horizon
+        # Reviews are stamped after their fetch, which alone could hide a review submitted meanwhile. They are
+        # requested after the pull requests, so the first time also shows that this request followed the horizon.
         mature = (
             horizon_end <= cutoff
             and reviews_complete

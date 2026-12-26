@@ -12,6 +12,7 @@ import re
 import secrets
 import sqlite3
 import stat
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
@@ -165,7 +166,10 @@ class _Head(_Projection):
 
 
 class _Pull(_Projection):
+    # Taken just before the request for the page, so it certifies what had not happened yet.
     observed_at: Timestamp | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Taken after the whole list arrived, so nothing in the row is later. Older datasets lack it.
+    fetched_at: Timestamp | None = Field(default=None, exclude_if=lambda value: value is None)
     id: Identifier
     number: Identifier
     state: Literal["open", "closed"]
@@ -303,6 +307,16 @@ def export_extraction(db: sqlite3.Connection, extraction_id: UUID) -> dict[str, 
         )
     ]
     return result
+
+
+def known_from(row: Mapping[str, object]) -> object:
+    """Return the earliest time from which a view may use a snapshot, or None if it is undated.
+
+    A pull request can show changes made after its `observed_at`, but none after its
+    `fetched_at`. A review, and a pull request of an older dataset, has only an
+    `observed_at`, taken after its fetch.
+    """
+    return row.get("observed_at") and (row.get("fetched_at") or row["observed_at"])
 
 
 def project_observation(kind: Kind, raw: dict[str, object]) -> dict[str, object]:
@@ -483,7 +497,7 @@ class ProjectedStore:
     def historical(self, extraction_id: UUID, cutoff: datetime) -> dict[str, list[dict[str, object]]]:
         """Conservative inputs, not reconstructed features or a complete history.
 
-        PR and mutable review snapshots require observation by the cutoff;
+        PR and mutable review snapshots must be fetched by the cutoff;
         lifecycle events use source time. Undated snapshots are not evidence.
         CI and derived features have no historical reader contract yet.
         """
@@ -494,8 +508,10 @@ class ProjectedStore:
         for kind in ("pull_requests", "reviews", "lifecycle_events"):
             rows = data[kind]
             assert isinstance(rows, list)
-            field = "created_at" if kind == "lifecycle_events" else "observed_at"
             result[kind] = [
-                row for row in rows if row.get(field) is not None and datetime.fromisoformat(row[field]) <= cutoff
+                row
+                for row in rows
+                if (known := row["created_at"] if kind == "lifecycle_events" else known_from(row)) is not None
+                and datetime.fromisoformat(str(known)) <= cutoff
             ]
         return result

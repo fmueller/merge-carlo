@@ -414,6 +414,12 @@ def test_unknown_readiness_and_origin_are_counted_not_guessed(tmp_path: Path) ->
         ({}, "2026-02-25T00:00:00Z", "no held-out arrival has seven-day follow-up"),
         ({}, "2026-01-12T00:00:00Z", "no fitting arrival has seven-day follow-up"),
         ({"observed_at": "2026-03-01T23:59:59Z"}, CUTOFF, "collected before the validation interval ended"),
+        # Requested before the end, so a merge before the end can be missing although the list arrived after it.
+        (
+            {"observed_at": "2026-03-01T23:59:59Z", "fetched_at": "2026-03-02T00:01:00Z"},
+            CUTOFF,
+            "collected before the validation interval ended",
+        ),
         ({"observed_at": None}, CUTOFF, "collected before the validation interval ended"),
         ({}, "2026-01-05T00:00:00Z", "cutoff must fall inside the analysis interval"),
         ({}, END, "cutoff must fall inside the analysis interval"),
