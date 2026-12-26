@@ -41,6 +41,7 @@ dependencies:
     - T-119-retry-responses-that-break-off
     - T-120-leave-later-reopened-work-out-of-validation
     - T-121-fail-mutation-run-on-crashed-mutants
+    - T-122-tell-ci-checks-apart
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
