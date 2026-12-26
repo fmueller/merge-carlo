@@ -9,6 +9,7 @@ dependencies:
     - T-080-model-the-pipeline-from-integration-to-production
     - T-082-collect-deployment-and-integration-history-read
     - T-122-tell-ci-checks-apart
+    - T-126-count-retries-after-failed-deployments
 updated_at: "2026-12-23T20:29:44Z"
 ---
 

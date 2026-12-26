@@ -85,23 +85,26 @@ mutmut discards calls made before the first test starts.
 
 ### Expected time
 
-**The first hosted run finished well within the limits.** Run
-[51944803999](https://github.com/fmueller/merge-carlo/actions/runs/51944803999) of
-2026-12-26 tested the 21,933 mutants of `4d7e84e`. The mutation step took 38 to 83 minutes
-per part, 58 on average and 9.6 hours in total, against its limit of 165. It is one run, so
-it does not show how much the times vary.
+**Both hosted runs in ten parts finished well within the limits.** The mutation step of a part
+may take 165 minutes. Two runs do not show how much the times vary.
 
-| Outcome | Mutants |
-| --- | --- |
-| Killed | 19,271 |
-| Timeout | 29 |
-| Survived | 2,616 |
-| No tests | 17 |
+| | Run [51944803999](https://github.com/fmueller/merge-carlo/actions/runs/51944803999) | Run [51996691607](https://github.com/fmueller/merge-carlo/actions/runs/51996691607) |
+| --- | ---: | ---: |
+| Date | 2026-12-26 | 2026-12-26 |
+| Commit | `4d7e84e` | `7f7c309` |
+| Shortest and longest part | 38 and 83 min | 40 and 84 min |
+| Average part | 58 min | 56 min |
+| All parts | 9.6 h | 9.4 h |
+| Mutants | 21,933 | 24,676 |
+| Killed | 19,271 | 21,849 |
+| Timeout | 29 | 30 |
+| Survived | 2,616 | 2,780 |
+| No tests | 17 | 17 |
 
 No mutant crashed or was left out, and every module is above the 70% floor. The lowest are
-`reporting` with 77.6% (3,218 of 4,148) and `simulation.domain` with 79.1% (326 of 412).
+`reporting` with 77.6% and `simulation.domain` with 79.1% in both runs.
 
-The rest of this section is the estimate made before that run. It chose the number of parts.
+The rest of this section is the estimate made before these runs. It chose the number of parts.
 The code at `5bd32bf` (2026-12-26) has the same 21,933 mutants, and a part runs 2,009 to
 2,392 of them.
 

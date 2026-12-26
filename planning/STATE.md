@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-26T20:41:45Z"
+updated_at: "2026-12-26T20:53:04Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,7 +10,7 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
-next_action: 'Start task T-087-calibrate-pipeline-timing-from-collected: Calibrate pipeline timing from collected deployments'
+next_action: 'Start task T-126-count-retries-after-failed-deployments: Count a deployment repeated after a failure as a retry'
 last_verification_result: pass for T-083-describe-quality-signals-by-evidence-tier at 2026-12-26T20:41:39Z
 relevant_artifacts: []
 continuation_notes:
@@ -43,7 +43,7 @@ continuation_notes:
 
 ## Next Action
 
-- Start task T-087-calibrate-pipeline-timing-from-collected: Calibrate pipeline timing from collected deployments
+- Start task T-126-count-retries-after-failed-deployments: Count a deployment repeated after a failure as a retry
 
 ## Relevant Artifacts
 
@@ -55,7 +55,7 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 16
+- todo: 17
 - in_progress: 0
 - completed: 106
 - blocked: 3

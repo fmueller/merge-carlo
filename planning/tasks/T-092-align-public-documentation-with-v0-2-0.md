@@ -45,6 +45,7 @@ dependencies:
     - T-123-read-attempt-numbers-of-repeated-workflow-runs
     - T-124-explain-unreadable-development-datasets
     - T-125-say-to-upgrade-for-newer-datasets
+    - T-126-count-retries-after-failed-deployments
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
