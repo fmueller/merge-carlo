@@ -128,6 +128,11 @@ Notable user-facing changes are recorded here using
   different calibrated model. Simulate the prepared `model/model.json` when you
   want one combined report.
 
+- Collect CI checks with `collect --ci-checks`: the check runs and commit statuses of each
+  pull request's head commit. Reruns stay separate, and a missing check is unknown, never
+  passed. If your token may not read checks, the rest of the dataset is still complete and
+  the exit code is 0. Repeat the option with `--resume`, or the stored checks are removed.
+  No model parameter uses the checks yet. See [CI checks](docs/cohort-collection.md#ci-checks).
 - See what an incomplete collection is missing. `collect` and `inspect` name up to 20 affected
   parts by kind, pull request and reason, and say what to do for each reason. They suggest
   `--resume` only where a new attempt can help. With `--json`, `collect` now prints one object

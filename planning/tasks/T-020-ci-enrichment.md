@@ -1,12 +1,12 @@
 ---
 id: T-020-ci-enrichment
 title: Enrich with optional CI check and status observations
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#ci-enrichment
 dependencies:
     - T-018-cohort-collection
-updated_at: "2026-09-11T10:31:03Z"
+updated_at: "2026-12-26T14:24:31Z"
 ---
 
 # T-020-ci-enrichment Enrich with optional CI check and status observations
@@ -39,3 +39,5 @@ CI-derived estimates.
 - A test that a green final snapshot does not produce a first-attempt failure probability.
 
 ## Implementation Notes
+
+- 2026-12-26T14:24:31Z: verification pass

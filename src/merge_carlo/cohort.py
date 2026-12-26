@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
 from uuid import uuid4
@@ -25,6 +26,13 @@ from merge_carlo.store import (
 
 # GitHub's REST name for the event the projected schema calls converted_to_draft.
 _EVENT_ALIASES = {"convert_to_draft": "converted_to_draft"}
+# A commit status has one state where a check run has a status and a conclusion.
+_STATUS_STATES = {
+    "pending": ("pending", None),
+    "success": ("completed", "success"),
+    "failure": ("completed", "failure"),
+    "error": ("completed", "error"),
+}
 _EVENTS = {"ready_for_review", "converted_to_draft", "closed", "reopened", "merged", "review_dismissed"}
 
 
@@ -42,7 +50,8 @@ def _batch(kind: Kind, results: list[Collection], fetched_at: datetime, pr_id: i
         updated_at, observed_at = (datetime.fromisoformat(str(row[name])) for name in ("updated_at", "observed_at"))
         return updated_at, content, observed_at
 
-    records: dict[int, dict[str, object]] = {}
+    # A check run and a commit status can share an ID.
+    records: dict[tuple[object, object], dict[str, object]] = {}
     reasons = [cast(Reason, result.reason) for result in results if result.status != "complete"]
     for result in results:
         for raw, requested_at in zip(result.records, result.requested_at, strict=True):
@@ -63,7 +72,7 @@ def _batch(kind: Kind, results: list[Collection], fetched_at: datetime, pr_id: i
             except StoreError:
                 reasons.append("invalid_record")
                 continue
-            identifier = cast(int, row["id"])
+            identifier = (row.get("source"), row["id"])
             previous = records.get(identifier)
             if previous is not None and previous != row:
                 # Updated PR snapshots supersede older ones; equal-time conflicts
@@ -75,9 +84,58 @@ def _batch(kind: Kind, results: list[Collection], fetched_at: datetime, pr_id: i
                 row = max(previous, row, key=rank)
             records[identifier] = row
     status = "partial" if reasons else "complete"
-    if not records and all(result.status == "unavailable" for result in results):
+    # Without the checks of one CI source, an empty other source is no answer either.
+    unavailable = [result.status == "unavailable" for result in results]
+    if not records and (any(unavailable) if kind == "ci_observations" else all(unavailable)):
         status = "unavailable"
     return Batch(kind, list(records.values()), pr_id=pr_id, status=status, reason=reason_to_keep(reasons))
+
+
+def _collect_ci(transport: GitHubTransport, base: str, pull: dict[str, object], clock: Callable[[], datetime]) -> Batch:
+    """Read both kinds of checks on the head commit stored for a pull request.
+
+    `filter=all` includes reruns, which GitHub leaves out by default. No response
+    numbers them, and older ones may be deleted, so the attempt stays unknown.
+    """
+    pr_id = cast(int, pull["id"])
+    if pull["head"] is None:
+        return Batch("ci_observations", [], pr_id=pr_id, status="unavailable", reason="unavailable")
+    sha = cast(dict[str, object], pull["head"])["sha"]
+
+    def check_run(raw: dict[str, object]) -> dict[str, object]:
+        return {
+            "id": raw.get("id"),
+            "source": "check_run",
+            "scope": "pull_request_head",
+            # A run on another commit loses its SHA here, so the projection rejects it.
+            "head_sha": sha if raw.get("head_sha") == sha else None,
+            "status": raw.get("status"),
+            "conclusion": raw.get("conclusion"),
+            "started_at": raw.get("started_at"),
+            "completed_at": raw.get("completed_at"),
+        }
+
+    def commit_status(raw: dict[str, object]) -> dict[str, object]:
+        status, conclusion = _STATUS_STATES.get(str(raw.get("state")), (None, None))
+        return {
+            "id": raw.get("id"),
+            "source": "commit_status",
+            "scope": "pull_request_head",
+            # The response does not repeat the commit it was requested for.
+            "head_sha": sha,
+            "status": status,
+            "conclusion": conclusion,
+            "created_at": raw.get("created_at"),
+        }
+
+    commit = f"{base}/commits/{sha}"
+    runs = transport.collect(f"{commit}/check-runs?filter=all&per_page=100", records_key="check_runs")
+    statuses = transport.collect(f"{commit}/statuses?per_page=100")
+    results = [
+        replace(runs, records=[check_run(raw) for raw in runs.records]),
+        replace(statuses, records=[commit_status(raw) for raw in statuses.records]),
+    ]
+    return _batch("ci_observations", results, clock(), pr_id)
 
 
 def collect_cohort(
@@ -89,13 +147,15 @@ def collect_cohort(
     *,
     resume: bool = False,
     attribution: AttributionConfig | None = None,
+    ci: bool = False,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Manifest:
     """Always start at page one; no update-time cutoff or stored offset.
 
     The half-open cohort includes creations in the interval and carry-in work
     whose latest close does not precede it. Snapshot reconciliation is not a
-    point-in-time GitHub transaction. Optional CI/features are not requested.
+    point-in-time GitHub transaction. Checks on head commits are requested only
+    with `ci`, and a failed request for them leaves the other collections unaffected.
     """
     if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository) or repository.split("/")[1] in {".", ".."}:
         raise StoreError("invalid repository")
@@ -173,7 +233,14 @@ def collect_cohort(
             lifecycle_complete=lifecycle.status == "complete",
         )
         batches.append(Batch("derived_features", [dict(feature)], pr_id=pr_id))
-        batches.append(Batch("ci_observations", [], pr_id=pr_id, status="not_requested"))
+    pending = {"status": "unavailable", "reason": "interrupted"} if ci else {"status": "not_requested"}
+    checks = [Batch("ci_observations", [], pr_id=cast(int, row["id"]), **pending) for row in pulls.records]
+    if ci:
+        # Optional requests come last, after a save of the core data. If checks are already stored, the whole
+        # earlier dataset stays until their replacements are here, because GitHub may have deleted them.
+        if not store.export(manifest.id)["ci_observations"]:
+            store.save(manifest.model_copy(update={"retrieved_at": clock()}), [*batches, *checks])
+        checks = [_collect_ci(transport, base, row, clock) for row in pulls.records]
     manifest = manifest.model_copy(update={"retrieved_at": clock()})
-    store.save(manifest, batches)
+    store.save(manifest, [*batches, *checks])
     return manifest

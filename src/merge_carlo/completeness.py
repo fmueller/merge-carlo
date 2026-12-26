@@ -8,11 +8,11 @@ from merge_carlo.store import Reason
 
 LISTED_COLLECTIONS = 20
 
+# The core collections. CI is optional: without it a dataset is still complete, and the exit code stays the same.
 _KINDS = {
     "pull_requests": "pull-request list",
     "reviews": "reviews",
     "lifecycle_events": "lifecycle events",
-    "ci_observations": "CI observations",
     "derived_features": "derived features",
 }
 _ISSUES = "https://github.com/fmueller/merge-carlo/issues"
@@ -83,7 +83,7 @@ def _rows(data: Mapping[str, object], name: str) -> list[dict[str, object]]:
 
 
 def incomplete_collections(data: Mapping[str, object]) -> dict[str, object]:
-    """Name the affected collections of one extraction in an order that does not depend on how it was stored."""
+    """Name the affected core collections of one extraction in an order that does not depend on how it was stored."""
     numbers = {row["id"]: row["number"] for row in _rows(data, "pull_requests")}
     kinds = list(_KINDS)
 
@@ -95,7 +95,12 @@ def incomplete_collections(data: Mapping[str, object]) -> dict[str, object]:
         )
 
     affected = sorted(
-        (row for row in _rows(data, "collection_status") if row["status"] in {"partial", "unavailable"}), key=order
+        (
+            row
+            for row in _rows(data, "collection_status")
+            if row["status"] in {"partial", "unavailable"} and row["kind"] in _KINDS
+        ),
+        key=order,
     )
     return {
         "total": len(affected),
@@ -123,6 +128,46 @@ def describe_incomplete(report: Mapping[str, object]) -> list[str]:
     if total > len(listed):
         lines.append(f"- Not listed: {total - len(listed)}. At most {LISTED_COLLECTIONS} are.")
     lines.extend(f"{row['reason'] or _NO_REASON} ({row['count']}): {row['advice']}" for row in _rows(report, "reasons"))
+    return lines
+
+
+def ci_summary(data: Mapping[str, object]) -> dict[str, object]:
+    """Count the pull requests for which checks were requested, and those without a full answer or any check."""
+    requested = [
+        row
+        for row in _rows(data, "collection_status")
+        if row["kind"] == "ci_observations" and row["pr_id"] is not None and row["status"] != "not_requested"
+    ]
+    incomplete = Counter(cast(str, row["reason"] or _NO_REASON) for row in requested if row["status"] != "complete")
+    with_checks = {row["pr_id"] for row in _rows(data, "ci_observations")}
+    return {
+        "requested": len(requested),
+        "incomplete": incomplete.total(),
+        "incomplete_reasons": dict(sorted(incomplete.items())),
+        "complete_without_checks": sum(
+            row["status"] == "complete" and row["pr_id"] not in with_checks for row in requested
+        ),
+    }
+
+
+def describe_ci(summary: Mapping[str, object]) -> list[str]:
+    """Render `ci_summary` as message lines. None advises a new attempt, because the core dataset does not need it."""
+    lines = []
+    reasons = cast(dict[str, int], summary["incomplete_reasons"])
+    if reasons:
+        named = ", ".join(f"{reason} ({count})" for reason, count in reasons.items())
+        lines.append(
+            f"Optional CI checks could not be fully read for {summary['incomplete']} of {summary['requested']} pull "
+            f"requests: {named}. This does not affect the other collections. Estimates based on CI checks leave out "
+            "these pull requests."
+        )
+    if "credential_in_response" in reasons:
+        lines.append("A response contained your GITHUB_TOKEN and was discarded. Revoke the token.")
+    if summary["complete_without_checks"]:
+        lines.append(
+            f"Pull requests for which GitHub returned no CI check: {summary['complete_without_checks']}. Their CI "
+            "result is unknown, not successful."
+        )
     return lines
 
 

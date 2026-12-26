@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from merge_carlo.attribution import AttributionConfig, resolve_attribution
 from merge_carlo.simulation.arrivals import TemplateArrival, WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
-from merge_carlo.store import known_from
+from merge_carlo.store import CISource, known_from
 
 Decision = Literal["approved", "changes_requested"]
 
@@ -72,11 +72,20 @@ class ReadyToMerge:
 
 @dataclass(frozen=True, slots=True)
 class CIObservation:
+    """One finished check on a pull-request head, never the summary of a commit.
+
+    An `attempt` of None is unknown, so a success may follow failures that nobody
+    recorded. For a commit status, `completed_at` is the time it was reported.
+    A `source` of None comes from an older dataset.
+    """
+
     pr_id: int
     observation_id: int
     conclusion: str | None
     completed_at: datetime
     runtime: timedelta | None
+    source: CISource | None = None
+    attempt: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -542,21 +551,28 @@ def build_features(
         if row.ready_to_merge_elapsed_completion_conditioned is not None
     )
 
-    ci_candidates = [
-        row
-        for row in _rows(data, "ci_observations")
-        if (completed_at := _optional_timestamp(row.get("completed_at"))) is not None
-        and completed_at <= cutoff
-        and _status(data, "ci_observations", cast(int, row.get("pr_id"))) == "complete"
-    ]
+    ci_complete = {
+        row["pr_id"]
+        for row in _rows(data, "collection_status")
+        if row["kind"] == "ci_observations" and row["status"] == "complete"
+    }
+    ci_candidates: list[tuple[dict[str, object], datetime]] = []
+    for ci_row in _rows(data, "ci_observations"):
+        # Checks on merge groups and trunk say nothing about the head of a pull request.
+        if ci_row.get("scope") not in (None, "pull_request_head") or ci_row["pr_id"] not in ci_complete:
+            continue
+        # A commit status has no completion time. A pending one is no result.
+        reported_at = ci_row.get("created_at") if ci_row.get("conclusion") else None
+        finished_at = _optional_timestamp(ci_row.get("completed_at") or reported_at)
+        if finished_at is not None and finished_at <= cutoff and not _late_snapshot(ci_row, cutoff):
+            ci_candidates.append((ci_row, finished_at))
     ci: list[CIObservation] = []
-    for ci_row in ci_candidates:
+    for ci_row, completed_at in ci_candidates:
         pr_id = cast(int, ci_row["pr_id"])
         ci_pull = pulls.get(pr_id)
         head = ci_pull.get("head") if ci_pull and _known_snapshot(ci_pull, cutoff) else None
         if not isinstance(head, dict) or ci_row.get("head_sha") != head.get("sha"):
             continue
-        completed_at = _timestamp(ci_row["completed_at"])
         started_at = _optional_timestamp(ci_row.get("started_at"))
         runtime = completed_at - started_at if started_at is not None and started_at <= completed_at else None
         ci.append(
@@ -566,6 +582,8 @@ def build_features(
                 cast(str | None, ci_row.get("conclusion")),
                 completed_at,
                 runtime,
+                cast(CISource | None, ci_row.get("source")),
+                cast(int | None, ci_row.get("attempt")),
             )
         )
 
@@ -579,7 +597,9 @@ def build_features(
         pull_requests=tuple(built),
         requested_change_prevalence=prevalence,
         ready_to_merge=ReadyToMerge(merge_durations),
-        ci_observations=tuple(sorted(ci, key=lambda row: (row.pr_id, row.completed_at, row.observation_id))),
+        ci_observations=tuple(
+            sorted(ci, key=lambda row: (row.pr_id, row.completed_at, row.observation_id, row.source or ""))
+        ),
         ci_coverage=(len(ci), len(ci_candidates)),
         rebuilt_history=rebuilt_history,
         observed_after_cutoff=len(late),

@@ -259,6 +259,7 @@ def test_partial_resume_restarts_enumeration_and_preserves_on_interrupt(tmp_path
     ):
         first = collect_cohort(transport, store, "example/repo", START, END, clock=lambda: NOW)
         assert rows(store.export(first.id), "collection_status")[0]["status"] == "not_requested"
+        assert store.schema_version == 1
         assert any(row["status"] == "partial" for row in rows(store.export(first.id), "collection_status"))
         phase = "complete"
         second = collect_cohort(transport, store, "example/repo", START, END, resume=True, clock=lambda: NOW)
@@ -492,3 +493,186 @@ def test_a_dismissal_keeps_only_its_review_id_and_original_state(
     assert ("dismissed_review" in event) == (stored is not None)
     assert rows(read_dataset(path), "lifecycle_events")[0]["dismissed_review"] == stored
     assert b"PRIVATE" not in path.read_bytes()
+
+
+SHA = "a" * 40
+RUN = {
+    "id": 70,
+    "head_sha": SHA,
+    "name": "PRIVATE",
+    "output": {"title": "PRIVATE"},
+    "status": "completed",
+    "conclusion": "failure",
+    "started_at": "2026-01-06T00:00:00Z",
+    "completed_at": "2026-01-06T00:10:00Z",
+}
+CHECKS = {
+    "check-runs": {"total_count": 1, "check_runs": [RUN]},
+    "statuses": [{"id": 70, "state": "success", "context": "PRIVATE", "created_at": "2026-01-06T00:20:00Z"}],
+}
+
+
+def collect_ci(
+    tmp_path: Path, answers: dict[str, httpx.Response], pulls: list[dict[str, object]] | None = None
+) -> tuple[dict[str, object], list[httpx.URL]]:
+    urls: list[httpx.URL] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        urls.append(request.url)
+        path = request.url.path
+        if path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91})
+        if path.endswith("/pulls"):
+            return httpx.Response(200, json=pulls or [pull(1, head={"sha": SHA})])
+        name = path.rsplit("/", 1)[1]
+        if name in CHECKS:
+            page = request.url.params.get("page")
+            return answers.get(name if page is None else f"{name}{page}") or httpx.Response(200, json=CHECKS[name])
+        return httpx.Response(200, json=[])
+
+    with (
+        GitHubTransport(transport=httpx.MockTransport(respond)) as transport,
+        ProjectedStore(tmp_path / "data.sqlite", WorkspaceKey.create(tmp_path / "key")) as store,
+    ):
+        manifest = collect_cohort(transport, store, "example/repo", START, END, ci=True, clock=lambda: NOW)
+        return store.export(manifest.id), urls
+
+
+def test_ci_keeps_reruns_and_shared_ids_apart_and_never_names_a_first_attempt(tmp_path: Path) -> None:
+    rerun = {**RUN, "id": 71, "conclusion": "success", "started_at": None}
+    data, urls = collect_ci(
+        tmp_path,
+        {
+            "check-runs": httpx.Response(200, json=CHECKS["check-runs"], headers={"Link": '<?page=2>; rel="next"'}),
+            "check-runs2": httpx.Response(200, json={"total_count": 2, "check_runs": [rerun]}),
+        },
+        [pull(1, head={"sha": SHA}), pull(2, head={"sha": "b" * 40})],
+    )
+    common = {"pr_id": 1, "scope": "pull_request_head", "head_sha": SHA, "observed_at": "2026-03-01T00:00:00Z"}
+    common.update(attempt=None, status="completed")
+    run = {"source": "check_run", "created_at": None, "completed_at": RUN["completed_at"]}
+    assert sorted(
+        (row for row in rows(data, "ci_observations") if row["pr_id"] == 1),
+        key=lambda row: (cast(int, row["id"]), str(row["source"])),
+    ) == [
+        {**common, **run, "id": 70, "conclusion": "failure", "started_at": RUN["started_at"]},
+        {
+            **common,
+            "source": "commit_status",
+            "id": 70,
+            "conclusion": "success",
+            "created_at": "2026-01-06T00:20:00Z",
+            "started_at": None,
+            "completed_at": None,
+        },
+        {**common, **run, "id": 71, "conclusion": "success", "started_at": None},
+    ]
+    assert "PRIVATE" not in str(data)
+    assert b"PRIVATE" not in (tmp_path / "data.sqlite").read_bytes()
+    assert next(url for url in urls if url.path.endswith("/check-runs")).params["filter"] == "all"
+
+
+@pytest.mark.parametrize(
+    "answers,expected,sources",
+    [
+        # Nothing shows whether the denied half held a failure, so an empty other half is no answer.
+        (
+            {"check-runs": httpx.Response(403), "statuses": httpx.Response(200, json=[])},
+            ("unavailable", "permission"),
+            [],
+        ),
+        ({"check-runs": httpx.Response(403)}, ("partial", "permission"), ["commit_status"]),
+        # A check that names another commit, such as a test merge, is not evidence about this head.
+        (
+            {"check-runs": httpx.Response(200, json={"check_runs": [{**RUN, "head_sha": "c" * 40}]})},
+            ("partial", "invalid_record"),
+            ["commit_status"],
+        ),
+        # Moving this time to UTC would leave the supported years.
+        (
+            {
+                "check-runs": httpx.Response(
+                    200, json={"check_runs": [{**RUN, "started_at": "0001-01-01T00:00:00+01:00"}]}
+                )
+            },
+            ("partial", "invalid_record"),
+            ["commit_status"],
+        ),
+        (
+            {"statuses": httpx.Response(200, json=[{"id": 70, "state": "PRIVATE"}])},
+            ("partial", "invalid_record"),
+            ["check_run"],
+        ),
+        (
+            {
+                "check-runs": httpx.Response(200, json={"total_count": 0, "check_runs": []}),
+                "statuses": httpx.Response(200, json=[]),
+            },
+            ("complete", None),
+            [],
+        ),
+    ],
+)
+def test_ci_that_cannot_be_read_never_affects_core_data(
+    tmp_path: Path, answers: dict[str, httpx.Response], expected: tuple[str, str | None], sources: list[str]
+) -> None:
+    data, _ = collect_ci(tmp_path, answers)
+    statuses = {row["kind"]: (row["status"], row["reason"]) for row in rows(data, "collection_status")}
+    assert statuses.pop("ci_observations") == expected
+    assert set(statuses.values()) == {("complete", None)}
+    assert [row["source"] for row in rows(data, "ci_observations")] == sources
+
+
+def test_only_a_successful_commit_status_is_stored_as_success(tmp_path: Path) -> None:
+    states = ["pending", "failure", "error", "success"]
+    found = [{"id": number, "state": state, "created_at": NOW.isoformat()} for number, state in enumerate(states, 1)]
+    data, _ = collect_ci(tmp_path, {"statuses": httpx.Response(200, json=found)})
+    stored = {row["id"]: (row["status"], row["conclusion"]) for row in rows(data, "ci_observations")}
+    assert [stored[number] for number in range(1, 5)] == [
+        ("pending", None),
+        ("completed", "failure"),
+        ("completed", "error"),
+        ("completed", "success"),
+    ]
+
+
+def test_ci_without_a_known_head_commit_is_unavailable_and_not_requested(tmp_path: Path) -> None:
+    data, urls = collect_ci(tmp_path, {}, [pull(1)])
+    assert {"kind": "ci_observations", "pr_id": 1, "status": "unavailable", "reason": "unavailable"} in rows(
+        data, "collection_status"
+    )
+    assert not any("/commits/" in url.path for url in urls)
+
+
+def test_an_interruption_during_ci_keeps_core_data_and_earlier_checks(tmp_path: Path) -> None:
+    interrupt = True
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if "/commits/" in request.url.path:
+            if interrupt:
+                raise KeyboardInterrupt
+            return httpx.Response(200, json=CHECKS[request.url.path.rsplit("/", 1)[1]])
+        if request.url.path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91})
+        return httpx.Response(200, json=[pull(1, head={"sha": SHA})] if request.url.path.endswith("/pulls") else [])
+
+    with (
+        GitHubTransport(transport=httpx.MockTransport(respond)) as transport,
+        ProjectedStore(tmp_path / "data.sqlite", WorkspaceKey.create(tmp_path / "key")) as store,
+    ):
+        with pytest.raises(KeyboardInterrupt):
+            collect_cohort(transport, store, "example/repo", START, END, ci=True, clock=lambda: NOW)
+        data = store.export(store.manifests()[0].id)
+        statuses = {row["kind"]: (row["status"], row["reason"]) for row in rows(data, "collection_status")}
+        assert statuses.pop("ci_observations") == ("unavailable", "interrupted")
+        assert set(statuses.values()) == {("complete", None)}
+
+        # GitHub may have deleted the stored checks, so they go only once their replacements are here.
+        interrupt = False
+        manifest = collect_cohort(transport, store, "example/repo", START, END, ci=True, resume=True, clock=lambda: NOW)
+        stored = store.export(manifest.id)
+        assert len(rows(stored, "ci_observations")) == 2
+        interrupt = True
+        with pytest.raises(KeyboardInterrupt):
+            collect_cohort(transport, store, "example/repo", START, END, ci=True, resume=True, clock=lambda: NOW)
+        assert store.export(manifest.id) == stored

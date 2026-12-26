@@ -6,6 +6,8 @@ from typing import cast, get_args
 import pytest
 
 from merge_carlo.completeness import (
+    ci_summary,
+    describe_ci,
     describe_incomplete,
     describe_unknown_dismissals,
     dismissal_counts,
@@ -132,3 +134,12 @@ def test_unknown_dismissals_are_not_confused_with_older_or_valid_ones() -> None:
     assert counts == {"stored": 6, "unknown_state_or_review_id": 3, "collected_without_these_fields": 2}
     assert describe_unknown_dismissals(counts) == ["Dismissals with an unknown original state or review ID: 3."]
     assert describe_unknown_dismissals({**counts, "unknown_state_or_review_id": 0}) == []
+
+
+def test_a_token_leaked_through_optional_ci_is_still_urgent() -> None:
+    data = dataset(("ci_observations", 1001, "credential_in_response"))
+    data["ci_observations"] = []
+    assert describe_incomplete(incomplete_collections(data)) == []
+    lines = describe_ci(ci_summary(data))
+    assert len(lines) == 2
+    assert "Revoke the token" in lines[1] and "--resume" not in lines[1]

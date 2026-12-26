@@ -36,12 +36,16 @@ with ProjectedStore(Path("observations.sqlite"), key) as store:
 
 ## Projection and schema contract
 
-Schema 1 holds `schema_migrations`, `workspace` (key fingerprint only),
+The schema holds `schema_migrations`, `workspace` (key fingerprint only),
 `extractions`, `pull_requests`, `reviews`, `lifecycle_events`, `ci_observations`,
 `derived_features`, and `collection_status`. Initialization and schema recording
-are one write transaction. Reopening schema 1 is idempotent; unknown versions
-are rejected, never downgraded. Each connection enables foreign keys and checks
-existing references. Child observations refer to the PR within their extraction.
+are one write transaction. Reopening is idempotent; unknown versions
+are rejected, never downgraded. A new file has schema 1. The first save of a [CI
+record](#ci-records) with a source raises it to 2, which only rebuilds `ci_observations`:
+content hashes of all stored extractions stay the same. It stays 2 when the records are
+removed, and earlier versions of merge-carlo refuse the file. Each connection enables foreign keys and checks
+existing references. Child observations refer to the PR within their extraction; only
+CI records may have none.
 SQL binds all values; interpolated table names come only from source constants.
 
 Only typed allowlisted fields survive projection: numeric immutable IDs, PR
@@ -70,16 +74,38 @@ value](feature-builder.md#dismissed-reviews) leaves the collection complete. An 
 saved without the object keeps lacking it: the content hash of an older dataset does not
 change, and its dismissals are not taken for unknown ones. Older versions of merge-carlo
 cannot read a dataset with the field. `ProjectedStore.save` itself still rejects an
-unsupported state or ID. CI inputs are
-check-run shaped. Collection persists one derived attribution feature per PR
+unsupported state or ID. Collection persists one derived attribution feature per PR
 with readiness time, basis and policy; declared origin and resolution basis; and
 mechanistic-fit eligibility with an explicit exclusion reason. Unknown origin is
 never inferred from actor kind.
 
+## CI records
+
+A CI record is one check run or one commit status, never a summary of a commit:
+
+| Field | Value |
+|---|---|
+| `source` | `check_run` or `commit_status`. The two can share an `id`. |
+| `scope` | `pull_request_head`, `merge_group` or `trunk`. `collect` stores only the first. |
+| `head_sha` | The commit the check belongs to |
+| `attempt` | A positive number, or null for unknown. `collect` always stores null, because GitHub states none. |
+| `status`, `conclusion` | As GitHub states them for a check run. For a status, `pending` has no conclusion; `success`, `failure` and `error` are the conclusion of a `completed` one. |
+| `started_at`, `completed_at` | Check runs only |
+| `created_at` | Commit statuses only: when the status was reported |
+| `observed_at` | After the checks of the pull request had arrived |
+
+Extraction, `pr_id`, `scope`, `source` and `id` identify a record, so one check run can be
+stored for a merge group and for trunk. A `pull_request_head` record needs a `pr_id`; the
+other scopes may leave it null. Names, contexts, URLs and output are not stored.
+
+A record without `source` has the shape of earlier versions. It still needs a `pr_id`, is
+stored without the new fields, and keeps its content hash.
+
 ## Atomicity and semantic hashes
 
 Pass **one reconciled batch per collection**, not one batch per HTTP page. Child
-batches require `pr_id`, the immutable PR ID (not its repository-local number).
+batches require `pr_id`, the immutable PR ID (not its repository-local number); a CI
+batch for merge groups or trunk leaves it out.
 Identical duplicate records collapse. Conflicting duplicates and repeated batches
 are rejected rather than resolved by arrival order. Batch order does not matter.
 Every supplied batch preserves `complete`, `partial`, `unavailable`, or

@@ -366,13 +366,16 @@ def _coverage(
     manifest = cast(dict[str, object], view["manifest"])
     counts = count_attributions(view)
     status: dict[str, CollectionStatus] = dict.fromkeys(_SOURCE_FAMILIES, "complete")
+    # A view at the cutoff holds no checks, even if the collection read some later.
+    ci = {row["status"] for row in _rows(view, "collection_status") if row["kind"] == "ci_observations"}
+    status["ci_observations"] = "unavailable" if ci - {"not_requested"} else "not_requested"
     return CalibrationCoverage(
         dataset_content_hash=dataset_content_hash,
         repository=f"github-repository-id:{manifest['repository_id']}",
         analysis_start=_time(manifest["analysis_start"]),
         analysis_end=_time(manifest["analysis_end"]),
         retrieved_at=retrieved_at,
-        collection_status={**status, "ci_observations": "not_requested"},
+        collection_status=status,
         readiness_policy=policy,
         readiness_basis_counts=counts.readiness_basis,
         origin_counts=counts.origin,

@@ -252,6 +252,65 @@ def test_rejected_and_unsupported_records_are_named_without_their_content(
 
 
 @pytest.mark.unit
+def test_denied_ci_succeeds_without_advising_resume_and_core_failures_still_exit_three(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = "2026-01-05T00:00:00Z"
+    pulls = [
+        {
+            "id": identifier,
+            "number": identifier + 10,
+            "state": "open",
+            "created_at": created,
+            "updated_at": created,
+            "head": {"sha": letter * 40},
+        }
+        for identifier, letter in ((1, "a"), (2, "b"))
+    ]
+    core = 200
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91})
+        if path.endswith("/pulls"):
+            return httpx.Response(200, json=pulls)
+        if "/commits/" in path:
+            empty = {"total_count": 0, "check_runs": []} if path.endswith("check-runs") else []
+            return httpx.Response(403 if "a" * 40 in path else 200, json=empty)
+        return httpx.Response(core, json=[])
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    out = tmp_path / "out"
+    args = ["collect", "--repo", "example/repo", "--out", str(out), "--workspace", str(tmp_path / "private")]
+    args += ["--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z", "--ci-checks"]
+    ci_lines = [
+        "Optional CI checks could not be fully read for 1 of 2 pull requests: permission (1). This does not "
+        "affect the other collections. Estimates based on CI checks leave out these pull requests.",
+        "Pull requests for which GitHub returned no CI check: 1. Their CI result is unknown, not successful.",
+    ]
+    result = runner.invoke(app, args)
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert result.stdout.splitlines() == ["Collection complete.", *ci_lines]
+
+    inspected = runner.invoke(
+        app, ["inspect", "--dataset", str(out / "dataset.sqlite"), "--out", str(tmp_path / "inspection")]
+    )
+    assert inspected.stdout.splitlines()[2:] == ci_lines
+    markdown = (tmp_path / "inspection/report.md").read_text(encoding="utf-8")
+    assert all(f"- {line}" in markdown for line in ci_lines)
+    assert "## Incomplete collections" not in markdown
+    assert "do not show which result came from a first attempt" in markdown
+    assert "Partial and unavailable endpoint collections" in markdown
+
+    core = 404
+    result = runner.invoke(app, [*args, "--resume"])
+    assert result.exit_code == 3
+    assert result.stdout.splitlines()[0] == "Collection incomplete. Parts affected: 4."
+    assert result.stdout.splitlines()[-2:] == ci_lines
+
+
+@pytest.mark.unit
 def test_collect_cli_and_resume(runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"id": 91} if request.url.path == "/repos/example/repo" else [])

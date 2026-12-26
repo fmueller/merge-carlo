@@ -83,6 +83,8 @@ Timestamp = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezo
 Sha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")]
 Kind = Literal["pull_requests", "reviews", "lifecycle_events", "ci_observations", "derived_features"]
 Status = Literal["complete", "partial", "unavailable", "not_requested"]
+CISource = Literal["check_run", "commit_status"]
+CIScope = Literal["pull_request_head", "merge_group", "trunk"]
 Reason = Literal[
     "page_limit",
     "request_limit",
@@ -130,6 +132,7 @@ class Batch(BaseModel):
     """One complete collection result, not one transport page.
 
     A PR batch has no parent; child batches use the immutable PR identifier.
+    CI on a merge-group or trunk commit belongs to the repository and may omit it.
     Omitted collections remain omitted, never inferred complete.
     """
 
@@ -145,7 +148,7 @@ class Batch(BaseModel):
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
-        if (self.kind == "pull_requests") != (self.pr_id is None):
+        if self.kind != "ci_observations" and (self.kind == "pull_requests") != (self.pr_id is None):
             raise ValueError("invalid collection parent")
         if self.status in ("not_requested", "unavailable") and self.records:
             raise ValueError("unavailable collection has records")
@@ -229,12 +232,26 @@ class _CI(_Projection):
             "action_required",
             "stale",
             "startup_failure",
+            "error",
         ]
         | None
     ) = None
     started_at: Timestamp | None = None
     completed_at: Timestamp | None = None
     head_sha: Sha | None = None
+
+
+class _CIRecord(_CI):
+    """An observation that states its origin. Rows without a source come from older datasets and stay as they are."""
+
+    source: CISource
+    scope: CIScope
+    head_sha: Sha
+    # None is unknown, never a first attempt.
+    attempt: Identifier | None = None
+    # When a commit status was reported. It has neither a start nor a completion time.
+    created_at: Timestamp | None = None
+    observed_at: Timestamp
 
 
 class _Feature(_Projection):
@@ -315,17 +332,18 @@ def known_from(row: Mapping[str, object]) -> object:
     """Return the earliest time from which a view may use a snapshot, or None if it is undated.
 
     A pull request can show changes made after its `observed_at`, but none after its
-    `fetched_at`. A review, and a pull request of an older dataset, has only an
-    `observed_at`, taken after its fetch.
+    `fetched_at`. Reviews, CI records and pull requests of older datasets have only an
+    `observed_at`, taken after their fetch.
     """
     return row.get("observed_at") and (row.get("fetched_at") or row["observed_at"])
 
 
 def project_observation(kind: Kind, raw: dict[str, object]) -> dict[str, object]:
     """Validate and allowlist a transient record; actor pseudonymization is at save."""
+    model = _CIRecord if kind == "ci_observations" and "source" in raw else _MODELS[kind]
     try:
-        return _MODELS[kind].model_validate(raw).model_dump(mode="json")
-    except ValidationError:
+        return model.model_validate(raw).model_dump(mode="json")
+    except (ValidationError, OverflowError):
         pass
     # Raised outside the handler, so the error does not reference the rejected input.
     raise StoreError("invalid projected observation")
@@ -359,6 +377,19 @@ _MIGRATION_1 = (
     "kind TEXT NOT NULL, pr_id INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT, "
     "PRIMARY KEY (extraction_id, kind, pr_id))",
 )
+# Applied by the first save that holds a CI record with a source, and never undone. Other files stay at
+# version 1. A null pr_id satisfies the foreign key.
+_MIGRATION_2 = (
+    "ALTER TABLE ci_observations RENAME TO ci_observations_1",
+    "CREATE TABLE ci_observations (extraction_id TEXT NOT NULL REFERENCES extractions(id) ON DELETE CASCADE, "
+    "pr_id INTEGER, scope TEXT NOT NULL, source TEXT NOT NULL, id INTEGER NOT NULL, payload TEXT NOT NULL, "
+    "PRIMARY KEY (extraction_id, pr_id, scope, source, id), "
+    "FOREIGN KEY (extraction_id, pr_id) REFERENCES pull_requests(extraction_id, id) ON DELETE CASCADE)",
+    "INSERT INTO ci_observations SELECT extraction_id, pr_id, '', '', id, payload FROM ci_observations_1",
+    "DROP TABLE ci_observations_1",
+    "INSERT INTO schema_migrations VALUES (2)",
+)
+SUPPORTED_VERSIONS = ([(1,)], [(1,), (2,)])
 
 
 class ProjectedStore:
@@ -386,7 +417,7 @@ class ProjectedStore:
             versions = self._db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
             if existing_only and not versions:
                 raise StoreError("existing projected store required")
-            if versions not in ([], [(1,)]):
+            if versions and versions not in SUPPORTED_VERSIONS:
                 raise StoreError("unsupported schema")
             if not versions:
                 for statement in _MIGRATION_1:
@@ -406,7 +437,7 @@ class ProjectedStore:
 
     @property
     def schema_version(self) -> int:
-        return 1
+        return cast(int, self._db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
 
     def __enter__(self) -> Self:
         return self
@@ -418,7 +449,7 @@ class ProjectedStore:
 
     def save(self, manifest: Manifest, batches: list[Batch]) -> None:
         """Project before beginning a write; rollback the entire replacement on error."""
-        projected: dict[tuple[str, int, int], str] = {}
+        projected: dict[tuple[str, int, str, str, int], str] = {}
         statuses: dict[tuple[str, int], tuple[str, str | None]] = {}
         try:
             for batch in batches:
@@ -434,7 +465,10 @@ class ProjectedStore:
                         if actor is not None:
                             assert isinstance(actor, dict)
                             actor["id"] = self._key.actor(actor["id"])
-                    record_key = (batch.kind, parent, cast(int, data["id"]))
+                    scope, source = (cast(str, data.get(name, "")) for name in ("scope", "source"))
+                    if batch.kind == "ci_observations" and not parent and scope in ("", "pull_request_head"):
+                        raise StoreError("missing collection parent")
+                    record_key = (batch.kind, parent, scope, source, cast(int, data["id"]))
                     payload = _canonical(data)
                     if record_key in projected and projected[record_key] != payload:
                         raise StoreError("conflicting duplicate observation")
@@ -446,6 +480,11 @@ class ProjectedStore:
         extraction_id = str(manifest.id)
         try:
             self._db.execute("BEGIN IMMEDIATE")
+            version = self.schema_version
+            if version == 1 and any(source for _, _, _, source, _ in projected):
+                for statement in _MIGRATION_2:
+                    self._db.execute(statement)
+                version = 2
             self._db.execute("DELETE FROM extractions WHERE id = ?", (extraction_id,))
             self._db.execute(
                 "INSERT INTO extractions VALUES (?, ?)",
@@ -453,12 +492,17 @@ class ProjectedStore:
             )
             # Parent rows always precede children, regardless of completion order.
             for name in _MODELS:
-                for (kind, parent, identifier), payload in sorted(projected.items()):
+                for (kind, parent, scope, source, identifier), payload in sorted(projected.items()):
                     if name != kind:
                         continue
                     if kind == "pull_requests":
                         self._db.execute(
                             "INSERT INTO pull_requests VALUES (?, ?, ?)", (extraction_id, identifier, payload)
+                        )
+                    elif kind == "ci_observations" and version == 2:
+                        self._db.execute(
+                            "INSERT INTO ci_observations VALUES (?, ?, ?, ?, ?, ?)",
+                            (extraction_id, parent or None, scope, source, identifier, payload),
                         )
                     else:
                         self._db.execute(

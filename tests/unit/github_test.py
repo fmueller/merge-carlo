@@ -291,6 +291,13 @@ def test_invalid_payload(payload: bytes, reason: str, monkeypatch: pytest.Monkey
     assert result.records == []
 
 
+@pytest.mark.parametrize("payload", [b"[]", b"{}"])
+def test_a_wrapped_list_must_be_under_its_key(payload: bytes) -> None:
+    with GitHubTransport(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=payload))) as github:
+        result = github.collect("/check-runs", records_key="check_runs")
+    assert (result.status, result.reason, result.records) == ("unavailable", "invalid_payload", [])
+
+
 def test_redirect_validators_and_exact_limits() -> None:
     calls = 0
 

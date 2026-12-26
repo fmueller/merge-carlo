@@ -29,7 +29,8 @@ passed as `stamp`, which is the current time by default.
 `Collection.status` is `complete`, `partial`, or `unavailable`. Earlier pages
 are retained after a later failure. Limits yield `partial`, never a falsely
 complete empty history. `reason` contains a fixed diagnostic code, not server
-text. Raw record lists are transient and excluded from representations; callers
+text. `records_key` names the list in a response that wraps it in an object, such as
+`check_runs`; `total_count` is not checked. Raw record lists are transient and excluded from representations; callers
 must project them before persistence. Validators are available only for a
 single-page completed collection. Pass `etag` and/or `last_modified` to recheck
 that resource; these conditional headers are removed on pagination/redirects.
