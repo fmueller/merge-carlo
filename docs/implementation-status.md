@@ -148,8 +148,8 @@ counts (T-037).
   timezone and SQLite URI gaps were addressed by completed T-043; that old
   survivor table is not a current defect inventory.
 - The weekly mutation run is split into ten parallel jobs, because the v0.2.0 code
-  is not expected to finish in one (T-117). No hosted run has confirmed the expected time of a
-  job yet; see the
+  is not expected to finish in one (T-117). The first hosted run took 38 to 83
+  minutes per job, and every module was above the floor; see the
   [mutation policy](mutation-policy.md#weekly-run-in-ten-parts-t-117).
 
 ## Unsupported in v0.1.0
