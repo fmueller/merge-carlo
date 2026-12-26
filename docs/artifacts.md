@@ -55,12 +55,12 @@ No objects are pickled. Artifacts are:
 | `manifest.json` | Application/model/schema versions, seed/keyed PCG64 scheme, timezone, dependency/Python versions, evidence status, SHA-256 hashes, and source model/dataset lineage |
 | `resolved-scenarios.json` | Entire resolved experiment, including baseline inputs, UTC bounds and elapsed durations; `demand_kinds` distinguishes additive from replacement transforms |
 | `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced; with a merge queue, `merge_queue_provenance` gives the basis of each queue value per scenario; with bounded packaging, `packaging_provenance` gives the basis of each declared limit per scenario; with a pipeline, `pipeline_provenance` gives the basis of each of its values per scenario; with friction, `friction_provenance` gives the basis of each declared value of its `retries` and `conflicts` |
-| `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations. `merge_queue` is `null` in a run without a queue. A run with an integration policy has its measures in `batch_metrics`, and `merges` and `metrics` are `null`; in every other run `batch_metrics` is `null`. Its `post_integration_review` is `null` without review after integration, its `pipeline` without a pipeline, and its `merge_queue` without a merge queue. Its `friction` holds the [friction measures](limitations.md#friction-measures) of every such run |
+| `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations. `merge_queue` is `null` in a run without a queue. A run with an integration policy has its measures in `batch_metrics`, and `merges` and `metrics` are `null`; in every other run `batch_metrics` is `null`. Its `post_integration_review` is `null` without review after integration, its `pipeline` without a pipeline or if `deployment_limit_reached` is `true`, and its `merge_queue` without a merge queue. Its `friction` holds the [friction measures](limitations.md#friction-measures) of every such run |
 | `paired-deltas.jsonl` | One row per comparison and replication: both runs, the all-work merge difference, the differences of the other compared measures and the merge difference per added arrival, each with a reason when undefined. The relative merge difference is also undefined, as `zero_baseline`, when the compared-with run merged nothing |
-| `summary.json` | Requested/usable/engine-truncated replication counts, separate assumption/scenario/population metric summaries, paired summaries of merges, the other compared measures and the merge difference per added arrival, overrides by origin, the main settings of each merge queue, the resolved settings of each integration policy, and event probabilities |
+| `summary.json` | Requested/usable/engine-truncated replication counts and those at the deployment limit, separate assumption/scenario/population metric summaries, paired summaries of merges, the other compared measures and the merge difference per added arrival, overrides by origin, the main settings of each merge queue, the resolved settings of each integration policy, and event probabilities |
 | `summary.csv` | Long-form metric summaries with total, defined, excluded, median, central-90% bounds and undefined reason |
 | `report.md` | Deterministic six-section report, read from `summary.json` |
-| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved. A run with a merge queue adds every queue entry and build in `merge_queue`. A run with an integration policy instead lists its batches, with the increments and drawn limits of each and whether it bypassed review. An increment's `bypass_eligible` is the operator's label, not the drawn eligibility; the batch's `review_bypassed` gives the outcome. With review after integration, it also lists every review item: when it was created, started and completed, its reviewer, its findings, and whether it was unfinished at the end. With a pipeline, `pipeline` lists every deployment run (trigger, start, batches, attempts, end, outcome, the increments that failed it, and whether it was unfinished at the end) and every integrated increment (when it was ready, integrated and deployed, its attempts, and whether it was censored). A run that was truncated before the pipeline has no such entry. With friction, `friction` lists every verification attempt (batch, number, start, end, outcome), every conflict (batch, time, the increments that conflicted, the end of the delay) and every value read from a response curve (batch, time, parameter, input, value, and whether it was `extrapolated`). With the gate `merge_queue`, the batches also have `merge_queue`, whose entries name a batch, and `friction` lists no attempts |
+| `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved. A run with a merge queue adds every queue entry and build in `merge_queue`. A run with an integration policy instead lists its batches, with the increments and drawn limits of each and whether it bypassed review. An increment's `bypass_eligible` is the operator's label, not the drawn eligibility; the batch's `review_bypassed` gives the outcome. With review after integration, it also lists every review item: when it was created, started and completed, its reviewer, its findings, and whether it was unfinished at the end. With a pipeline, `pipeline` lists every deployment run (trigger, start, batches, attempts, end, outcome, the increments that failed it, and whether it was unfinished at the end) and every integrated increment (when it was ready, integrated and deployed, its attempts, and whether it was censored). If the run reached the deployment limit, this log is unfinished and has its own `engine_truncated: true`, while that of the run is `false`. A run that was truncated before the pipeline has no such entry. With friction, `friction` lists every verification attempt (batch, number, start, end, outcome), every conflict (batch, time, the increments that conflicted, the end of the delay) and every value read from a response curve (batch, time, parameter, input, value, and whether it was `extrapolated`). With the gate `merge_queue`, the batches also have `merge_queue`, whose entries name a batch, and `friction` lists no attempts |
 
 The manifest hashes every other file, including the report; it does not hash
 itself. `dataset_content_hash` currently identifies the canonical serialized
@@ -86,13 +86,23 @@ outcome value, including merges that happened before truncation; its
 `replications.jsonl` row keeps `engine_truncated: true` with null metrics, and a
 requested trace keeps its final PR states and consumed reviewer service. Any
 truncated run in any assumption set or scenario marks the whole comparison
-incomplete. The report shows the counts table in its first section and states
+incomplete.
+
+`deployment_limit_reached` in `replication_counts` gives the number of usable runs that reached
+`max_deployment_attempts`. They keep every value except those of `pipeline.*`, whose rows have the reason
+`deployment_limit_reached`. `usable` includes them, so `usable` plus `engine_truncated` is `requested`, and
+for a scenario with a pipeline, `usable` minus `deployment_limit_reached` is the number of runs with pipeline
+measures. Any run at the limit also marks the whole comparison incomplete, and the limitation
+`deployment_limit_reached` marks the bundle.
+
+The report shows the counts table in its first section and states
 that policy ranking is disabled; zero usable runs leave outcomes null, never
 zero. No report ranks policies. The reader rejects saved summaries whose counts
 do not sum to the requested replications, that miss or duplicate a count, that
 claim more defined outcomes than usable runs (paired rows are checked against
-both sides), or that record truncation in a complete comparison. CSV rows keep
-per-metric total/defined/excluded counts and do not repeat this table.
+both sides), or that record truncation in a complete comparison. It also rejects a deployment limit in a complete
+comparison or without a pipeline, and a count that differs from the runs that any `pipeline.*` row leaves
+out for it. CSV rows keep per-metric total/defined/excluded counts and do not repeat this table.
 
 Each saved comparison names both runs. `assumption` and `scenario` name the first,
 `compared_with` the second, and every delta is the first minus the second.
@@ -112,7 +122,8 @@ summarizes the
 arrival](limitations.md#work-balance-and-reviewer-service), which the report shows
 with both differences for every comparison of two pull-request runs.
 `undefined_reasons` counts, per measure, why pairs have no value: `engine_truncated` when either run was
-truncated, `different_units` for every pair when a measure would mix units,
+truncated, `deployment_limit_reached` for a `pipeline` measure when either run reached that limit,
+`different_units` for every pair when a measure would mix units,
 `no_merge_queue` when either run has no queue to measure, `not_a_pull_request_run` or
 `no_integration_policy` when either run is of the other kind, `no_declared_conflicts` when either run does not model conflicts, `no_pipeline` when either run has no
 pipeline, or the
@@ -181,8 +192,8 @@ probabilities, the attempts per run and the fix-forward delay. It is `null` with
 the [pipeline measures](limitations.md#pipeline-measures), and the limitation
 `rollback_runner_capacity_and_activation_not_modeled` marks the bundle. In a run without a pipeline, every
 `pipeline.*` row has the reason `no_pipeline`, or `engine_truncated` for a truncated run. A run in which
-an increment would need more attempts than `max_deployment_attempts` allows is truncated too, and its
-integration measures are then undefined as well.
+an increment would need more attempts than `max_deployment_attempts` allows has the reason `deployment_limit_reached`
+in these rows only. Beside the pipeline measures and their comparisons, the report names such runs with their number.
 
 `friction` in `integration_policies` holds the declared settings of a scenario's
 [friction](limitations.md#verification-retries-and-conflicts): the smallest and largest flake probability, conflict
@@ -214,7 +225,7 @@ covers merge counts only, and does not test whether a small median could be
 chance.
 
 Each row in `summary.json` counts in `undefined_reasons` why runs have no value:
-`engine_truncated`, or the metric's own reason such as `no_reviewed_merges`. The
+`engine_truncated`, `deployment_limit_reached`, or the metric's own reason such as `no_reviewed_merges`. The
 report shows [review clocks and open work](limitations.md#review-clocks-and-open-work)
 in their own tables, with the sample size and these reasons beside each clock, and the
 [work balance and reviewer service](limitations.md#work-balance-and-reviewer-service)
@@ -289,7 +300,7 @@ changes.
 5. New measurements and labels are saved in every run, whether or not the user
    declared anything new.
 
-Nine changes show how to apply this:
+Ten changes show how to apply this:
 
 - Overrides by origin: without an assumptions file, save nothing. With one,
   `origin_overrides` in `resolved-scenarios.json` holds the resolved probabilities
@@ -327,6 +338,10 @@ Nine changes show how to apply this:
   `batch_metrics.integration` change. In `summary.json`, always save the measures, with a reason in a run
   whose settings rule out blocking review of batches. Older files with blocking review of batches had such a
   queue but did not measure it, so their report shows `not_recorded`.
+- Results at the deployment limit: `deployment_limit_reached` in `replication_counts` is a new count, saved in every
+  run. Older files lack it. They were written when such a run was `engine_truncated` as a whole, so their report
+  shows `not_recorded` for the count and still says that such a run has no result. No release wrote files with a
+  pipeline, so no meaning of a released file changes.
 
 The v0.1.1 test in `tests/unit/experiment_test.py` checks this for a run without new
 inputs, and checks that every measurement v0.1.1 saved still has the same value. Its

@@ -72,7 +72,10 @@ Notable user-facing changes are recorded here using
   deployments start, how long they take, how often they fail and how long a failure blocks the next one.
   Runs start when integrated work waits, on a cadence or at weekly local times. The report shows deployed and
   undeployed work, the time from ready and from integration to deployment, failed runs by reason, the failure
-  rate and the time blocked. No speed or failure rate is built in. Fix-forward is only a delay and not coding
+  rate and the time blocked. No speed or failure rate is built in. If one piece of work needs more attempts than
+  `max_deployment_attempts`, that replication keeps its integration and review results and lacks only the deployment
+  measures. The report counts such replications beside those measures, because the values that remain can look
+  better than they are. Fix-forward is only a delay and not coding
   effort, and rollback, runner capacity and feature activation are not modeled. Start from
   [`examples/deployment-pipeline.yaml`](examples/deployment-pipeline.yaml); see
   [add a deployment pipeline](docs/configuration.md#add-a-deployment-pipeline).

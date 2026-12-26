@@ -396,8 +396,12 @@ def test_report_names_reversals_between_assumption_sets(tmp_path: Path) -> None:
         in render_report(tmp_path)
     )
 
-    truncated = compared({"steady": {"high": 1, "low": 3}}).model_copy(update={"comparison_incomplete": True})
-    path.write_text(truncated.model_dump_json())
+    # A comparison can also be incomplete because of deployments, which leaves no merge out.
+    path.write_text(steady.model_copy(update={"comparison_incomplete": True}).model_dump_json())
+    assert "Truncated runs are missing" not in render_report(tmp_path)
+    truncated = compared({"steady": {"high": None, "low": 3}}).model_dump(mode="json") | {"comparison_incomplete": True}
+    truncated["replication_counts"][1].update(usable=0, engine_truncated=10)
+    path.write_text(json.dumps(truncated))
     assert "Truncated runs are missing, so a direction can rest on few pairs" in render_report(tmp_path)
 
     path.write_text(compared({"baseline": {"high": 0, "low": 0}}).model_dump_json())
@@ -626,6 +630,7 @@ def batched(*policies: Mapping[str, object]) -> dict[str, Any]:
             "Deployment pipeline",
             batched(POLICY | {"pipeline": PIPELINE}),
             {
+                "Replications at the deployment limit": "deployment_limit_reached",
                 "Undeployed at the start": "pipeline.undeployed_increments_start",
                 "Integrated": "integration.integrated_increments",
                 "Deployed": "pipeline.deployed_increments",
@@ -678,6 +683,7 @@ def test_report_shows_each_measure_under_its_label(
             undefined_reasons={"engine_truncated": 2},
         ).model_dump(mode="json")
         for metric, value in values.items()
+        if metric != "deployment_limit_reached"
     ]
     (tmp_path / "summary.json").write_text(json.dumps(saved | {"rows": rows}))
     section = render_report(tmp_path).split(f"### {heading}\n")[1].split("\n## ")[0].splitlines()
@@ -686,7 +692,9 @@ def test_report_shows_each_measure_under_its_label(
         if header.startswith("| Assumption |"):
             shown |= dict(zip(header.split(" | ")[2:], row.split(" | ")[2:], strict=True))
     assert {label.removesuffix(" |"): cell.split(" [")[0] for label, cell in shown.items()} == {
-        label: str(values[metric]) for label, metric in columns.items()
+        # This one is not a row, and the fixture lacks it, as an older file does.
+        label: "null (not&#95;recorded)" if metric == "deployment_limit_reached" else str(values[metric])
+        for label, metric in columns.items()
     }
 
 
@@ -870,6 +878,122 @@ def test_report_names_the_extrapolated_run_on_either_side(tmp_path: Path) -> Non
     pair |= {"scenario": "baseline", "compared_with": {"assumption": "low", "scenario": "load"}}
     (tmp_path / "summary.json").write_text(json.dumps(data | {"comparisons": [pair]}))
     assert "friction curve: low / load (4 of 9 values)." in render_report(tmp_path)
+
+
+def at_deployment_limit(reached: int | None) -> dict[str, Any]:
+    """Return a bundle in which this many of the 8 usable runs of `load` reached the deployment limit."""
+    data = mixed(POLICY | {"pipeline": PIPELINE})
+    data["replication_counts"][0]["deployment_limit_reached"] = None if reached is None else 0
+    data["replication_counts"][1]["deployment_limit_reached"] = reached
+    defined, reasons = (
+        8 - (reached or 0),
+        {"engine_truncated": 2} | ({"deployment_limit_reached": reached} if reached else {}),
+    )
+    value = Metric(5) if defined else Metric(None, "no_defined_replications")
+    row = SummaryRow(
+        assumption="low",
+        scenario="load",
+        metric="pipeline.deployed_increments",
+        summary=MetricSummary(10, defined, 10 - defined, value, value, value),
+        undefined_reasons=reasons,
+    )
+    data["rows"].append(row.model_dump(mode="json"))
+    return data
+
+
+def test_report_says_how_many_runs_the_deployment_values_leave_out(tmp_path: Path) -> None:
+    def sections(reached: int | None) -> tuple[str, str, str]:
+        (tmp_path / "summary.json").write_text(json.dumps(at_deployment_limit(reached)))
+        report = html.unescape(render_report(tmp_path))
+        pipeline = report.split("### Deployment pipeline\n")[1].split("\n## ")[0]
+        compared = report.split("### Comparisons with an integration policy\n")[1].split("Backlog threshold")[0]
+        return report.split("\n## Scenario comparison")[0], pipeline, compared
+
+    better, nothing = (
+        "Some deployment values below can look better than they are.**",
+        "Some runs have no deployment values",
+    )
+    favor, balance = "these deltas can favor either run", "In every run that has these values, undeployed at the start"
+    left_out, whole = "Deployment deltas leave out every pair", "It has no result at all, not even for its integration."
+    counts, pipeline, compared = sections(3)
+    ranking = "2 of 30 runs engine-truncated and 3 of 30 runs at the deployment limit, which marks the whole"
+    assert ranking in counts and "A run at the deployment limit is usable, but has no deployment measures" in counts
+    header, rule, *_, load, _ = counts.split("zero.")[1].split("\n\n")[1].splitlines()
+    assert header == "| Assumption | Scenario | Requested | Usable | Engine-truncated | At the deployment limit |"
+    assert rule == "| --- " * 6 + "|" and load == "| low | load | 10 | 8 | 2 | 3 of 8 |"
+    # The note comes before the first value, and each table repeats the count.
+    before, *tables = pipeline.split("| Assumption | Scenario | Replications at the deployment limit |")
+    assert better in before and "for one increment: low / load (3 of 8)." in before and nothing not in before
+    assert len(tables) == 2 and all("| low | load | 3 of 8 |" in table for table in tables)
+    # Replications with more work reach the limit more often, so some values can err the other way.
+    assert "counts of deployed increments can look lower" in before and balance in before
+    # The fixture has no defined deployment delta, so there is nothing that could favor a run.
+    assert left_out in compared and "low / load (3 of 8)" in compared and favor not in compared
+    assert whole not in pipeline
+    data = at_deployment_limit(3)
+    stats = MetricSummary(10, 5, 5, *[Metric(1)] * 3)
+    data["comparisons"][0]["other_measures"] |= {
+        "pipeline.blocked_seconds": TypeAdapter(MetricSummary).dump_python(stats, mode="json")
+    }
+    (tmp_path / "summary.json").write_text(json.dumps(data))
+    assert favor in render_report(tmp_path)
+
+    counts, pipeline, compared = sections(8)
+    assert nothing in pipeline and "low / load (8 of 8)" in pipeline and better not in pipeline
+    assert left_out in compared
+
+    for reached, cell in ((0, "0 of 8"), (None, "null (not_recorded)")):
+        counts, pipeline, compared = sections(reached)
+        assert "disabled: 2 of 30 runs engine-truncated, which" in counts and "deployment limit" not in counts
+        assert better not in pipeline and nothing not in pipeline and left_out not in compared
+        assert balance not in pipeline and "In every run, undeployed at the start" in pipeline
+        assert pipeline.count(f"| low | load | {cell} |") == 2
+        # Older files count such a run as engine-truncated, and that is still what they mean.
+        assert (whole in pipeline) is (reached is None)
+        assert ("The column Replications at the deployment limit counts" in pipeline) is (reached is not None)
+
+
+@pytest.mark.parametrize(
+    "reached,mutate,message",
+    [
+        (3, lambda d: d["replication_counts"][1].update(deployment_limit_reached=9), "limit must be usable"),
+        (3, lambda d: d["replication_counts"][1].update(deployment_limit_reached=2), "leave out exactly the runs"),
+        (3, lambda d: d["replication_counts"][1].update(deployment_limit_reached=None), "leave out exactly the runs"),
+        (3, lambda d: d["rows"][0].update(undefined_reasons={"deployment_limit_reached": 2}), "exactly the runs"),
+        (0, lambda d: d["replication_counts"][1].update(deployment_limit_reached=1), "exceed usable replications"),
+        (8, lambda d: d.update(integration_policies=[POLICY]), "deployment limit needs the settings of a pipeline"),
+        (
+            3,
+            lambda d: d.update(
+                comparison_incomplete=False,
+                replication_counts=[item | {"usable": 10, "engine_truncated": 0} for item in d["replication_counts"]],
+            ),
+            "the deployment limit requires an incomplete comparison",
+        ),
+        (
+            3,
+            lambda d: d["comparisons"][0].update(
+                undefined_reasons={"pipeline.blocked_seconds": {"deployment_limit_reached": 4, "no_pipeline": 6}}
+            ),
+            "need a run that reached it",
+        ),
+        (
+            3,
+            lambda d: d["comparisons"][0].update(
+                undefined_reasons={"integration.integrated_increments": {"deployment_limit_reached": 1, "x": 9}}
+            ),
+            "need a run that reached it",
+        ),
+    ],
+)
+def test_reject_deployment_limits_that_do_not_add_up(
+    reached: int, mutate: Callable[[dict[str, Any]], object], message: str
+) -> None:
+    data = at_deployment_limit(reached)
+    Summary.model_validate(data)
+    mutate(data)
+    with pytest.raises(ValidationError, match=message):
+        Summary.model_validate(data)
 
 
 @pytest.mark.parametrize("scenarios", [["gone"], ["load", "load"]])

@@ -272,8 +272,10 @@ class BatchRunMetrics:
     friction: FrictionMetrics
     # None without review after integration.
     post_integration_review: PostIntegrationReviewMetrics | None = None
-    # None without a pipeline.
+    # None without a pipeline and at the deployment limit.
     pipeline: PipelineMetrics | None = None
+    # An increment needed more attempts than the pipeline allows. Everything else here is complete.
+    deployment_limit_reached: bool = False
     # None without a merge queue. An entry is a batch.
     merge_queue: MergeQueueMetrics | None = None
 
@@ -282,7 +284,8 @@ class BatchRunMetrics:
 class IntegrationResult:
     """Batches in the order of packaging. A truncated run is a diagnostic without a usable outcome.
 
-    The pipeline can truncate a run whose integration is complete.
+    Only a limit of the integration truncates it. If the pipeline reaches its own limit, only the log
+    of the pipeline is truncated.
     """
 
     batches: tuple[BatchResult, ...]
@@ -824,7 +827,7 @@ def run_integration(
                 replication=replication,
             )
         )
-        truncated = truncated or (log is not None and log.engine_truncated)
+        limit_reached = log is not None and log.engine_truncated
         for run in runs.values():
             finish_attempt(run, None, None)
             finish_conflict(run, None)
@@ -862,7 +865,8 @@ def run_integration(
                     queued=queue is not None,
                 ),
                 None if items is None else _measure_items(items, batches, measurement),
-                None if policy is None or log is None else measure_pipeline(log, policy, measurement),
+                None if policy is None or log is None or limit_reached else measure_pipeline(log, policy, measurement),
+                limit_reached,
                 None
                 if queue_log is None or queue_policy is None
                 else _measure_queue(queue_log, queue_policy, friction, measurement),

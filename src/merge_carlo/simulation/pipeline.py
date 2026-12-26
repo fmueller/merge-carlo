@@ -137,7 +137,7 @@ class IncrementDeployment:
 class PipelineLog:
     """Runs in the order they started and increments in the order they integrated, over the whole run.
 
-    A truncated log is a diagnostic without a usable outcome.
+    A truncated log is a diagnostic without a usable outcome. The integration it reads stays usable.
     """
 
     runs: tuple[DeploymentRun, ...]

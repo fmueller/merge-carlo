@@ -2243,7 +2243,7 @@ PIPELINES = f"""  - name: plain
   - name: failing
     integration: {{<<: *single, policy: direct_to_trunk, review: continuous_post_integration_review}}
     pipeline: &failing {{<<: *prompt, increment_failure_probability: 1}}
-  - name: truncated
+  - name: limited
     integration: *single
     pipeline: {{<<: *failing, duration_seconds: [600, 900, 300], max_deployment_attempts: 1}}
 comparisons:
@@ -2294,18 +2294,18 @@ def test_pipelines_deploy_the_same_integrations_at_other_times(tmp_path: Path) -
         ("increments_per_successful_run", "no_successful_runs"),
     ):
         assert rows["failing", name]["undefined_reasons"] == {reason: 2}
-    # A run without a pipeline gives a reason and never a zero, and the safety limit leaves no outcome at all.
+    # A run without a pipeline gives a reason and never a zero, and so does one that reached the deployment limit.
     saved = [name for scenario, name in rows if scenario == "plain" and rows[scenario, name]["metric"] != name]
     assert len(saved) == 14
     for name in saved:
         assert rows["plain", name]["undefined_reasons"] == rows["baseline", name]["undefined_reasons"]
         assert rows["plain", name]["undefined_reasons"] == {"no_pipeline": 2}
-        assert rows["truncated", name]["undefined_reasons"] == {"engine_truncated": 2}
-    assert rows["truncated", "integration.integrated_increments"]["undefined_reasons"] == {"engine_truncated": 2}
+        assert rows["limited", name]["undefined_reasons"] == {"deployment_limit_reached": 2}
     # No pipeline changes anything else that a run measures.
     others = [name for scenario, name in rows if scenario == "plain" and name not in saved]
     for name in others:
-        assert rows["plain", name]["summary"] == rows["prompt", name]["summary"] == rows["scheduled", name]["summary"]
+        for scenario in ("prompt", "scheduled", "limited"):
+            assert rows[scenario, name]["summary"] == rows["plain", name]["summary"]
 
     failing, _, _, scheduled = summary["comparisons"]
     deltas = {name: stats["median"]["value"] for name, stats in scheduled["other_measures"].items()}
@@ -2326,32 +2326,36 @@ def test_pipelines_deploy_the_same_integrations_at_other_times(tmp_path: Path) -
     weekly = resolved[3]["integration"]["pipeline"]
     assert weekly["calendar"] == {"timezone": "Europe/Berlin", "times": [{"weekday": 1, "at": "02:00:00"}]}
     card = json.loads((out / "model-card.json").read_text())["pipeline_provenance"]
-    assert set(card) == {"prompt", "scheduled", "weekly", "failing", "truncated"}
+    assert set(card) == {"prompt", "scheduled", "weekly", "failing", "limited"}
     assert card["weekly"] == {name: basis for name, basis in weekly["basis"].items() if name != "cadence_seconds"}
     assert {name for name, basis in card["weekly"].items() if basis != "assumed"} == {"duration_seconds"}
     assert not {"cadence_seconds", "calendar"} & card["prompt"].keys()
     traces = {row["scenario"]: row["diagnostics"][1] for row in map(json.loads, (out / "traces.jsonl").open())}
     assert "pipeline" not in traces["plain"]
     assert [run["ended_at"] for run in traces["prompt"]["pipeline"]["runs"]] == [86_400, 87_000, 91_500, None]
-    # The integration of a run that its pipeline truncates is complete.
-    assert traces["truncated"]["engine_truncated"] and traces["truncated"]["batches"] == traces["plain"]["batches"]
+    # At the deployment limit, the integration is complete and the log of the pipeline is not.
+    assert not traces["limited"]["engine_truncated"] and traces["limited"]["pipeline"]["engine_truncated"]
+    assert traces["limited"]["batches"] == traces["plain"]["batches"]
+    assert [run["outcome"] for run in traces["limited"]["pipeline"]["runs"]] == ["increment_failure"]
 
     report = html.unescape((out / "report.md").read_text())
     sections = {part.splitlines()[0]: part for part in re.split(r"\n##+ ", report)}
     pipeline = sections["Deployment pipeline"]
     assert "| prompt | per_integration | none | 600 | 0 | 0 | 1 | 1000 | 100 |" in pipeline
-    assert "| truncated | per_integration | none | 300 to 900 | 1 | 0 | 1 | 1000 | 1 |" in pipeline
+    assert "| limited | per_integration | none | 300 to 900 | 1 | 0 | 1 | 1000 | 1 |" in pipeline
     assert "| weekly | scheduled | weekly times: 1, Europe/Berlin | 600 |" in pipeline
     assert "Fix-forward is not modeled as coding effort." in pipeline
     assert "not evidence of a defect. Rollback, runner capacity and feature activation are not modeled." in pipeline
     assert "Deployed work has reached production. That does not mean that users received it." in pipeline
-    assert "| base | failing | 2 [2, 2] | 2 [2, 2] | 0 [0, 0] | 4 [4, 4] | no value (no_deployed_increments) |" in (
-        pipeline
+    failed = (
+        "| base | failing | 0 of 2 | 2 [2, 2] | 2 [2, 2] | 0 [0, 0] | 4 [4, 4] | no value (no_deployed_increments) |"
     )
+    assert failed in pipeline
     assert "undeployed at the end is neither deployed nor failed." in pipeline
     assert "| base | plain |" not in pipeline
     assert "It is neither a deployment nor a release." in sections["Integration policies"]
-    assert "would need more attempts than the limit per increment above is engine-truncated" in pipeline
+    assert "| base | limited | 2 of 2 | no value (deployment_limit_reached) | 2 [2, 2] | no value" in pipeline
+    assert "| base | prompt | 0 of 2 | 2 [2, 2] |" in pipeline
     compared = sections["Comparisons with an integration policy"]
     assert "base / prompt | pipeline.integration_to_deployment_median (seconds) | 600 [600, 600]; 2/2" in compared
     assert "Counts of runs, the run failure rate" in compared

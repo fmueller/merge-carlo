@@ -19,6 +19,7 @@ from pydantic import TypeAdapter
 from merge_carlo import __version__
 from merge_carlo.reporting import (
     COMPARED_MEASURES,
+    DEPLOYMENT_LIMIT_REACHED,
     DEPLOYMENT_LIMITS_NOT_MODELED,
     FRICTION_CURVE_EXTRAPOLATED,
     MAX_SUMMARY_BYTES,
@@ -70,9 +71,10 @@ from merge_carlo.simulation.pipeline import PipelineMetrics, PipelinePolicy
 from merge_carlo.simulation.runner import Experiment, PairedRuns, RunCounts, RunName, Scenario, run_experiment
 
 # Reasons that hold for a whole run. They come before what the other run of a pair lacks, so a measure has at most
-# one reason besides truncation, as _summary_size_bound assumes.
+# one reason besides the two limits, as _summary_size_bound assumes.
 _RUN_REASONS = (
     "engine_truncated",
+    DEPLOYMENT_LIMIT_REACHED,
     "no_merge_queue",
     "not_a_pull_request_run",
     "no_integration_policy",
@@ -170,6 +172,7 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
     """Name every saved measure of one run; a truncated run has none of them."""
     metrics, batches = counts.metrics, counts.batch_metrics
     truncated = "engine_truncated" if counts.engine_truncated else None
+    undeployed = DEPLOYMENT_LIMIT_REACHED if batches is not None and batches.deployment_limit_reached else "no_pipeline"
     values = {
         f"{level}.{name}": sample
         for level in ("all_work", "new_ready")
@@ -215,7 +218,7 @@ def _run_metrics(counts: RunCounts) -> dict[str, Metric]:
         ("integration", IntegrationMetrics, truncated or "no_integration_policy"),
         ("friction", FrictionMetrics, truncated or "no_integration_policy"),
         ("post_integration_review", PostIntegrationReviewMetrics, truncated or "no_post_integration_review"),
-        ("pipeline", PipelineMetrics, truncated or "no_pipeline"),
+        ("pipeline", PipelineMetrics, truncated or undeployed),
     ):
         for field in fields(contract):
             value = measured[group].get(field.name, Metric(None, missing))
@@ -466,8 +469,12 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
     probability = Probability.model_construct(
         successes=count, trials=count, estimate=Metric(number), low=number, high=number
     )
-    # A measure is undefined for truncation and at most one reason of its own.
-    reasons = {"engine_truncated": count, "no_declared_review_capacity": count}
+
+    def reasons(measure: str) -> dict[str, int]:
+        # A measure is undefined for the limits that apply to it and at most one reason of its own.
+        limits = ["engine_truncated", *([DEPLOYMENT_LIMIT_REACHED] if measure.startswith("pipeline.") else [])]
+        return dict.fromkeys((*limits, "no_declared_review_capacity"), count)
+
     per_run = [
         SummaryRow.model_construct(
             assumption="",
@@ -475,12 +482,17 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
             metric=metric_name,
             summary=stats,
             event_probability=probability if metric_name.endswith(".backlog_exceeded") else None,
-            undefined_reasons=reasons,
+            undefined_reasons=reasons(metric_name),
         )
         for metric_name in _run_metrics(RunCounts(None, True))
     ] + [
         ReplicationCount.model_construct(
-            assumption="", scenario="", requested=count, usable=count, engine_truncated=count
+            assumption="",
+            scenario="",
+            requested=count,
+            usable=count,
+            engine_truncated=count,
+            deployment_limit_reached=count,
         )
     ]
     comparison = Comparison.model_construct(
@@ -493,7 +505,7 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
         other_measures=dict.fromkeys(COMPARED_MEASURES, stats),
         merges_per_added_arrival=stats,
         undefined_reasons={
-            **dict.fromkeys(("all_work.merges", *COMPARED_MEASURES), reasons),
+            **{measure: reasons(measure) for measure in ("all_work.merges", *COMPARED_MEASURES)},
             MERGES_PER_ADDED_ARRIVAL: {"engine_truncated": count, "no_added_arrivals": count, "unmatched_runs": count},
         },
     )
@@ -676,6 +688,8 @@ def _bundle(
             for scenario, counts in sides:
                 if counts.engine_truncated:
                     limitations.add("engine_truncated")
+                if counts.batch_metrics is not None and counts.batch_metrics.deployment_limit_reached:
+                    limitations.add(DEPLOYMENT_LIMIT_REACHED)
                 for name, sample in _run_metrics(counts).items():
                     values[(row.assumption_id, scenario, name)].append(sample)
             limitations.update(limit.split(":", 1)[0] for limit in row.limitations)
@@ -803,6 +817,7 @@ def _bundle(
                 requested=experiment.replications,
                 usable=counts.valid_replications,
                 engine_truncated=counts.engine_truncated_count,
+                deployment_limit_reached=counts.deployment_limit_count,
                 unit=counts.unit,
             )
             for (assumption, scenario), counts in sorted(run.summaries.items())
