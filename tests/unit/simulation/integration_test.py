@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast, get_args
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 from numpy.random import Generator
 
@@ -1614,7 +1614,6 @@ REVIEWERS = (Reviewer("rob", (span(0, 25), span(31, 50))), Reviewer("sue", (span
 
 
 @pytest.mark.property
-@settings(deadline=None)
 @given(
     arrivals,
     patience,
@@ -1725,7 +1724,6 @@ def test_single_increments_behave_like_pull_requests(
 
 
 @pytest.mark.property
-@settings(deadline=None)
 @given(
     arrivals,
     patience,
@@ -1782,7 +1780,6 @@ def test_single_increments_in_a_queue_that_never_ejects_one_behave_like_pull_req
 
 
 @pytest.mark.property
-@settings(deadline=None)
 @given(arrivals, patience, st.integers(0, 999), rules, st.integers(0, 6))
 def test_every_increment_ends_exactly_once(
     proposals: tuple[PullRequest, ...], abandonment: Abandonment | None, seed: int, rule: PackagingRule, delay: int
@@ -1813,7 +1810,6 @@ def test_every_increment_ends_exactly_once(
 
 
 @pytest.mark.property
-@settings(deadline=None)
 @given(arrivals, patience, st.integers(0, 999), rules, st.integers(0, 6), st.integers(0, 59))
 def test_reviews_after_integration_balance_and_never_change_it(
     proposals: tuple[PullRequest, ...],
@@ -1865,7 +1861,6 @@ def test_reviews_after_integration_balance_and_never_change_it(
 
 
 @pytest.mark.property
-@settings(deadline=None)
 @given(arrivals, st.integers(0, 999), st.integers(1, 9), st.integers(1, 40))
 def test_packaging_does_not_change_which_work_fails(
     proposals: tuple[PullRequest, ...], seed: int, count: int, age: int

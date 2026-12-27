@@ -302,7 +302,7 @@ def test_exhausted_retries_are_failed_runs(adverse: set[tuple[str | int, ...]]) 
 times = st.integers(0, 40).map(lambda value: value * 100.0)
 
 
-@settings(max_examples=60, deadline=None)
+@settings(max_examples=60)
 @given(
     first=st.lists(times, min_size=1, max_size=8),
     second=st.lists(times, min_size=8, max_size=8),

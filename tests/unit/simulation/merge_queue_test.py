@@ -7,7 +7,7 @@ from fractions import Fraction
 from typing import Any, cast
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 from numpy.random import Generator
 
@@ -1009,8 +1009,6 @@ def reviewed_run(
     )
 
 
-# One example can take longer than the default deadline on a slow machine.
-@settings(deadline=None)
 @pytest.mark.property
 @given(ready_times, full_policies, st.integers(0, 1000), st.sampled_from([2500, 4000, 100_000]), st.booleans())
 def test_queue_invariants(

@@ -4,7 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from merge_carlo.simulation.domain import LifecycleEvent, PullRequest, WorkOrigin
@@ -242,7 +242,6 @@ rules: st.SearchStrategy[PackagingRule] = st.just(OneIncrementPerBatch()) | st.b
 
 
 @pytest.mark.property
-@settings(deadline=None)
 @given(workloads(), rules)
 def test_packaging_conserves_increments(work: tuple[WorkIncrement, ...], rule: PackagingRule) -> None:
     batches = package(rule, *work, until=30)
@@ -257,7 +256,6 @@ def test_packaging_conserves_increments(work: tuple[WorkIncrement, ...], rule: P
 
 
 @pytest.mark.property
-@settings(deadline=None)
 @given(workloads(), rules, st.integers(0, 29))
 def test_packaging_does_not_look_ahead(work: tuple[WorkIncrement, ...], rule: PackagingRule, now: int) -> None:
     def known(increment: WorkIncrement) -> WorkIncrement:

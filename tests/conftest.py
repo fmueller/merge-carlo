@@ -5,7 +5,11 @@ import time
 from collections.abc import Callable, Iterator
 
 import pytest
+from hypothesis import settings
 from typer.testing import CliRunner
+
+# A property test must not fail because one example ran slowly. Hypothesis's own "ci" profile has no deadline either.
+settings.register_profile("default", settings.get_profile("default"), deadline=None)
 
 
 @pytest.fixture
