@@ -15,7 +15,7 @@ import pytest
 from merge_carlo.calibration import calibrate_model, load_assumptions, write_calibration
 from merge_carlo.configuration import load_scenario_config
 from merge_carlo.features import build_features
-from merge_carlo.store import Manifest, WorkspaceKey
+from merge_carlo.store import Manifest, ProjectedStore, WorkspaceKey
 from scripts import run_live_workflow as workflow
 from tests.unit.holdout_test import CUTOFF, END, OBSERVED, calibrate, dataset
 
@@ -300,6 +300,215 @@ def test_resume_after_an_incomplete_collection_replaces_its_inspection(
     (repository,) = json.loads((output / "summary.json").read_text())["repositories"]
     assert repository["stage"] == "calibration"
     assert "Incomplete collections" not in inspection.read_text()
+
+
+class _FinishedRun:
+    """A synthetic repository that the script has taken through simulation once, with a user's file in each result."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.pulls = 10
+        self.failing = ""
+        self.requests: list[str] = []
+        self.output = tmp_path / "out"
+        self.repo = self.output / "example__repo"
+        scenarios = workflow._default_scenarios(
+            tmp_path / "scenarios.yaml", datetime(2026, 6, 16, tzinfo=UTC), "UTC", replications=1
+        )
+        self.arguments = [
+            "--repo", "example/repo", "--out", str(self.output), "--workspace", str(tmp_path / "private"),
+            "--scenarios", str(scenarios),
+        ]  # fmt: skip
+        monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(self._respond))
+        monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
+        assert workflow.main(self.arguments) == 0
+        for name in ("model", "experiment"):
+            (self.repo / name / "notes.md").write_text(f"my {name} notes", encoding="utf-8")
+        self.earlier = self.files()
+        self.pulls = 11
+        self.requests.clear()
+
+    def _respond(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        self.requests.append(path)
+        if self.failing and path.endswith(self.failing):
+            return httpx.Response(404)
+        if path.count("/") == 3:
+            return httpx.Response(200, json={"id": 91})
+        if path.endswith("/pulls"):
+            days = [f"2026-04-{day:02}T09:00:00Z" for day in range(1, self.pulls + 1)]
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": day,
+                        "number": day,
+                        "state": "open",
+                        "created_at": created,
+                        "updated_at": created,
+                        "user": {"id": 7, "type": "User"},
+                    }
+                    for day, created in enumerate(days, 1)
+                ],
+            )
+        number = int(path.split("/")[-2])
+        ready = {"id": number, "event": "ready_for_review", "created_at": f"2026-04-{number:02}T10:00:00Z"}
+        return httpx.Response(200, json=[ready] if path.endswith("/events") else [])
+
+    def files(self) -> dict[str, bytes]:
+        return {
+            path.relative_to(self.output).as_posix(): path.read_bytes()
+            for path in self.output.rglob("*")
+            if path.is_file()
+        }
+
+    def resume(self, *more: str) -> tuple[int, dict[str, Any]]:
+        code = workflow.main([*self.arguments, *more, "--resume"])
+        return code, json.loads((self.output / "summary.json").read_text())["repositories"][0]
+
+    def assert_results_set_aside(self) -> None:
+        """The earlier results are whole, but only under replaced-1."""
+        files = self.files()
+        for result in ("model/", "experiment/"):
+            prefix = f"example__repo/{result}"
+            earlier = {name: content for name, content in self.earlier.items() if name.startswith(prefix)}
+            for name, content in earlier.items():
+                assert files[name.replace(prefix, f"example__repo/replaced-1/{result}")] == content
+            # Other files can be the same for both datasets.
+            for name in earlier.keys() & {f"{prefix}{own}" for own in ("notes.md", "model.json", "manifest.json")}:
+                assert files.get(name) != earlier[name]
+
+
+@pytest.fixture
+def finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _FinishedRun:
+    return _FinishedRun(tmp_path, monkeypatch)
+
+
+def test_resume_after_a_finished_run_replaces_the_results_with_the_dataset(
+    finished: _FinishedRun, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, repository = finished.resume()
+
+    assert (code, repository["status"]) == (0, "simulated")
+    finished.assert_results_set_aside()
+    assert "example__repo/replaced-1" in capsys.readouterr().out
+    coverage, model, manifest = (
+        json.loads((finished.repo / name).read_text())
+        for name in ("inputs/calibration-coverage.json", "model/model.json", "experiment/manifest.json")
+    )
+    assert coverage["readiness_basis_counts"]["observed_event"] == 11
+    assert model["dataset_content_hash"] == manifest["dataset_content_hash"] == coverage["dataset_content_hash"]
+
+    # A second replacement leaves the first one alone.
+    first = {name: content for name, content in finished.files().items() if "/replaced-1/" in name}
+    assert finished.resume()[0] == 0
+    assert first.items() <= finished.files().items()
+    assert (finished.repo / "replaced-2/model/model.json").is_file()
+
+
+@pytest.mark.parametrize(
+    ("function", "stage", "code"),
+    [
+        ("export", "collection", 3),
+        ("write_inspection", "inspection", 2),
+        ("_coverage", "calibration-inputs", 2),
+        ("/reviews", "collection", 3),
+        ("write_calibration", "calibration", 2),
+        ("simulate", "simulation", 2),
+    ],
+)
+def test_resume_that_stops_after_the_dataset_changed_shows_no_earlier_result(
+    finished: _FinishedRun, monkeypatch: pytest.MonkeyPatch, function: str, stage: str, code: int
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("synthetic failure")
+
+    with monkeypatch.context() as patch:
+        if function == "/reviews":
+            finished.failing = function
+        else:
+            patch.setattr(ProjectedStore if function == "export" else workflow, function, fail)
+        stopped, repository = finished.resume()
+
+    assert (stopped, repository["stage"]) == (code, stage)
+    finished.assert_results_set_aside()
+    assert not (finished.repo / "experiment").exists()
+    assert (finished.repo / "model").exists() == (stage == "simulation")
+    assert repository["artifacts"]["experiment"] is repository["artifacts"]["report"] is None
+    assert (repository["artifacts"]["model"] is None) == (stage != "simulation")
+    assert all((finished.output / path).exists() for path in repository["artifacts"].values() if path)
+    assert "not replaced" not in repository["error"]
+    has_inputs = function not in ("export", "write_inspection", "_coverage")
+    assert (repository["artifacts"]["human_reviewers"] is not None) == has_inputs
+    assert (finished.repo / "inputs/reviewer-candidates.json").exists() == has_inputs
+    files = finished.files()
+    for name in ("inspection/inspection.json", "inspection/report.md", "inputs/calibration-coverage.json"):
+        assert files.get(f"example__repo/{name}") != finished.earlier[f"example__repo/{name}"]
+
+    finished.failing = ""
+    assert finished.resume()[0] == 0
+
+
+def test_resume_that_cannot_collect_keeps_the_earlier_run_and_says_so(finished: _FinishedRun) -> None:
+    finished.failing = "/repos/example/repo"
+
+    code, repository = finished.resume()
+
+    assert (code, repository["stage"]) == (3, "collection")
+    assert "The dataset was not replaced" in repository["error"]
+    kept = {name: content for name, content in finished.earlier.items() if "/" in name}
+    assert kept.items() <= finished.files().items()
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_interrupted_resume_leaves_no_summary_of_replaced_results(
+    finished: _FinishedRun, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    save = ProjectedStore.save
+
+    def interrupt(*args: Any, **_kwargs: object) -> None:
+        if stored:
+            save(*args)
+        raise KeyboardInterrupt
+
+    # The earliest moment with a new dataset, or the last one with the old dataset.
+    if stored:
+        monkeypatch.setattr(ProjectedStore, "save", interrupt)
+    else:
+        monkeypatch.setattr(workflow, "collect_cohort", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        finished.resume()
+
+    if not stored:
+        assert finished.files() == finished.earlier
+    else:
+        finished.assert_results_set_aside()
+        assert not list(finished.output.glob("summary.*"))
+
+
+@pytest.mark.parametrize(
+    "obstacle", ["model", "experiment", "inspection", "inspection/my.md", "inputs/human-reviewers.json"]
+)
+def test_resume_refuses_what_it_cannot_replace_before_it_collects(
+    finished: _FinishedRun, tmp_path: Path, obstacle: str
+) -> None:
+    path = finished.repo / obstacle
+    if obstacle == "inspection/my.md":
+        path.write_text("my notes", encoding="utf-8")
+    else:
+        path.rename(tmp_path / "elsewhere")
+        path.symlink_to(tmp_path / "elsewhere")
+    before = finished.files()
+
+    code = workflow.main([*finished.arguments, "--repo", "example/other", "--resume"])
+
+    assert code == 2
+    (blocked, _) = json.loads((finished.output / "summary.json").read_text())["repositories"]
+    assert blocked["stage"] == "input"
+    assert ("inspection/ holds" if obstacle == "inspection/my.md" else "symlinks") in blocked["error"]
+    assert "The dataset was not replaced" in blocked["error"]
+    assert not finished.requests
+    kept = {name: content for name, content in before.items() if "/" in name}
+    assert kept.items() <= finished.files().items()
 
 
 def test_runner_requires_a_token_and_redacts_it_from_diagnostics(

@@ -16,6 +16,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -38,7 +39,7 @@ from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
 from merge_carlo.github import GitHubTransport, TransportLimits
 from merge_carlo.inspection import write_inspection
-from merge_carlo.store import Manifest, ProjectedStore, StoreError, WorkspaceKey
+from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey
 
 DEFAULT_REPOSITORIES = (
     "markupsafe/markupsafe",
@@ -57,6 +58,8 @@ _SOURCE_FAMILIES = ("pull_requests", "reviews", "lifecycle_events")
 _READINESS_BASES = ("observed_event", "supported_reconstruction", "created_at_proxy", "unknown")
 _ORIGINS = ("human", "ai", "non_ai_automation", "unknown")
 _EXCLUSION_REASONS = ("reopened", "repeated_readiness_cycle", "incomplete_lifecycle", "unknown_readiness")
+_INSPECTION_FILES = ("inspection.json", "report.md")
+_RESULTS = ("model", "experiment")
 _DEFAULT_ASSUMPTIONS: dict[str, object] = {
     "review_effort": {
         "human": {"kind": "lognormal", "median_seconds": 900, "sigma": 0.4},
@@ -340,6 +343,61 @@ def _blocked(
     )
 
 
+def _rewritten_files(repo_dir: Path) -> list[Path]:
+    """List the files that describe the stored dataset, after checking that a resumed run can replace all output."""
+    files = [
+        *(repo_dir.parent / name for name in ("summary.json", "summary.md")),
+        *(repo_dir / "inspection" / name for name in _INSPECTION_FILES),
+        *(repo_dir / "inputs" / name for name in ("calibration-coverage.json", "reviewer-candidates.json")),
+    ]
+    overwritten = (repo_dir / "inputs" / name for name in ("human-reviewers.json", "calibration-assumptions.json"))
+    for path in (*files, *overwritten, *(repo_dir / name for name in _RESULTS)):
+        _assert_safe_path(path)
+    inspection_dir = repo_dir / "inspection"
+    if inspection_dir.exists() and any(
+        path.name not in _INSPECTION_FILES or not path.is_file() for path in inspection_dir.iterdir()
+    ):
+        raise RunnerInputError("inspection/ holds files that this script did not write; move them elsewhere and repeat")
+    return files
+
+
+def _set_earlier_results_aside(repo_dir: Path) -> None:
+    """Clear the way for a new dataset. The results move as whole directories, because users may have added files."""
+    outdated = _rewritten_files(repo_dir)
+    results = [repo_dir / name for name in _RESULTS if (repo_dir / name).exists()]
+    candidates = (repo_dir / f"replaced-{number}" for number in count(1))
+    aside = next(path for path in candidates if not path.exists(follow_symlinks=False))
+    if results:
+        aside.mkdir()
+    for path in outdated:
+        path.unlink(missing_ok=True)
+    for path in results:
+        path.rename(aside / path.name)
+    if results:
+        print(f"Moved the earlier {' and '.join(path.name for path in results)} to {aside}")
+
+
+class _ResumedStore(ProjectedStore):
+    """Sets earlier results aside just before the dataset changes, so a run that ends earlier leaves them in place."""
+
+    def __init__(self, path: Path, key: WorkspaceKey, repo_dir: Path) -> None:
+        super().__init__(path, key, existing_only=True)
+        self._repo_dir = repo_dir
+
+    def save(self, manifest: Manifest, batches: list[Batch]) -> None:
+        _set_earlier_results_aside(self._repo_dir)
+        super().save(manifest, batches)
+
+
+def _with_kept_results(error: BaseException, repo_dir: Path) -> BaseException:
+    """Say that results still in place are not those of this run."""
+    if not any((repo_dir / name).exists() for name in _RESULTS):
+        return error
+    return RunnerInputError(
+        f"{_safe_error(error)}. The dataset was not replaced; any model or experiment here is from an earlier run"
+    )
+
+
 def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) -> RepositoryResult:
     slug = _repo_slug(repository)
     repo_dir = options.output / slug
@@ -356,13 +414,17 @@ def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) 
             raise RunnerInputError("dataset output already exists")
         if options.resume and not dataset_path.is_file():
             raise RunnerInputError("resume requires an existing dataset")
+        if options.resume:
+            _rewritten_files(repo_dir)
     except (OSError, RunnerInputError) as error:
-        return _blocked(repository, slug, "input", error, dataset=dataset_path)
+        return _blocked(repository, slug, "input", _with_kept_results(error, repo_dir), dataset=dataset_path)
 
     try:
         with (
             GitHubTransport(limits=options.limits) as transport,
-            ProjectedStore(dataset_path, key, existing_only=options.resume) as store,
+            _ResumedStore(dataset_path, key, repo_dir)
+            if options.resume
+            else ProjectedStore(dataset_path, key) as store,
         ):
             manifest = collect_cohort(
                 transport,
@@ -376,17 +438,13 @@ def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) 
             data = store.export(manifest.id)
             dataset_hash = store.content_hash(manifest.id)
     except (OSError, SourceError, StoreError, ValueError) as error:
-        return _blocked(repository, slug, "collection", error, dataset=dataset_path)
+        return _blocked(repository, slug, "collection", _with_kept_results(error, repo_dir), dataset=dataset_path)
     for line in describe_unknown_dismissals(dismissal_counts(data)):
         print(f"{repository}: {line}")
 
     inspection_dir = repo_dir / "inspection"
     try:
         _assert_safe_path(inspection_dir)
-        if options.resume:
-            # The reports of the earlier run describe the dataset that was just replaced.
-            for name in ("inspection.json", "report.md"):
-                (inspection_dir / name).unlink(missing_ok=True)
         write_inspection(dataset_path, inspection_dir)
     except (OSError, ValueError) as error:
         return _blocked(repository, slug, "inspection", error, dataset=dataset_path)
@@ -410,8 +468,6 @@ def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) 
             error,
             dataset=dataset_path,
             inspection=inspection_dir / "report.md",
-            reviewer_candidates=candidates_path,
-            human_reviewers=human_reviewers_path,
         )
 
     if any(coverage.collection_status[family] in {"partial", "unavailable"} for family in _SOURCE_FAMILIES):
@@ -511,7 +567,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--human-reviewers", type=Path, help="JSON array of pseudonymous human reviewer IDs")
     parser.add_argument("--human-reviewer", action="append", default=[], help="One pseudonymous human reviewer ID")
     parser.add_argument("--scenarios", type=Path, help="Scenario YAML; otherwise a local default is generated")
-    parser.add_argument("--resume", action="store_true", help="Resume existing per-repository datasets")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Collect again into the existing datasets and replace what was made from them",
+    )
     parser.add_argument("--max-pages", type=int, default=100, help="Per-collection page budget")
     parser.add_argument("--max-requests", type=int, default=1000, help="Per-collection request budget")
     parser.add_argument("--max-records", type=int, default=100_000, help="Per-collection record budget")

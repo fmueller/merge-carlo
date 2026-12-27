@@ -61,14 +61,56 @@ pull-request, review, or lifecycle collections stop that repository before
 feature construction and calibration; no successful report is fabricated.
 `inspection/report.md` then names what is missing and [what you can
 do](cohort-collection.md#when-a-collection-is-incomplete). Where that is a new attempt,
-repeat the script with `--resume`, which also replaces the two inspection files. The
-script prints how many [dismissed reviews](feature-builder.md#dismissed-reviews) have an
-unknown original state or review ID, if any do. A
-simulation report is not held-out validation. To validate, pass a repository's
+repeat the script with [`--resume`](#what---resume-replaces). The script prints how many
+[dismissed reviews](feature-builder.md#dismissed-reviews) have an unknown original state or
+review ID, if any do. A simulation report is not held-out validation. To validate, pass a repository's
 dataset to [`merge-carlo prepare-validation`](validation.md#prepare-evidence-from-a-collected-dataset),
 then run `merge-carlo validate --strict`. The runner's `experiment/` uses a
 different model, so a combined report needs a simulation of the prepared model.
 Neither step establishes intervention validity.
+
+## What `--resume` replaces
+
+`--resume` collects every repository you name again, into the dataset it already has. Use
+the same `--repo`, `--start`, `--end`, `--out` and `--workspace` as before, and repeat your
+other options. It works after an incomplete collection, after a run that stopped later, and
+after a finished run.
+
+Nothing changes while the script fetches the data of a repository. Just before it stores the
+new dataset, the script:
+
+- moves `model/` and `experiment/`, with everything in them, to `replaced-1/`, or to
+  `replaced-2/` and so on if that name is taken;
+- deletes `summary.json`, `summary.md`, the two files in `inspection/`, and
+  `calibration-coverage.json` and `reviewer-candidates.json` in `inputs/`.
+
+It then writes all of them again from the new dataset, as far as the run gets. The reviewer
+roster and the assumptions in `inputs/` are overwritten with the values of the new run, so
+keep your own versions under other names. The script never deletes a `replaced-` directory.
+Its model and experiment belong to the earlier dataset; delete it when you no longer need
+it.
+
+**The earlier dataset is not kept.** An incomplete dataset replaces it too, for example when
+a limit is reached or the connection breaks after the first answer. Copy `dataset/` first if
+you may need it again.
+
+If the run stops after the dataset changed, a missing `model/` or `experiment/` means that
+there is no such result for the new dataset. If you interrupt it then, there is no summary
+until the next run ends.
+
+If GitHub does not return the repository at all, or you interrupt the script while it
+fetches, the earlier dataset, model and experiment stay. In the first case, the summary says
+that the dataset was not replaced if there is an earlier model or experiment. In the rare
+case that the new dataset cannot be stored, the earlier one stays, and its model and
+experiment are in the `replaced-` directory that the script printed.
+
+Before it collects, the script stops for a repository if `inspection/` holds other files
+than its own two, or if a path it would replace is a symbolic link. Move these elsewhere and
+repeat. Your other repositories continue, unless the link is `summary.json` or `summary.md`,
+which they share. If GitHub did not return the repository at all in its first run, it cannot
+be resumed; start it again with a new `--out`.
+
+## Authorization
 
 The runner is intended for authorized local release testing. Do not publish the
 dataset, private workspace, reviewer roster, or repository-specific model

@@ -254,8 +254,11 @@ Notable user-facing changes are recorded here using
   an existing dataset. If GitHub sends an original state or review ID that merge-carlo does not
   support, it is stored as unknown, the collection stays complete, and the commands print how many
   dismissals are affected. See [dismissed reviews](docs/feature-builder.md#dismissed-reviews).
-- The [live workflow script](docs/live-workflow.md) can continue with `--resume` after it
-  reported an incomplete collection. Before, it then stopped at the inspection.
+- The [live workflow script](docs/live-workflow.md) can continue with `--resume` after an
+  incomplete collection and after a finished run. Before, it stopped at the inspection or the
+  calibration. The earlier model and experiment, with any files you added, move to a
+  `replaced-1` directory, so they are not mistaken for results of the new dataset. See
+  [what `--resume` replaces](docs/live-workflow.md#what---resume-replaces).
 - `collect` now records conversions to draft. GitHub's event name was not
   recognized, so they were dropped silently. Collect again to add them to an
   existing dataset.
