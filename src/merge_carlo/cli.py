@@ -13,7 +13,7 @@ from typer._click.exceptions import ClickException
 from merge_carlo import __version__
 from merge_carlo.artifacts import Evidence, write_experiment
 from merge_carlo.attribution import AttributionConfig
-from merge_carlo.calibration import calibrate_model, write_calibration
+from merge_carlo.calibration import calibrate_model, describe_pipeline, write_calibration
 from merge_carlo.cohort import SourceError, collect_cohort
 from merge_carlo.completeness import (
     ci_summary,
@@ -390,7 +390,7 @@ def calibrate(
     _emit(ctx, f"Evidence status: {result.model.evidence_status}")
     for flag in result.model.evidence_flags:
         _emit(ctx, f"Evidence flag: {flag}")
-    for line in describe_unknown_dismissals(dismissal_counts(data)):
+    for line in [*describe_pipeline(result.model), *describe_unknown_dismissals(dismissal_counts(data))]:
         _emit(ctx, line)
 
 

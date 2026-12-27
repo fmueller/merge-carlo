@@ -532,6 +532,10 @@ type PipelineParameter = Literal[
 ]
 
 
+def _calibrated_or_listed(value: object) -> str:
+    return "calibrated" if value == "calibrated" else "seconds"
+
+
 class PipelineConfig(_ConfigModel):
     """Deployment of integrated batches to production. Speed and reliability have no default."""
 
@@ -546,16 +550,19 @@ class PipelineConfig(_ConfigModel):
         default=None, description="Runs can start at these local times of every week."
     )
     duration_seconds: Annotated[
-        tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...],
-        Field(
-            fail_fast=True,
-            min_length=1,
-            max_length=100_000,
-            description="Equally likely elapsed times of one attempt. One value is constant. "
-            "Never use the time from integration to deployment, which includes waiting.",
-        ),
-        BeforeValidator(_listed),
-    ]
+        Annotated[
+            tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...],
+            Field(fail_fast=True, min_length=1, max_length=100_000),
+            BeforeValidator(_listed),
+            Tag("seconds"),
+        ]
+        | Annotated[Literal["calibrated"], Tag("calibrated")],
+        Discriminator(_calibrated_or_listed),
+    ] = Field(
+        description="Equally likely elapsed times of one attempt. One value is constant. "
+        "Never use the time from integration to deployment, which includes waiting. "
+        "The word calibrated takes the observed times from the model, and fails if it has none."
+    )
     increment_failure_probability: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
     flake_probability: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
     max_run_attempts: int = Field(strict=True, ge=1, description="First attempt of a run and its flaky retries.")
@@ -582,10 +589,19 @@ class PipelineConfig(_ConfigModel):
         for name in self.basis:
             if name not in self.model_fields_set or getattr(self, name) is None:
                 raise ValueError(f"basis names {name}, which this pipeline does not set")
+        if self.duration_seconds == "calibrated" and "duration_seconds" in self.basis:
+            raise ValueError("basis names duration_seconds, but the model states the basis of a calibrated value")
         return self
 
+    def with_durations(self, seconds: tuple[float, ...], basis: Basis) -> Self:
+        """Fill in the calibrated durations of a model, with the basis it states."""
+        return self.model_copy(update={"duration_seconds": seconds, "basis": {**self.basis, "duration_seconds": basis}})
+
     def policy(self) -> PipelinePolicy:
-        """Resolve the policy; a schedule that does not fit the trigger raises ValueError."""
+        """Resolve the policy; a schedule that does not fit the trigger raises ValueError.
+
+        Calibrated durations must be filled in first.
+        """
         bases = {str(name): basis for name, basis in self.basis.items()}
         return PipelinePolicy(
             **self.model_dump(exclude={"basis", "calendar"}),
@@ -780,7 +796,11 @@ class ScenarioEntryConfig(_ConfigModel):
 
     @model_validator(mode="after")
     def supported_integration(self) -> Self:
-        workflow = self.integration_workflow()
+        checked = self
+        if self.pipeline is not None and self.pipeline.duration_seconds == "calibrated":
+            # The model is not known yet, and the durations decide nothing that is checked here.
+            checked = self.model_copy(update={"pipeline": self.pipeline.with_durations((0.0,), "assumed")})
+        workflow = checked.integration_workflow()
         if workflow is None and self.pipeline is not None:
             raise ValueError(
                 "pipeline deploys what an integration policy integrates, so this scenario also needs integration; "
@@ -988,7 +1008,7 @@ def _name(key: yaml.Node) -> str:
 
 # Errors inside these fields name the chosen kind after the field, such as `packaging.bounded`. It is no key.
 _FIELDS_WITH_KINDS = frozenset(
-    ("active_service", "demand", "packaging", "flake_probability", "probability", "delay_seconds")
+    ("active_service", "demand", "packaging", "flake_probability", "probability", "delay_seconds", "duration_seconds")
 )
 
 

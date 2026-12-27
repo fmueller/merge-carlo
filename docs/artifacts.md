@@ -54,7 +54,7 @@ No objects are pickled. Artifacts are:
 | --- | --- |
 | `manifest.json` | Application/model/schema versions, seed/keyed PCG64 scheme, timezone, dependency/Python versions, evidence status, SHA-256 hashes, and source model/dataset lineage |
 | `resolved-scenarios.json` | Entire resolved experiment, including baseline inputs, UTC bounds and elapsed durations; `demand_kinds` distinguishes additive from replacement transforms |
-| `model-card.json` | Parameter-group provenance, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced; with a merge queue, `merge_queue_provenance` gives the basis of each queue value per scenario; with bounded packaging, `packaging_provenance` gives the basis of each declared limit per scenario; with a pipeline, `pipeline_provenance` gives the basis of each of its values per scenario; with friction, `friction_provenance` gives the basis of each declared value of its `retries` and `conflicts` |
+| `model-card.json` | Parameter-group provenance, `parameter_provenance` of everything the source model holds, whether or not a run used it, distinct training-week count and unsupported risk/safety quantities; with an assumptions file, `assumption_provenance` marks every value of every set as declared or default and names the model parameters it replaced; with a merge queue, `merge_queue_provenance` gives the basis of each queue value per scenario; with bounded packaging, `packaging_provenance` gives the basis of each declared limit per scenario; with a pipeline, `pipeline_provenance` gives the basis of each of its values per scenario, and with [calibrated durations](calibration.md#deployment-pipeline), `calibrated_pipeline_values` names the model parameter, the number of observed attempts and the collection status behind them; with friction, `friction_provenance` gives the basis of each declared value of its `retries` and `conflicts` |
 | `replications.jsonl` | Streamed baseline/scenario metric pairs, identities, truncation flags and limitations. `merge_queue` is `null` in a run without a queue. A run with an integration policy has its measures in `batch_metrics`, and `merges` and `metrics` are `null`; in every other run `batch_metrics` is `null`. Its `post_integration_review` is `null` without review after integration, its `pipeline` without a pipeline or if `deployment_limit_reached` is `true`, and its `merge_queue` without a merge queue. Its `friction` holds the [friction measures](limitations.md#friction-measures) of every such run |
 | `paired-deltas.jsonl` | One row per comparison and replication: both runs, the all-work merge difference, the differences of the other compared measures and the merge difference per added arrival, each with a reason when undefined. The relative merge difference is also undefined, as `zero_baseline`, when the compared-with run merged nothing |
 | `summary.json` | Requested/usable/engine-truncated replication counts and those at the deployment limit, separate assumption/scenario/population metric summaries, paired summaries of merges, the other compared measures and the merge difference per added arrival, overrides by origin, the main settings of each merge queue, the resolved settings of each integration policy, and event probabilities |
@@ -308,7 +308,7 @@ changes.
 5. New measurements and labels are saved in every run, whether or not the user
    declared anything new.
 
-Ten changes show how to apply this:
+Eleven changes show how to apply this:
 
 - Overrides by origin: without an assumptions file, save nothing. With one,
   `origin_overrides` in `resolved-scenarios.json` holds the resolved probabilities
@@ -350,6 +350,14 @@ Ten changes show how to apply this:
   run. Older files lack it. They were written when such a run was `engine_truncated` as a whole, so their report
   shows `not_recorded` for the count and still says that such a run has no result. No release wrote files with a
   pipeline, so no meaning of a released file changes.
+- Calibrated pipeline durations: `model.json` has the new optional field `pipeline`, and possibly the parameters
+  `pipeline.duration_seconds` and `trunk_check_elapsed`. `calibrate` always saves the field, with the reason
+  `delivery_history_not_requested` if there is no delivery history, and the minimum in `calibration.json`. So new models
+  differ from earlier ones of the same dataset and have another content hash, but give the same simulated numbers. An
+  older model lacks the field and still loads. Only a scenario that asks for calibrated durations then fails, and says
+  to calibrate again.
+  `duration_seconds: calibrated` is a new allowed value in the scenario file, which stays at version 1. Leave
+  `calibrated_pipeline_values` out of `model-card.json` when no scenario asks for it.
 
 The v0.1.1 test in `tests/unit/experiment_test.py` checks this for a run without new
 inputs, and checks that every measurement v0.1.1 saved still has the same value. Its

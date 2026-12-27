@@ -528,6 +528,59 @@ def test_duty_outside_the_validation_interval_is_not_checked(tmp_path: Path) -> 
     assert evidence(tmp_path / "out")
 
 
+def test_deployments_after_the_cutoff_cannot_change_the_calibrated_pipeline(tmp_path: Path) -> None:
+    def deploy(value: Dataset, number: int, start: str, end: str, state: str = "success") -> None:
+        place = {"code": "1" * 64, "production": True}
+        row = {"id": number, "environment": place, "created_at": start, "observed_at": OBSERVED}
+        value.data["deployments"].append(
+            {**row, "sha": f"{number:040}", "task": "2" * 64, "repeat": "none", "statuses": "complete"}
+        )
+        value.data["deployment_statuses"] += [
+            {**row, "id": 2 * number + offset, "deployment_id": number, "state": name, "created_at": at}
+            for offset, (name, at) in enumerate((("in_progress", start), (state, end)))
+        ]
+
+    before = dataset()
+    before.data |= {"deployments": [], "deployment_statuses": [], "trunk_updates": []}
+    before.data["collection_status"] += [
+        {"kind": kind, "pr_id": None, "status": "complete", "reason": None}
+        for kind in ("deployments", "deployment_statuses", "trunk_updates")
+    ]
+    for number in range(20):
+        deploy(before, number, "2026-01-20T10:00:00Z", f"2026-01-20T10:{number + 1:02}:00Z")
+    after = deepcopy(before)
+    # One runs at the cutoff, and its result and all of the others come later.
+    deploy(before, 20, "2026-02-01T23:00:00Z", "2026-02-20T00:00:00Z", "in_progress")
+    deploy(after, 20, "2026-02-01T23:00:00Z", CUTOFF, "failure")
+    deploy(after, 21, CUTOFF, "2026-02-02T09:00:00Z")
+    after.data["deployments"][-1].update(environment={"code": "3" * 64, "production": True}, repeat="rollback")
+    for name, value in (("before", before), ("after", after)):
+        value.prepare(tmp_path / name)
+    bundles = [(tmp_path / name / "model/model.json").read_bytes() for name in ("before", "after")]
+    assert bundles[0] == bundles[1]
+    model = load_model(tmp_path / "after/model/model.json").model
+    (duration,) = [row for row in model.parameters if row.name == "pipeline.duration_seconds"]
+    assert duration.value_specification["seconds"] == [60.0 * (number + 1) for number in range(20)]
+    assert model.pipeline is not None
+    assert (model.pipeline.deployment_status, model.pipeline.attempts["unfinished"]) == ("complete", 1)
+
+
+def test_a_scenario_that_asks_for_a_missing_duration_does_not_stop_the_preparation(tmp_path: Path) -> None:
+    pipeline = {
+        **{"trigger": "per_integration", "duration_seconds": "calibrated", "increment_failure_probability": 0},
+        **{"flake_probability": 0, "max_run_attempts": 1, "fix_forward_seconds": 0},
+    }
+    integration = {
+        **{"policy": "short_lived_pull_request", "packaging": {"rule": "one_increment_per_batch"}},
+        **{"gate": "direct_verification", "review": "blocking_review"},
+    }
+    scenarios = scenario()
+    scenarios["scenarios"] = [{"name": "observed", "integration": integration, "pipeline": pipeline}]
+    dataset().prepare(tmp_path / "with", scenarios=scenarios)
+    dataset().prepare(tmp_path / "without")
+    assert evidence(tmp_path / "with") == evidence(tmp_path / "without")
+
+
 @pytest.mark.parametrize(
     ("scenarios", "message"),
     [

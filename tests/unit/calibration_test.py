@@ -17,11 +17,19 @@ from merge_carlo.calibration import (
     CalibrationResult,
     CalibrationThresholds,
     calibrate_model,
+    describe_pipeline,
     load_assumptions,
     render_model_card,
     write_calibration,
 )
-from merge_carlo.features import FeatureSet, PullRequestFeatures, ReadyToMerge, RequestedChangePrevalence
+from merge_carlo.features import (
+    FeatureSet,
+    PipelineHistory,
+    PullRequestFeatures,
+    ReadyToMerge,
+    RequestedChangePrevalence,
+    TrunkCheck,
+)
 from merge_carlo.simulation.arrivals import TemplateArrival, WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
 
@@ -283,7 +291,9 @@ def test_model_card_renders_all_unavailable_quantities_as_null_with_reason() -> 
     for name in ("defect_escape_rate", "security_risk_change", "policy_safety"):
         assert f"- `{name}`: `null` (reason: `unsupported_in_v0_1`)" in card
     assert "confidence interval: `null` (reason: `not_declared`)" in card
-    normalized = card
+    # Pinned before the card had a section about the pipeline.
+    before, section = card.split("## Deployment pipeline\n")
+    normalized = f"{before}## Workflow assumptions\n" + section.split("## Workflow assumptions\n")[1]
     for label in ("Application version", "Python version", "Dependency versions"):
         normalized = re.sub(rf"^- {label}: `[^`]+`", f"- {label}: `<runtime>`", normalized, flags=re.MULTILINE)
     assert hashlib.sha256(normalized.encode()).hexdigest() == (
@@ -310,6 +320,7 @@ def test_calibration_emits_model_record_and_model_card(tmp_path: Path) -> None:
     record = json.loads((tmp_path / "model" / "calibration.json").read_text())
     assert model["readiness_policy"] == record["readiness_policy"] == "strict"
     assert "history_rebuilt_at_cutoff" not in record
+    assert record["thresholds"]["min_pipeline_attempts"] == 20
     assert model["parameters"][4]["confidence_interval"] == {"reason": "not_declared", "value": None}
     assert (tmp_path / "model" / "model-card.md").read_text() == render_model_card(result)
 
@@ -382,3 +393,123 @@ def test_no_complete_week_names_the_cause_and_the_remedy(
 
     with pytest.raises(ValueError, match=f"^at least one complete training week is required.*{message}"):
         calibrate_model(empty, load_assumptions(assumptions()), coverage())
+
+
+def deployments(measured: int, **fields: object) -> PipelineHistory:
+    history = PipelineHistory(
+        "partial",
+        tuple(timedelta(seconds=60 + index) for index in range(measured)),
+        {"measured": measured, "unfinished": 2, "failed": 5},
+        environments=1,
+        tasks=1,
+    )
+    return replace(history, **fields)  # type: ignore[arg-type]
+
+
+def calibrated(history: PipelineHistory, minimum: int = 20) -> CalibrationResult:
+    return calibrate_model(
+        replace(features(), pipeline=history),
+        load_assumptions(assumptions()),
+        coverage(),
+        thresholds=CalibrationThresholds(min_pipeline_attempts=minimum),
+    )
+
+
+def test_enough_measured_deployments_give_a_duration_and_nothing_else() -> None:
+    result = calibrated(deployments(20))
+    (duration,) = [row for row in result.model.parameters if row.name.startswith("pipeline.")]
+    assert duration.value_specification == {
+        "kind": "empirical_elapsed",
+        "seconds": tuple(float(60 + index) for index in range(20)),
+        "collection_status": "partial",
+    }
+    assert (duration.basis, duration.unit, duration.sample_count) == ("derived", "elapsed_seconds", 20)
+    assert "unfinished" in duration.missingness_treatment
+    pipeline = result.model.pipeline
+    assert pipeline is not None
+    assert (pipeline.deployment_status, pipeline.attempts["failed"]) == ("partial", 5)
+    # Failures were observed, but no value may be made of them.
+    assert {name: value.reason for name, value in pipeline.unavailable.items()} == {
+        "trigger": "start_cause_not_stated",
+        "cadence_seconds": "start_cause_not_stated",
+        "calendar": "start_cause_not_stated",
+        "increment_failure_probability": "failures_reported_per_deployment",
+        "flake_probability": "flakes_not_identified",
+        "max_run_attempts": "retry_limit_not_stated",
+        "fix_forward_seconds": "delay_includes_other_waiting",
+        "max_deployment_attempts": "safety_limit_of_the_model",
+        "trunk_check_elapsed": "delivery_history_not_requested",
+    }
+    # The pipeline says nothing about how well reviews are known.
+    assert result.model.evidence_flags == calibrated(PipelineHistory()).model.evidence_flags
+    card = render_model_card(result)
+    assert "- `flake_probability`: `null` (reason: `flakes_not_identified`)" in card
+    assert "never active effort" in card and "not a defect" in card
+    assert "does not show what caused faster or slower delivery" in card
+    assert "- Production deployments known before the cutoff: `partial`" in card
+    assert '`{"failed": 5, "measured": 20, "unfinished": 2}`' in card
+    assert describe_pipeline(result.model) == [
+        "Pipeline duration: from 20 successful attempts. Deployment history before the cutoff: partial. Attempts "
+        "without a result, left out: 2. Other pipeline values must be declared."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("history", "reason"),
+    [
+        (PipelineHistory(), "delivery_history_not_requested"),
+        (deployments(0, deployment_status="unavailable"), "no_production_deployment"),
+        (deployments(19), "too_few_measured_attempts"),
+        (deployments(40, environments=2), "several_production_environments"),
+        (deployments(40, tasks=2), "several_deployment_tasks"),
+    ],
+)
+def test_missing_small_or_mixed_deployments_give_a_reason_and_no_duration(
+    history: PipelineHistory, reason: str
+) -> None:
+    result = calibrated(history)
+    assert not any(row.name.startswith("pipeline.") for row in result.model.parameters)
+    assert result.model.pipeline is not None
+    assert result.model.pipeline.unavailable["duration_seconds"].reason == reason
+    assert f"- `duration_seconds`: `null` (reason: `{reason}`)" in render_model_card(result)
+    lines = describe_pipeline(result.model)
+    assert len(lines) == (reason != "delivery_history_not_requested")
+    assert all(line.startswith(f"Pipeline duration: unavailable ({reason}).") for line in lines)
+
+
+def test_trunk_checks_are_described_per_check_apart_from_the_pipeline() -> None:
+    def check(code: str, *minutes: int) -> TrunkCheck:
+        return TrunkCheck(code, tuple(timedelta(minutes=value) for value in minutes), failed=3, repeated=1)
+
+    history = PipelineHistory(
+        check_status="partial",
+        checks=(check("build", 1, 2, 9), check("deploy", 20, 40, 90), check("rare", 5, 5)),
+        unfinished_checks=4,
+        unmeasured_checks=6,
+    )
+    result = calibrated(history, minimum=3)
+    parameter = result.model.parameters[-1]
+    assert (parameter.name, parameter.sample_count, parameter.basis) == ("trunk_check_elapsed", 6, "derived")
+    assert parameter.unit == "elapsed_seconds"
+    counts = {"successful_runs": 3, "failed_runs": 3, "commits_with_repeats": 1}
+    assert parameter.value_specification == {
+        "kind": "median_elapsed_by_check",
+        "checks": (
+            {"check": "build", "median_seconds": 120.0, **counts},
+            {"check": "deploy", "median_seconds": 2400.0, **counts},
+        ),
+        "checks_with_too_few_runs": 1,
+        "unfinished_runs": 4,
+        "unmeasured_runs": 6,
+        "collection_status": "partial",
+    }
+    # A slow check on trunk is no deployment.
+    assert result.model.pipeline is not None
+    assert result.model.pipeline.unavailable["duration_seconds"].reason == "delivery_history_not_requested"
+    assert "trunk_check_elapsed" not in result.model.pipeline.unavailable
+    few = calibrated(history, minimum=4).model
+    assert few.pipeline is not None
+    assert few.pipeline.unavailable["trunk_check_elapsed"].reason == "too_few_measured_runs"
+    none = calibrated(replace(history, checks=())).model
+    assert none.pipeline is not None
+    assert none.pipeline.unavailable["trunk_check_elapsed"].reason == "no_measured_trunk_check"

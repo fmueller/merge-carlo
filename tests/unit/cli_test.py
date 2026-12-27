@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from merge_carlo import __version__
 from merge_carlo.cli import app
-from merge_carlo.store import ProjectedStore, WorkspaceKey
+from merge_carlo.store import Batch, ProjectedStore, WorkspaceKey
 from tests.unit.documentation_test import synthetic_calibration_inputs
 
 
@@ -671,6 +671,31 @@ def test_calibrate_selects_an_extraction_and_replaces_a_bundle_only_on_request(
     assert replaced.exit_code == 0, replaced.output
     assert "Evidence status: exploratory_only" in replaced.stdout
     assert "exploratory_only" in (out / "model.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.unit
+def test_calibrate_reports_a_stored_delivery_history_that_is_too_small(runner: CliRunner, tmp_path: Path) -> None:
+    seen = {"environment": {"name": "live", "production": True}, "observed_at": "2026-09-02T00:00:00Z"}
+    created = "2026-08-05T09:00:00Z"
+    deployments = [
+        {"id": number, "sha": f"{number:040x}", "task": "deploy", "created_at": created, **seen}
+        | {"repeat": repeat, "statuses": "complete"}
+        for number, repeat in ((1, "none"), (2, "rollback"))
+    ]
+    statuses = [
+        {"id": 1, "deployment_id": 1, "state": "in_progress", "created_at": created, **seen},
+        {"id": 2, "deployment_id": 1, "state": "success", "created_at": "2026-08-05T09:10:00Z", **seen},
+    ]
+    history = (Batch("deployments", deployments), Batch("deployment_statuses", statuses))
+    paths, _ = synthetic_calibration_inputs(tmp_path / "inputs", history)
+    result = runner.invoke(app, _calibrate_args(paths, tmp_path / "model"))
+    assert result.exit_code == 0, result.output
+    assert (
+        "Pipeline duration: unavailable (too_few_measured_attempts). Deployment history before the cutoff: partial. "
+        "Attempts without a result, left out: 1." in result.stdout
+    )
+    pipeline = json.loads((tmp_path / "model/model.json").read_text())["pipeline"]
+    assert (pipeline["attempts"]["measured"], pipeline["attempts"]["rollbacks"]) == (1, 1)
 
 
 @pytest.mark.unit

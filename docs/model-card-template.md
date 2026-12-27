@@ -38,6 +38,13 @@ treatment, any grouping or fallback rule, and evidence references. A
 hand-entered assumption carries no confidence interval unless it is itself a
 declared assumption distribution.
 
+## Deployment pipeline
+
+The collection status of production deployments and of trunk checks before the
+cutoff, the deployment attempts by result, the repeats, and each pipeline value
+without an estimate as `null` with its reason. Durations that were derived are
+listed under Parameters. A card of an older model lacks this section.
+
 ## Workflow assumptions
 
 The modeled workflow class, the review scheduling rule, the reviewer roster and

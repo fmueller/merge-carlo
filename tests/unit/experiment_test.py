@@ -15,7 +15,7 @@ from pydantic import TypeAdapter, ValidationError
 from typer.testing import CliRunner
 
 import merge_carlo.experiment as experiment_module
-from merge_carlo.calibration import CalibratedModel, Parameter, Unavailable
+from merge_carlo.calibration import CalibratedModel, Parameter, PipelineCalibration, Unavailable
 from merge_carlo.cli import app
 from merge_carlo.configuration import (
     AbsenceConfig,
@@ -106,6 +106,14 @@ def write_model(path: Path, value: CalibratedModel | None = None) -> None:
         json.dumps(TypeAdapter(CalibratedModel).dump_python(value or model(), mode="json"), sort_keys=True) + "\n",
         encoding="utf-8",
     )
+
+
+PIPELINE_FIELDS: dict[str, object] = {
+    "deployment_status": "partial",
+    "trunk_check_status": "partial",
+    "attempts": {},
+    "unavailable": {},
+}
 
 
 def write_scenarios(path: Path) -> None:
@@ -607,6 +615,13 @@ def test_model_shape_validation_rejects_each_nested_contract() -> None:
     assert isinstance(interval, dict)
     interval["extra"] = True
     invalid.append((invalid_interval, "invalid model.parameters[0].confidence_interval contract"))
+
+    for pipeline, message in (
+        ({"attempts": {}}, "invalid model.pipeline contract"),
+        ({**PIPELINE_FIELDS, "unavailable": []}, "invalid model.pipeline.unavailable contract"),
+        ({**PIPELINE_FIELDS, "unavailable": {"\x1b[2J": {}}}, "invalid model.pipeline.unavailable contract"),
+    ):
+        invalid.append((model_payload() | {"pipeline": pipeline}, message))
 
     invalid_duration = model_payload()
     parameters = invalid_duration["parameters"]
@@ -1902,6 +1917,10 @@ SINGLE = """
       gate: direct_verification
       review: blocking_review
 """
+DEPLOY = (
+    "trigger: per_integration, duration_seconds: [600], increment_failure_probability: 0, flake_probability: 0, "
+    "max_run_attempts: 1, fix_forward_seconds: 0"
+)
 BATCHES = f"""  - name: short
     integration: &short{SINGLE}
   - name: capped
@@ -2370,6 +2389,107 @@ def test_pipelines_deploy_the_same_integrations_at_other_times(tmp_path: Path) -
     assert "| base | plain | base / baseline | pipeline." not in compared
     limits = next(part for name, part in sections.items() if name.startswith("Interpretation"))
     assert "no rollback, no runner capacity and no feature activation" in limits
+
+
+OBSERVED = Parameter(
+    "pipeline.duration_seconds",
+    {"kind": "empirical_elapsed", "seconds": [1200.0], "collection_status": "partial"},
+    "elapsed_seconds",
+    "derived",
+    24,
+    "successful attempts only",
+    "one environment",
+    "none",
+    ("feature_set.pipeline",),
+    Unavailable(None, "not_estimated"),
+)
+CALIBRATED = f"""  - name: declared
+    integration: &single{SINGLE}
+    pipeline: &declared {{{DEPLOY}, basis: {{duration_seconds: proxy}}}}
+  - name: observed
+    integration: *single
+    pipeline: {{<<: *declared, duration_seconds: calibrated, basis: {{trigger: observed}}}}
+"""
+
+
+def test_only_a_scenario_that_asks_for_calibrated_durations_gets_them(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    args = batch_args(tmp_path, out, CALIBRATED)
+    source = load_model(tmp_path / "model.json").model
+    write_model(tmp_path / "model.json", replace(source, parameters=(*source.parameters, OBSERVED)))
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    medians = {
+        row["scenario"]: row["summary"]["median"]["value"]
+        for row in json.loads((out / "summary.json").read_text())["rows"]
+        if row["metric"] == "pipeline.integration_to_deployment_median"
+    }
+    assert medians == {"baseline": None, "declared": 600, "observed": 1200}
+    card = json.loads((out / "model-card.json").read_text())
+    assert card["pipeline_provenance"]["declared"]["duration_seconds"] == "proxy"
+    observed = card["pipeline_provenance"]["observed"]
+    assert (observed["duration_seconds"], observed["trigger"], observed["flake_probability"]) == (
+        "derived",
+        "observed",
+        "assumed",
+    )
+    assert card["calibrated_pipeline_values"] == {
+        "observed": {
+            "duration_seconds": {
+                "model_parameter": "pipeline.duration_seconds",
+                "basis": "derived",
+                "sample_count": 24,
+                "collection_status": "partial",
+            }
+        }
+    }
+    # Without a request, the observed durations change nothing and the card names no such value.
+    path = tmp_path / "scenarios.yaml"
+    path.write_text(path.read_text().split("  - name: observed")[0])
+    assert CliRunner().invoke(app, [*args, "--overwrite"]).exit_code == 0
+    assert "calibrated_pipeline_values" not in json.loads((out / "model-card.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("pipeline", "seconds", "message"),
+    [
+        (None, None, "the model was calibrated before merge-carlo derived pipeline durations"),
+        (
+            PipelineCalibration(
+                "partial", "unavailable", {}, {"duration_seconds": Unavailable(None, "too_few_measured_attempts")}
+            ),
+            None,
+            "the model has none (too_few_measured_attempts)",
+        ),
+        # An edited reason is not repeated, even if it is printable.
+        (
+            PipelineCalibration("partial", "partial", {}, {"duration_seconds": Unavailable(None, "All is well.")}),
+            None,
+            "the model has none (no reason given)",
+        ),
+        (
+            PipelineCalibration("partial", "partial", {}, {"duration_seconds": Unavailable(None, "x" * 81)}),
+            None,
+            f"the model has none ({'x' * 80})",
+        ),
+        (None, [], "invalid pipeline.duration_seconds"),
+        (None, [60.0, -1.0], "invalid pipeline.duration_seconds"),
+    ],
+)
+def test_a_missing_calibrated_duration_is_refused_and_never_replaced(
+    tmp_path: Path, pipeline: PipelineCalibration | None, seconds: list[object] | None, message: str
+) -> None:
+    out = tmp_path / "out"
+    args = batch_args(tmp_path, out, CALIBRATED)
+    source = load_model(tmp_path / "model.json").model
+    added = () if seconds is None else (replace(OBSERVED, value_specification={"seconds": seconds}),)
+    write_model(tmp_path / "model.json", replace(source, parameters=(*source.parameters, *added), pipeline=pipeline))
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2
+    assert message in result.output
+    if seconds is None:
+        assert "scenario 'observed'" in result.output
+    assert not out.exists()
 
 
 def test_friction_reaches_the_saved_measures_and_the_report(tmp_path: Path) -> None:
@@ -2954,10 +3074,6 @@ comparisons:
     assert "loops" not in directions and "lost to a limit" not in directions
 
 
-DEPLOY = (
-    "trigger: per_integration, duration_seconds: [600], increment_failure_probability: 0, flake_probability: 0, "
-    "max_run_attempts: 1, fix_forward_seconds: 0"
-)
 CURVE = "{input: branch_age_seconds, points: [{at: 1000, value: 1}, {at: 1001, value: 0}]}"
 
 
@@ -3151,6 +3267,18 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
                 "pipeline.calendar.times.0.at: Value error, write a local time in quotes",
             )
             for at in ("15:00", '"15:00:00,5"', '"15:00:00.1234567"')
+        ),
+        *(
+            (f"}}, pipeline: {{<<: {{{DEPLOY}}}, duration_seconds: {wrong}", "", f"pipeline.duration_seconds{cause}")
+            for wrong, cause in (
+                ("[600, -1]", ".1: Input should be greater than or equal to 0"),
+                ("measured", ": Value error, must be a list of seconds, such as [600]"),
+            )
+        ),
+        (
+            f"}}, pipeline: {{<<: {{{DEPLOY}}}, duration_seconds: calibrated, basis: {{duration_seconds: assumed}}",
+            "",
+            "the model states the basis of a calibrated value",
         ),
         (
             f"}}, pipeline: {{{DEPLOY}, max_deployment_attempts: 10001",

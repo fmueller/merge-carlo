@@ -180,8 +180,6 @@ Open work, tracked against the active v0.2.0 spec unless noted, includes:
 
 - T-102 mutation testing of decorated functions such as `@property` methods and
   Pydantic validators, which waits for a mutmut release.
-- T-087 calibration of pipeline timing. `collect` can store CI checks, merge queue history
-  and delivery history, but no parameter is calibrated from them.
 - T-036 Taskrail reopening support. Taskrail 0.4.0 can unblock blocked tasks
   but cannot reopen completed work; completed T-028/T-029 history is preserved,
   with preparation and publication tracked separately in T-063/T-064.

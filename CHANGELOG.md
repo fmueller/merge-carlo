@@ -147,9 +147,15 @@ Notable user-facing changes are recorded here using
   own. Missing history is reported as unavailable, never as "no pipeline", and does not change
   the exit code. A deployment repeated after a failed one counts as a retry and leaves the history
   complete. Redeployments after a success, rollbacks and repeats with an unknown earlier result make
-  it partial. GitHub deletes earlier deployment statuses after 90 days, so collect in time. No
-  simulation assumption uses this history yet. See
+  it partial. GitHub deletes earlier deployment statuses after 90 days, so collect in time. See
   [delivery history](docs/cohort-collection.md#delivery-history).
+- Use observed deployment times in a simulation: `calibrate` and `prepare-validation` measure how long
+  successful production deployments ran, and `duration_seconds: calibrated` in a scenario's `pipeline` uses them.
+  Durations you declare are never replaced. If the history does not allow it, the model gives the reason
+  instead of a value. Failure rates, flakes, retries, triggers and fix-forward delays stay your
+  declarations. Older models still load; calibrate again to get durations. The content hash of a new model
+  differs, but its simulated numbers do not. See
+  [deployment pipeline](docs/calibration.md#deployment-pipeline).
 - Describe quality signals with `inspect --quality-signals`: list static-analysis findings, confirmed defects,
   production incidents, reverts and remediation changes in a file, and the report shows each kind on its own beside
   failed CI checks of the dataset. It gives the time covered, the number of pull requests that could have had a

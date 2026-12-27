@@ -517,7 +517,8 @@ def inspect_dataset(
             "not a defect. A retry repeats a commit and task whose last attempt failed. A redeployment repeats them "
             "after a success, and a rollback is a return to an earlier commit; neither is modeled. A dataset collected "
             "before retries were told apart lists them as redeployments. Trunk checks are those of GitHub Actions "
-            "runs that a push to the default branch started. No simulation assumption is derived from this history."
+            "runs that a push to the default branch started. The only simulation input that calibration "
+            "derives from this history is how long a deployment attempt takes."
         )
 
     return {

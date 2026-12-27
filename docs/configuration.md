@@ -692,13 +692,13 @@ scenarios that differ only in it integrate the same work at the same times.
 | `trigger` | `per_integration` starts a run when integrated work waits and no run or fix-forward delay is in progress. `scheduled` starts one only at declared times. | required |
 | `cadence_seconds` | Whole number from 1; runs can start at multiples of this time after the run start, warm-up included | only with `scheduled` |
 | `calendar` | `timezone` and a list of `times`, each with `weekday` (Monday is 0) and a local time `at` | only with `scheduled` |
-| `duration_seconds` | List of durations of one attempt, zero or more seconds, all equally likely. One value is constant. | required |
+| `duration_seconds` | List of durations of one attempt, zero or more seconds, all equally likely. One value is constant. The word `calibrated` takes the [observed durations](calibration.md#deployment-pipeline) of the model instead. | required |
 | `increment_failure_probability` | 0 to 1, for each increment | required |
 | `flake_probability` | 0 to 1, for each attempt of a run | required |
 | `max_run_attempts` | Whole number from 1; counts the first attempt of a run and its flaky retries | required |
 | `fix_forward_seconds` | Zero or more seconds after a failed run in which nothing deploys | required |
 | `max_deployment_attempts` | Whole number from 1 to 10,000; safety limit on the attempts that carry one increment. A replication that needs more keeps its integration, review and friction results but has no pipeline measures, and marks the comparison incomplete | 100 |
-| `basis` | For any key above that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic`. | `assumed` |
+| `basis` | For any key above that you set: `observed`, `derived`, `proxy`, `assumed` or `synthetic`. Leave out `duration_seconds` if it is `calibrated`, because the model states its basis. | `assumed` |
 
 `scheduled` needs exactly one of `cadence_seconds` and `calendar`. A calendar looks like this:
 
@@ -715,6 +715,11 @@ A local time that a daylight-saving change skips or repeats on a date of the run
 anything runs, as for duty. A time outside that hour keeps its local hour across the change.
 
 merge-carlo has no default speed or failure rate. `basis` changes no result; `model-card.json` lists it.
+
+**With `duration_seconds: calibrated`**, `simulate` uses the durations that `calibrate` derived from deployments. It
+stops with the reason if the model has none. No other key accepts the word, because [the history does not establish the
+other values](calibration.md#deployment-pipeline). `calibrated_pipeline_values` in `model-card.json` names each scenario
+that uses them, with the number of measured attempts and whether the history was complete.
 
 Before you compare pipelines:
 

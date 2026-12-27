@@ -10,7 +10,7 @@ import shutil
 import tempfile
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, cast
@@ -29,7 +29,7 @@ from merge_carlo.calibration import (
     write_calibration,
 )
 from merge_carlo.configuration import ScenarioConfig
-from merge_carlo.experiment import build_experiment, load_model
+from merge_carlo.experiment import asks_for_calibration, build_experiment, load_model
 from merge_carlo.features import (
     INCOMPLETE_HINT,
     READINESS_BASES,
@@ -40,6 +40,7 @@ from merge_carlo.features import (
     count_attributions,
     is_before,
     lifecycle_changes,
+    observe_pipeline,
     rows_by_pull,
 )
 from merge_carlo.simulation.calendars import UTCInterval
@@ -437,6 +438,8 @@ def prepare_holdout(
         outcome_horizon=_FOLLOW_UP,
         declared_human_reviewers=human_reviewers,
     )
+    # The view has no delivery history, so read the collected one up to the cutoff.
+    features = replace(features, pipeline=observe_pipeline(data, cutoff))
     # The view is already rebuilt, so calibrate_model cannot tell that this dataset was observed late.
     if not features.pull_requests:
         counts = count_attributions(fitting_view)
@@ -468,7 +471,15 @@ def prepare_holdout(
         write_calibration(calibration, stage / "model")
         source = load_model(stage / "model" / "model.json")
         # Like the interventions, comparisons belong to simulate and may name its assumption sets.
-        experiment = build_experiment(source, scenarios.model_copy(update={"comparisons": ()}))
+        # So does a pipeline with calibrated durations, which this model may not have.
+        ignored = {
+            "comparisons": (),
+            "scenarios": tuple(
+                entry.model_copy(update={"pipeline": None}) if asks_for_calibration(entry) else entry
+                for entry in scenarios.scenarios
+            ),
+        }
+        experiment = build_experiment(source, scenarios.model_copy(update=ignored))
         calendars = dict(experiment.calendars)
         span = UTCInterval(cutoff, end)
         duty = tuple(

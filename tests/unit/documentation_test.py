@@ -3,6 +3,7 @@ import re
 import shlex
 import subprocess
 import textwrap
+from collections.abc import Sequence
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
@@ -419,7 +420,7 @@ def test_readme_resources_resolve_outside_the_repository() -> None:
     assert "--until" not in readme
 
 
-def _synthetic_projected_dataset(tmp_path: Path) -> tuple[Path, Path, str, str]:
+def _synthetic_projected_dataset(tmp_path: Path, history: Sequence[Batch]) -> tuple[Path, Path, str, str]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     workspace_path = tmp_path / "workspace"
     key = WorkspaceKey.create(workspace_path)
@@ -484,6 +485,7 @@ def _synthetic_projected_dataset(tmp_path: Path) -> tuple[Path, Path, str, str]:
             pr_id=1,
         ),
         Batch("ci_observations", [], pr_id=1, status="not_requested"),
+        *history,
     ]
     dataset_path = tmp_path / "data" / "dataset.sqlite"
     dataset_path.parent.mkdir()
@@ -494,9 +496,9 @@ def _synthetic_projected_dataset(tmp_path: Path) -> tuple[Path, Path, str, str]:
     return dataset_path, workspace_path, dataset_hash, key.actor(202)
 
 
-def synthetic_calibration_inputs(tmp_path: Path) -> tuple[dict[str, Path], str]:
+def synthetic_calibration_inputs(tmp_path: Path, history: Sequence[Batch] = ()) -> tuple[dict[str, Path], str]:
     """Write one projected dataset and its calibration inputs, keyed by documented path."""
-    dataset_path, workspace_path, dataset_hash, human_reviewer = _synthetic_projected_dataset(tmp_path)
+    dataset_path, workspace_path, dataset_hash, human_reviewer = _synthetic_projected_dataset(tmp_path, history)
     coverage = CalibrationCoverage(
         dataset_content_hash=dataset_hash,
         repository="example/repository",

@@ -11,7 +11,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, TypeAdapter, ValidationError
 
 from merge_carlo.artifacts import MODEL_VERSION, ArtifactLineage, Evidence, rewrite_report_in_bundle, write_experiment
-from merge_carlo.calibration import Basis, CalibratedModel, DurationDistribution, Parameter, service_distribution
+from merge_carlo.calibration import (
+    PIPELINE_DURATION,
+    Basis,
+    CalibratedModel,
+    DurationDistribution,
+    Parameter,
+    PipelineCalibration,
+    service_distribution,
+)
 from merge_carlo.configuration import (
     AssumptionConfig,
     AssumptionSetConfig,
@@ -47,9 +55,15 @@ _MAX_MODEL_PARAMETERS = 1_000
 _MAX_PARAMETER_VALUES = 100_000
 _DESCRIPTIVE_DURATION_PARAMETERS = frozenset(("first_substantive_review_elapsed", "ready_to_merge_elapsed"))
 _OBSERVED_DELAYS_ADAPTER = TypeAdapter(list[Annotated[float, Field(ge=0, allow_inf_nan=False)]])
+_ATTEMPT_DURATIONS_ADAPTER = TypeAdapter(
+    Annotated[tuple[Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)], ...], Field(min_length=1)]
+)
 _DURATION_ADAPTER: TypeAdapter[DurationDistribution] = TypeAdapter(DurationDistribution)
 # Exact keys: a later optional field must also be accepted when an older model lacks it.
 _MODEL_FIELDS = frozenset(field.name for field in fields(CalibratedModel))
+# Absent from models written before the field existed.
+_OPTIONAL_MODEL_FIELDS = frozenset(("pipeline",))
+_PIPELINE_FIELDS = frozenset(field.name for field in fields(PipelineCalibration))
 _UNAVAILABLE_FIELDS = frozenset(("value", "reason"))
 _ARRIVAL_FIELDS = frozenset(("offset", "author_id", "origin"))
 _WEEK_FIELDS = frozenset(("week_start", "arrivals"))
@@ -102,11 +116,19 @@ def _exact_keys(value: object, expected: frozenset[str], label: str) -> dict[str
 
 
 def _validate_model_shape(data: object) -> dict[str, object]:
-    root = _exact_keys(data, _MODEL_FIELDS, "model")
+    absent = _OPTIONAL_MODEL_FIELDS - data.keys() if isinstance(data, dict) else frozenset()
+    root = _exact_keys(data, _MODEL_FIELDS - absent, "model")
     if type(root.get("schema_version")) is not int or root["schema_version"] != 1:
         raise ValueError("unsupported model schema version")
     for name in ("seed", "rng_scheme", "reviewer_roster", "initialization_scheme"):
         _exact_keys(root[name], _UNAVAILABLE_FIELDS, f"model.{name}")
+    if (pipeline := root.get("pipeline")) is not None:
+        unavailable = _exact_keys(pipeline, _PIPELINE_FIELDS, "model.pipeline")["unavailable"]
+        if not isinstance(unavailable, dict):
+            raise ValueError("invalid model.pipeline.unavailable contract")
+        for value in unavailable.values():
+            # An edited file can hold any name, which must not reach the terminal.
+            _exact_keys(value, _UNAVAILABLE_FIELDS, "model.pipeline.unavailable")
     templates = root["arrival_templates"]
     if not isinstance(templates, list) or len(templates) > _MAX_MODEL_TEMPLATES:
         raise ValueError("invalid model.arrival_templates contract")
@@ -269,6 +291,58 @@ def _scenario(entry: ScenarioEntryConfig) -> Scenario:
     )
 
 
+def asks_for_calibration(entry: ScenarioEntryConfig) -> bool:
+    return entry.pipeline is not None and entry.pipeline.duration_seconds == "calibrated"
+
+
+def _calibrated_durations(model: CalibratedModel, scenario: str) -> tuple[Parameter, tuple[float, ...]]:
+    """Return the observed durations of a deployment attempt, or say why the model has none."""
+    parameter = next((item for item in model.parameters if item.name == PIPELINE_DURATION), None)
+    if parameter is not None:
+        try:
+            seconds = parameter.value_specification.get("seconds")
+            return parameter, _ATTEMPT_DURATIONS_ADAPTER.validate_python(seconds)
+        except ValidationError:
+            raise ValueError(f"model has an invalid {PIPELINE_DURATION}") from None
+    reason = "the model was calibrated before merge-carlo derived pipeline durations. Calibrate it again"
+    if model.pipeline is not None:
+        missing = model.pipeline.unavailable.get("duration_seconds")
+        # An edited file can hold any text, which must not reach the terminal.
+        stated = missing.reason[:80] if missing is not None and missing.reason.isidentifier() else "no reason given"
+        reason = f"the model has none ({stated}). See its model card"
+    raise ValueError(
+        f"scenario {scenario!r} asks for calibrated pipeline durations, but {reason}, or declare duration_seconds"
+    )
+
+
+def _with_calibrated_pipelines(model: CalibratedModel, config: ScenarioConfig) -> ScenarioConfig:
+    """Fill in observed durations where a scenario asks for them; declared ones are never replaced."""
+
+    def resolved(entry: ScenarioEntryConfig) -> ScenarioEntryConfig:
+        if entry.pipeline is None or not asks_for_calibration(entry):
+            return entry
+        parameter, seconds = _calibrated_durations(model, entry.name)
+        return entry.model_copy(update={"pipeline": entry.pipeline.with_durations(seconds, parameter.basis)})
+
+    return config.model_copy(update={"scenarios": tuple(resolved(entry) for entry in config.scenarios)})
+
+
+def _calibrated_pipeline_values(model: CalibratedModel, config: ScenarioConfig) -> dict[str, object]:
+    """Say for each scenario which pipeline values come from observations, and how good these are."""
+    values: dict[str, object] = {}
+    for entry in filter(asks_for_calibration, config.scenarios):
+        parameter, _ = _calibrated_durations(model, entry.name)
+        values[entry.name] = {
+            "duration_seconds": {
+                "model_parameter": parameter.name,
+                "basis": parameter.basis,
+                "sample_count": parameter.sample_count,
+                "collection_status": parameter.value_specification.get("collection_status"),
+            }
+        }
+    return values
+
+
 def _execution(model: CalibratedModel, config: ScenarioConfig) -> ExecutionConfig:
     if config.execution is not None:
         return config.execution
@@ -365,6 +439,7 @@ def build_experiment(
 
     Declared assumption sets replace the model's review effort for every origin.
     """
+    config = _with_calibrated_pipelines(source.model, config)
     execution = _execution(source.model, config)
     if execution.observation_start is None:
         raise ValueError("execution observation_start is required")
@@ -454,6 +529,7 @@ def simulate(
         lineage=_lineage(source),
         assumption_provenance=None if assumptions is None else _assumption_provenance(source, assumptions),
         merge_queue_provenance=_merge_queue_provenance(config),
+        calibrated_pipeline_values=_calibrated_pipeline_values(model, config),
     )
 
 

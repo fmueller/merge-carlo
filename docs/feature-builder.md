@@ -168,3 +168,9 @@ without a valid start time, so a commit status never has one, and its `completed
 time it was reported. An attempt of `None` is unknown: a success may follow failures that
 nobody recorded, so these observations give no first-attempt failure probability.
 Calibration does not use them for any parameter.
+
+## Delivery history
+
+`FeatureSet.pipeline` holds the production deployments and trunk checks from strictly before the cutoff, whether or not
+the pull-request history is rebuilt. `observe_pipeline` builds it from the collected dataset, because a rebuilt view has no
+delivery history. [Deployment pipeline](calibration.md#deployment-pipeline) gives the rules.

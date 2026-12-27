@@ -1,7 +1,7 @@
 ---
 id: T-087-calibrate-pipeline-timing-from-collected
 title: Calibrate pipeline timing from collected deployments
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#data-and-calibration
 dependencies:
@@ -10,7 +10,7 @@ dependencies:
     - T-082-collect-deployment-and-integration-history-read
     - T-122-tell-ci-checks-apart
     - T-126-count-retries-after-failed-deployments
-updated_at: "2026-12-23T20:29:44Z"
+updated_at: "2026-12-27T00:18:21Z"
 ---
 
 # T-087-calibrate-pipeline-timing-from-collected Calibrate pipeline timing from collected deployments
@@ -40,3 +40,4 @@ Derive pipeline duration and outcome assumptions from collected trunk checks and
 - GitHub also reports a deployment that a reviewer rejected, or whose run was cancelled, as `failure` or `error`. Such an attempt may never have run, so it is no safe sample of duration or failure.
 - A stored `redeployment` can be a retry in a dataset collected before T-126.
 - The model draws failure per increment, while GitHub reports it per deployment, which can carry several increments.
+- 2026-12-27T00:18:21Z: verification pass

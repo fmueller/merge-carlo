@@ -26,7 +26,8 @@ environments you declare. GitHub deletes all but the current status of a deploym
 days. A deployment counts as a retry only if the statuses show that the attempt before it failed. A
 rollback is recognized only if an earlier commit is deployed again, and the commits of a
 direct push are not counted. Only the present default branch is read. GitHub states neither
-conflict work nor the review tool. No simulation assumption is derived from this history.
+conflict work nor the review tool. The only simulation input that calibration derives from this
+history is [how long an attempt takes](calibration.md#deployment-pipeline), and no failure or flake rate.
 The store persists extraction manifests and allowlisted observations with
 workspace-scoped actor pseudonyms and [check codes](projected-store.md#check-codes).
 API-version metadata accompanies every transport result for the extraction writer. Raw
@@ -1071,6 +1072,13 @@ differently, start runs at other times or fail differently can have other leadin
 other durations and flakes. **How many draws two scenarios share depends on the load.** When little work
 arrives, most runs carry one batch and nearly all draws can be the same. When much work waits, few are. With
 varying durations or flakes, compare scenarios over many replications.
+
+**Calibrated durations.** A scenario can take `duration_seconds` from [observed
+deployments](calibration.md#deployment-pipeline). They cover successful attempts only, so unfinished slow ones are
+missing, and only the time that GitHub reports as in progress, so an earlier build is missing too. A `partial` history has
+gaps, or redeployments and rollbacks that the model does not have. Simulated attempts that fail or flake take the times of
+successful ones, although real failures can be shorter or longer. Failure, flakes, retries, the trigger and fix-forward
+always remain declared. Observed durations do not show what made a team faster or slower.
 
 **Not modeled:** rollback, runner capacity, staged rollouts, several environments and feature
 activation. Reaching production does not mean that users received the change. A failed run is a

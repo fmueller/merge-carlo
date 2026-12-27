@@ -12,7 +12,7 @@ import pytest
 
 from merge_carlo.attribution import AttributionConfig, OriginDeclaration
 from merge_carlo.cohort import _batch, _check_run, collect_cohort
-from merge_carlo.features import build_features
+from merge_carlo.features import build_features, observe_pipeline
 from merge_carlo.github import Collection, GitHubTransport, TransportLimits
 from merge_carlo.inspection import inspect_dataset, read_dataset, render_inspection
 from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey, project_observation
@@ -1166,7 +1166,9 @@ def test_delivery_history_keeps_declared_production_repeats_and_trunk_checks(tmp
     asked = [url.params for url in urls if url.path.endswith("/actions/runs")]
     assert {(params["event"], params["branch"]) for params in asked} == {("push", "release/main")}
     assert next(url.params["ref"] for url in urls if url.path.endswith("/activity")) == "refs/heads/release/main"
-    summary = cast(dict[str, dict[str, object]], inspect_dataset(tmp_path / "data.sqlite")["delivery"])
+    report = inspect_dataset(tmp_path / "data.sqlite")
+    assert "derives from this history is how long a deployment attempt takes" in str(report["limitations"])
+    summary = cast(dict[str, dict[str, object]], report["delivery"])
     assert summary["deployments"] == {
         "status": "partial",
         "stored": 9,
@@ -1180,6 +1182,14 @@ def test_delivery_history_keeps_declared_production_repeats_and_trunk_checks(tmp
         "unknown_repeats": 0,
     }
     assert summary["direct_mainline"] == {"status": "partial", "pushes": 1}
+    # Calibration reads the exported records as they are. A status of another environment leaves the result open.
+    history = observe_pipeline(data, datetime.fromisoformat("2026-02-01T00:00:00Z"))
+    assert history.attempts["unclear_result"] == 8 and history.attempts["rollbacks"] == 2
+    assert (history.deployment_status, history.environments, history.tasks) == ("partial", 2, 2)
+    assert (history.check_status, [(check.failed, check.repeated) for check in history.checks]) == (
+        "complete",
+        [(3, 0)],
+    )
 
 
 STATES = {"s": "success", "f": "failure", "e": "error", "i": "inactive", "p": "in_progress", "w": "waiting"}

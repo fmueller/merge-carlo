@@ -302,6 +302,106 @@ The output directory contains `model.json`, `calibration.json`, and `model-card.
 If the command already wrote to that directory, use another one or pass `overwrite=True` to
 `write_calibration`. [Simulate](#without-validation) the model as above.
 
+## Deployment pipeline
+
+If the dataset holds [delivery history](cohort-collection.md#delivery-history), `calibrate` and
+`prepare-validation` derive **one** input of a simulated
+[deployment pipeline](configuration.md#add-a-deployment-pipeline) from it: how long an attempt takes.
+Only events before the training cutoff count. A scenario uses the durations only if it asks for them:
+
+```yaml
+pipeline:
+  trigger: per_integration
+  duration_seconds: calibrated
+  increment_failure_probability: 0.03
+  flake_probability: 0.05
+  max_run_attempts: 3
+  fix_forward_seconds: 7200
+```
+
+The other values stay your declarations. `simulate` stops with exit code 2 if the model has no
+durations. It never fills in a default, and it never replaces a duration that you declared.
+`prepare-validation` ignores such a pipeline, like every intervention, so it does not warn about missing durations.
+
+| Value | From observations | Why not |
+| --- | --- | --- |
+| `duration_seconds` | Yes, from successful production deployments | [Reasons](#when-there-is-no-duration) if the history does not allow it |
+| `increment_failure_probability` | No: `failures_reported_per_deployment` | A deployment can carry several increments, and the model draws a failure for each one. GitHub also reports a rejected or cancelled deployment as failed. |
+| `flake_probability` | No: `flakes_not_identified` | A retry that succeeds on the same commit hints at a flake but does not prove one. |
+| `max_run_attempts` | No: `retry_limit_not_stated` | The history shows attempts, not the limit. |
+| `fix_forward_seconds` | No: `delay_includes_other_waiting` | The time after a failure also includes waiting for a fix, an approval or the next change. |
+| `trigger`, `cadence_seconds`, `calendar` | No: `start_cause_not_stated` | GitHub states when a deployment was created, not what decided the time. |
+| `max_deployment_attempts` | No: `safety_limit_of_the_model` | It is a limit of the simulation. |
+
+### How a duration is measured
+
+A deployment is measured from its `in_progress` status to its first `success`. Time in `waiting`,
+`queued` or `pending` is left out, and so is the time since integration, because the model adds waiting itself.
+Duration is elapsed time and never active effort. `model.json` holds each measured time once, and the
+simulation draws them with equal chance.
+
+`attempts` in `model.json` and the model card count each production deployment before the cutoff once:
+
+| Count | Meaning |
+| --- | --- |
+| `measured` | It succeeded, and one `in_progress` status shows when it started |
+| `unfinished` | No result or no status at all is known from before the cutoff. **Slow deployments are more likely to be among these, so the measured times can be too short.** |
+| `failed` | It ended with `failure` or `error`. It may have been rejected or cancelled without running, so its time is not used. A failed deployment is not a defect. |
+| `start_unknown` | It succeeded, but had no `in_progress` status, had several at different times, or waited again after it. Or `in_progress` came in the same second as `success` or later, which shows no real start. |
+| `unclear_result` | It reports success and failure, or `inactive` without either, or a status for another environment |
+| `incomplete_statuses` | Its statuses could not all be read, or GitHub may have deleted some after 90 days |
+
+`retries`, `redeployments`, `rollbacks` and `unknown_repeats` count the same deployments by
+[their relation to earlier ones](cohort-collection.md#retries-redeployments-and-rollbacks). Repeats are measured
+like other attempts. As in `inspect`, redeployments, rollbacks and unknown repeats make the history `partial`, and
+so does any gap in it before the cutoff, or a cutoff after the end of the collected interval or after the collection. A
+gap in the list of deployments always counts, because nothing shows where it is. This status stays with the durations,
+up to `model-card.json` of an experiment. It does not change the evidence status of the model, which is about reviews.
+
+- **The time covers only what GitHub reports as in progress.** With GitHub Actions, that is the job that names
+  the environment. Builds and tests before it are not included. If your pipeline has them after integration,
+  declare the durations yourself.
+- **Simulated attempts that fail or flake take these times too**, because the model draws one duration for every
+  attempt. Real failures can stop earlier or run into a timeout, and their times are not measured.
+- **Several services can look like one pipeline.** If they deploy to the same environment with the same task, the stored
+  data does not tell them apart, and their times are mixed. Declare the durations yourself then.
+- Some facts are as GitHub states them when you collect, even if they changed after the cutoff. If an earlier attempt
+  succeeded only after it, its repeat counts as a redeployment here, which can make the history `partial`. A
+  deployment that moved to another environment counts for the new one, and statuses that name the old one leave its
+  result unclear, so a move usually removes a duration. If you declared both environments, one move leaves no duration
+  at all, because two are never pooled. A later status that cannot be stored makes its deployment
+  `incomplete_statuses`, and a workflow run repeated later and still unfinished makes the trunk checks `partial`. And if
+  `--max-requests` is too low, the newest deployments are read first, so earlier ones can lack their statuses.
+- **Collect after the cutoff.** If the cutoff falls into the time in which `collect` read the lists, a deployment from
+  that time can be missing although the history says `complete`.
+
+### When there is no duration
+
+| Reason | What to do |
+| --- | --- |
+| `delivery_history_not_requested` | Collect with `--delivery-history` and `--production-environment` |
+| `no_production_deployment` | No deployment to a declared environment is known before the cutoff, or the data was collected before the first one. This does not show that there is no pipeline. `inspect` says if GitHub refused the list. |
+| `several_production_environments` | Each can have its own speed, and the model has one pipeline, so they are never pooled. Collect again and declare only the environment you want to simulate. |
+| `several_deployment_tasks` | Deployments with different tasks, such as a migration, can also differ in speed. Declare the durations yourself. |
+| `too_few_measured_attempts` | Fewer than 20 were measured. Collect a longer interval or choose a later cutoff. Deployments that were more than 90 days old when you collected cannot be measured, because GitHub deletes their earlier statuses; they count as `incomplete_statuses`. If that is not enough, declare the durations yourself. |
+
+The minimum of 20 is the same as for [review decisions](#inputs-and-evidence), which are single observed events
+too. With fewer, each measured attempt would stand for more than 5% of all simulated ones. The Python API can
+change it with `min_pipeline_attempts` in `thresholds`.
+
+### Trunk checks
+
+[Trunk checks](cohort-collection.md#delivery-history) are a second source and never mix with the deployments. **They
+feed no simulated value**: names are stored only as codes, so nothing shows which check belongs to a
+deployment. `trunk_check_elapsed` in the model describes them, one entry per [check
+code](projected-store.md#check-codes): the median time of the successful runs from start to end, the number of
+successful and failed runs, and on how many commits one workflow run holds the check more than once. That is a rerun or
+two jobs with the same name, so failed runs give no failure rate. A check needs at least 20 successful
+runs, by the same threshold as the deployments. Checks of pull-request heads and merge groups are left out. A check
+without a start and an end is not counted at all, because nothing shows whether it was known before the cutoff. Only
+checks on commits that trunk had reached before the cutoff count. As for deployments, a gap in the list of trunk
+updates always makes this source `partial`.
+
 ## Inputs and evidence
 
 Active review effort is required for every declared work-origin cohort. It is
@@ -328,7 +428,8 @@ so `calibrate_model` replaces them with the counts of the rebuilt view; every
 other coverage field is kept as supplied. An incomplete collection of a later
 pull request therefore still marks the model exploratory. `calibration.json`
 then holds `"history_rebuilt_at_cutoff": true`, the model card says so under
-data coverage, and the derived parameters in `model.json` reference the rebuild.
+data coverage, and the derived review parameters in `model.json` reference the rebuild. [Pipeline
+parameters](#deployment-pipeline) do not, because delivery history is read as collected.
 The key is absent when plain calibration did not rebuild. It is also absent from
 the `model/` directory of `prepare-validation`, which always rebuilds.
 
@@ -351,7 +452,8 @@ current artifact records `null` with reason `not_declared`.
 
 The default evidence safeguards are fewer than 30 usable pull requests, fewer
 than 20 substantive decisions, fewer than eight complete local weeks, and more
-than 20% unknown readiness. Thresholds are recorded in `calibration.json`. The
+than 20% unknown readiness. Thresholds are recorded in `calibration.json`, with the minimum for
+[pipeline durations](#when-there-is-no-duration), which sets no flag. The
 Python API can replace them through `thresholds`; the command uses the defaults.
 Crossing any threshold adds its
 specific flag and labels the model `exploratory_only`; equality passes. Empty

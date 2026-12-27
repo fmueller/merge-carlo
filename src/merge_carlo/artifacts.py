@@ -550,6 +550,7 @@ def _bundle(
     lineage: ArtifactLineage | None = None,
     assumption_provenance: dict[str, object] | None = None,
     merge_queue_provenance: Mapping[str, object] | None = None,
+    calibrated_pipeline_values: Mapping[str, object] | None = None,
 ) -> None:
     resolved = TypeAdapter(Experiment).dump_python(experiment, mode="json")
     for assumption in resolved["assumptions"]:
@@ -633,6 +634,8 @@ def _bundle(
         if scenario.integration is not None and scenario.integration.pipeline is not None
     }:
         card["pipeline_provenance"] = pipeline_provenance
+    if calibrated_pipeline_values:
+        card["calibrated_pipeline_values"] = calibrated_pipeline_values
     if friction_provenance := {
         scenario.name: {
             name: _basis(part)
@@ -927,6 +930,7 @@ def write_experiment(
     lineage: ArtifactLineage | None = None,
     assumption_provenance: dict[str, object] | None = None,
     merge_queue_provenance: Mapping[str, object] | None = None,
+    calibrated_pipeline_values: Mapping[str, object] | None = None,
 ) -> None:
     """Publish only a complete bundle; explicit overwrite stages before moving old data.
 
@@ -946,7 +950,15 @@ def write_experiment(
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
     try:
-        _bundle(experiment, evidence, stage, lineage, assumption_provenance, merge_queue_provenance)
+        _bundle(
+            experiment,
+            evidence,
+            stage,
+            lineage,
+            assumption_provenance,
+            merge_queue_provenance,
+            calibrated_pipeline_values,
+        )
         publish_directory(stage, out)
     finally:
         if stage.exists():

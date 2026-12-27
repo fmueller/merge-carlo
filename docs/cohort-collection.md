@@ -356,8 +356,8 @@ What this comparison cannot show:
   one, that status keeps its own environment.
 
 **A failed deployment is an observation of the pipeline, not a defect.** `inspect` summarizes the
-history in `delivery` of `inspection.json` and in `report.md`. No simulation assumption is derived
-from it.
+history in `delivery` of `inspection.json` and in `report.md`. `calibrate` derives [how long a deployment
+takes](calibration.md#deployment-pipeline) from it, and no other simulation assumption.
 
 ## When a collection is incomplete
 

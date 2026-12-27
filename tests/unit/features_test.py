@@ -3,10 +3,11 @@
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
+from typing import cast
 
 import pytest
 
-from merge_carlo.features import FeatureSet, build_features
+from merge_carlo.features import FeatureSet, build_features, observe_pipeline
 from merge_carlo.simulation.domain import WorkOrigin
 
 pytestmark = pytest.mark.unit
@@ -583,3 +584,208 @@ def test_a_dismissed_review_counts_as_known_at_the_cutoff(
     assert first.reviewed_within_horizon is (hours is not None)
     prevalence = result.requested_change_prevalence
     assert (prevalence.numerator, prevalence.denominator) == (decision == "changes_requested", decision is not None)
+
+
+LIVE = {"code": "1" * 64, "production": True}
+STAGING = {"code": "2" * 64, "production": False}
+
+
+def delivery(*attempts: dict[str, object], **collections: str) -> dict[str, object]:
+    """Store production deployments with statuses written as `state@January day and time`."""
+    rows: list[object] = []
+    statuses: list[object] = []
+    for number, attempt in enumerate(attempts, 1):
+        defaults = {
+            "id": number,
+            "sha": f"{number:040}",
+            "environment": LIVE,
+            "task": "3" * 64,
+            "created_at": "2026-01-06T00:00:00Z",
+            "repeat": "none",
+            "statuses": "complete",
+            "observed_at": "2026-01-20T00:00:00Z",
+        }
+        rows.append({**defaults, **{name: value for name, value in attempt.items() if name != "states"}})
+        for text in str(attempt.get("states", "")).split():
+            state, at = text.split("@")
+            moved = state.startswith("staging:")
+            statuses.append(
+                {
+                    "id": len(statuses) + 1,
+                    "deployment_id": number,
+                    "state": state.removeprefix("staging:"),
+                    "environment": STAGING if moved else LIVE,
+                    "created_at": f"2026-01-{at}Z",
+                }
+            )
+    requested = {"deployments": "complete", "deployment_statuses": "complete", "trunk_updates": "complete"}
+    return {
+        **fixture(),
+        "deployments": rows,
+        # Neither the order of the rows nor of the attempts may matter.
+        "deployment_statuses": statuses[::-1],
+        "trunk_updates": [],
+        "collection_status": [
+            *cast(list[object], fixture()["collection_status"]),
+            *(
+                {"kind": kind, "pr_id": None, "status": status, "reason": None}
+                for kind, status in (requested | collections).items()
+            ),
+        ],
+    }
+
+
+def test_only_a_successful_attempt_with_a_clear_start_has_a_duration() -> None:
+    data = delivery(
+        # Ten minutes of work after two days of waiting. What follows the success does not count.
+        {"states": "waiting@06T10:00:00 queued@08T10:00:00 in_progress@08T10:05:00 success@08T10:15:00 "
+         "inactive@09T10:00:00"},
+        {"states": "in_progress@14T23:50:00 success@14T23:59:59"},
+        {"states": "in_progress@06T10:00:00 success@06T10:00:09 success@06T12:00:00"},
+        # The cutoff is midnight. A result from that moment on was not known before it.
+        {"states": "in_progress@14T23:50:00 success@15T00:00:00"},
+        {"states": "queued@06T10:00:00"},
+        {},
+        # Rejected before it ran, and stopped while it ran: GitHub reports both like a failed one.
+        {"states": "waiting@06T10:00:00 failure@06T11:00:00"},
+        {"states": "in_progress@06T10:00:00 error@06T11:00:00"},
+        # No start, two possible starts, and an approval in between.
+        {"states": "queued@06T10:00:00 success@06T11:00:00"},
+        {"states": "in_progress@06T10:00:00 in_progress@06T10:30:00 success@06T11:00:00"},
+        {"states": "in_progress@06T10:00:00 waiting@06T10:30:00 success@06T11:00:00"},
+        {"states": "in_progress@06T10:00:00 queued@06T10:30:00 success@06T11:00:00"},
+        {"states": "in_progress@06T10:00:00 pending@06T10:30:00 success@06T11:00:00"},
+        # Reported together or in the wrong order, so neither shows an instant or negative deployment.
+        {"states": "in_progress@06T11:00:00 success@06T11:00:00"},
+        {"states": "success@06T10:00:00 in_progress@06T11:00:00"},
+        {"states": "in_progress@06T10:00:00 failure@06T10:30:00 success@06T11:00:00"},
+        {"states": "in_progress@06T10:00:00 inactive@06T11:00:00"},
+        {"states": "staging:in_progress@06T10:00:00 in_progress@06T10:30:00 success@06T11:00:00"},
+        {"states": "in_progress@06T10:00:00 success@06T11:00:00", "statuses": "partial"},
+        # Neither is a production deployment from before the cutoff.
+        {"states": "in_progress@06T10:00:00 success@06T10:01:00", "environment": STAGING},
+        {"states": "in_progress@15T00:00:00 success@15T00:01:00", "created_at": "2026-01-15T00:00:00Z"},
+    )  # fmt: skip
+    # Repeats are measured like other attempts.
+    repeats = ["retry", *["redeployment"] * 2, *["rollback"] * 3, *[None] * 4]
+    for row, repeat in zip(cast(list[dict[str, object]], data["deployments"]), repeats, strict=False):
+        row["repeat"] = repeat
+    history = observe_pipeline(data, CUTOFF)
+    assert history.elapsed == (timedelta(seconds=9), timedelta(seconds=599), timedelta(seconds=600))
+    assert history.attempts == {
+        "measured": 3,
+        "unfinished": 3,
+        "failed": 2,
+        "start_unknown": 7,
+        "unclear_result": 3,
+        "incomplete_statuses": 1,
+        "retries": 1,
+        "redeployments": 2,
+        "rollbacks": 3,
+        "unknown_repeats": 4,
+    }
+    assert (history.environments, history.tasks) == (1, 1)
+    assert build(data).pipeline == history
+
+
+@pytest.mark.parametrize(
+    ("attempt", "collections", "expected"),
+    [
+        ({"repeat": "retry"}, {}, "complete"),
+        ({"repeat": "redeployment"}, {}, "partial"),
+        ({"repeat": "rollback"}, {}, "partial"),
+        ({"repeat": None}, {}, "partial"),
+        ({"statuses": "not_requested"}, {}, "partial"),
+        ({}, {"deployments": "partial"}, "partial"),
+        # Only a later deployment lacks its statuses, so nothing before the cutoff is missing.
+        ({}, {"deployment_statuses": "partial"}, "complete"),
+        # Read before the cutoff, so nobody saw what happened up to it.
+        ({"observed_at": "2026-01-14T23:59:59Z"}, {}, "partial"),
+        ({"observed_at": "2026-01-15T00:00:00Z"}, {}, "complete"),
+        ({}, {"deployments": "not_requested"}, "not_requested"),
+    ],
+)
+def test_the_history_before_the_cutoff_keeps_its_collection_status(
+    attempt: dict[str, object], collections: dict[str, str], expected: str
+) -> None:
+    data = delivery(attempt, **collections)
+    assert observe_pipeline(data, CUTOFF).deployment_status == expected
+    # One early reading is enough, whatever was read later.
+    data["deployments"] = [*cast(list[object], data["deployments"]), *cast(list[object], delivery({})["deployments"])]
+    assert observe_pipeline(data, CUTOFF).deployment_status == expected
+    if expected == "complete":
+        # Deployments after the collected interval are not in the dataset.
+        end = datetime.fromisoformat("2026-01-19T00:00:00Z")
+        later = delivery({**attempt, "observed_at": "2026-02-01T00:00:00Z"}, **collections)
+        assert observe_pipeline(later, end).deployment_status == "complete"
+        assert observe_pipeline(later, end + timedelta(seconds=1)).deployment_status == "partial"
+
+
+def test_trunk_checks_are_told_apart_by_code_and_never_join_the_deployments() -> None:
+    assert observe_pipeline(fixture(), CUTOFF).check_status == "not_requested"
+    data = delivery()
+
+    def check(identifier: int, sha: str, code: str | None, start: str, end: str | None, **fields: object) -> object:
+        return {
+            "id": identifier,
+            "pr_id": None,
+            "source": "check_run",
+            "scope": "trunk",
+            "head_sha": sha,
+            "attempt": None,
+            "status": "completed" if end else "in_progress",
+            "conclusion": "success" if end else None,
+            "started_at": f"2026-01-{start}Z",
+            "completed_at": f"2026-01-{end}Z" if end else None,
+            "check": {"code": code, "suite_id": 7},
+            **fields,
+        }
+
+    other_run = {"code": "build", "suite_id": 8}
+    data["ci_observations"] = [
+        check(1, "a", "build", "06T10:00:00", "06T10:01:00"),
+        check(2, "b", "build", "06T10:00:00", "06T10:03:00"),
+        check(3, "a", "deploy", "06T10:00:00", "06T10:20:00"),
+        # The same check of one workflow run twice on a commit. Another suite is another run and no repeat.
+        check(4, "c", "build", "06T10:00:00", "06T10:09:00", conclusion="failure"),
+        check(5, "c", "build", "06T11:00:00", "06T11:02:00"),
+        check(6, "b", "deploy", "06T10:00:00", "06T10:30:00"),
+        check(7, "b", "deploy", "06T10:00:00", "06T10:40:00", check={"code": "deploy", "suite_id": 8}),
+        # Repeats in two workflow runs of one commit, one of them cancelled, are one commit with repeats.
+        check(16, "c", "build", "06T12:00:00", "06T12:00:01", conclusion="cancelled", check=other_run),
+        check(17, "c", "build", "06T13:00:00", "06T13:09:00", conclusion="timed_out", check=other_run),
+        check(19, "g", "build", "06T10:00:00", "06T10:00:01", conclusion="cancelled"),
+        check(20, "g", "build", "06T11:00:00", "06T11:02:00", conclusion="failure"),
+        check(18, "f", "build", "06T10:00:00", "06T09:00:00"),
+        # An old commit to which trunk returned only after the cutoff.
+        check(21, "z", "build", "06T10:00:00", "06T10:07:00"),
+        # Its result came only at the cutoff.
+        check(8, "d", "build", "14T23:00:00", "15T00:00:00", conclusion="failure"),
+        check(9, "d", "deploy", "14T23:00:00", None),
+        check(10, "d", "late", "15T00:00:00", "15T00:01:00"),
+        # Neither says how long a check takes.
+        check(11, "e", "build", "06T10:00:00", "06T10:00:01", conclusion="cancelled"),
+        check(12, "e", None, "06T10:00:00", "06T10:50:00"),
+        check(15, "h", "build", "06T10:00:00", "06T10:00:30", started_at=None),
+        check(13, "e", "build", "06T10:00:00", "06T10:00:30", scope="merge_group"),
+        check(14, "e", "build", "06T10:00:00", "06T10:00:30", scope="pull_request_head"),
+    ]
+    observed = {"created_at": "2026-01-06T00:00:00Z", "observed_at": CUTOFF.isoformat()}
+    updates = [
+        *({"update": "push", "sha": sha, "checks": "complete", **observed} for sha in "abcdefgh"),
+        {"update": "branch_deletion", "sha": "0", "checks": "not_requested", **observed},
+        {"update": "force_push", "sha": "z", "checks": "partial", "created_at": "2026-01-15T00:00:00Z"},
+    ]
+    data["trunk_updates"] = updates
+    history = observe_pipeline(data, CUTOFF)
+    assert [(row.code, row.elapsed, row.failed, row.repeated) for row in history.checks] == [
+        ("build", tuple(timedelta(minutes=value) for value in (1, 2, 3)), 3, 2),
+        ("deploy", tuple(timedelta(minutes=value) for value in (20, 30, 40)), 0, 0),
+    ]
+    assert (history.unfinished_checks, history.unmeasured_checks) == (2, 6)
+    assert history.elapsed == () and history.deployment_status == "unavailable"
+    assert history.check_status == "complete"
+    updates[0]["checks"] = "unavailable"
+    assert observe_pipeline(data, CUTOFF).check_status == "partial"
+    data["ci_observations"] = []
+    assert observe_pipeline(data, CUTOFF).check_status == "unavailable"

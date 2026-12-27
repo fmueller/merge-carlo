@@ -9,13 +9,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from importlib.metadata import version
 from pathlib import Path
+from statistics import median
 from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from merge_carlo import __version__
 from merge_carlo.artifacts import MODEL_VERSION, publish_directory
-from merge_carlo.features import LIFECYCLE_EXCLUSIONS, AttributionCounts, FeatureSet
+from merge_carlo.features import LIFECYCLE_EXCLUSIONS, AttributionCounts, FeatureSet, PipelineHistory
 from merge_carlo.simulation.arrivals import WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.runner import ServiceDistribution
@@ -28,6 +29,20 @@ type ReadinessPolicy = Literal["strict", "created_at_proxy"]
 
 _BUNDLE = frozenset(("model.json", "calibration.json", "model-card.md"))
 _REBUILT_REFERENCE = "docs/feature-builder.md#datasets-collected-after-the-cutoff"
+PIPELINE_DURATION = "pipeline.duration_seconds"
+_TRUNK_CHECKS = "trunk_check_elapsed"
+_PIPELINE_REFERENCE = "docs/calibration.md#deployment-pipeline"
+# Pipeline inputs that no delivery history establishes, however long it is; the reference above explains each reason.
+_NOT_ESTABLISHED = {
+    "trigger": "start_cause_not_stated",
+    "cadence_seconds": "start_cause_not_stated",
+    "calendar": "start_cause_not_stated",
+    "increment_failure_probability": "failures_reported_per_deployment",
+    "flake_probability": "flakes_not_identified",
+    "max_run_attempts": "retry_limit_not_stated",
+    "fix_forward_seconds": "delay_includes_other_waiting",
+    "max_deployment_attempts": "safety_limit_of_the_model",
+}
 
 
 class _InputModel(BaseModel):
@@ -124,6 +139,9 @@ class CalibrationThresholds(_InputModel):
     min_substantive_decisions: int = Field(default=20, ge=1)
     min_complete_weeks: int = Field(default=8, ge=1)
     max_unknown_readiness_fraction: float = Field(default=0.2, ge=0, le=1, allow_inf_nan=False)
+    # Like decisions, single observed events. With fewer, one attempt is more than 5% of all simulated ones.
+    # The same minimum decides which trunk checks are described.
+    min_pipeline_attempts: int = Field(default=20, ge=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +165,16 @@ class Parameter:
 
 
 @dataclass(frozen=True, slots=True)
+class PipelineCalibration:
+    """Coverage of the delivery history before the cutoff, and why each other pipeline value has no estimate."""
+
+    deployment_status: CollectionStatus
+    trunk_check_status: CollectionStatus
+    attempts: dict[str, int]
+    unavailable: dict[str, Unavailable]
+
+
+@dataclass(frozen=True, slots=True)
 class CalibratedModel:
     schema_version: int
     model_version: str
@@ -167,6 +195,8 @@ class CalibratedModel:
     evidence_flags: tuple[str, ...]
     arrival_templates: tuple[WeekTemplate, ...]
     parameters: tuple[Parameter, ...]
+    # None only in a model written before delivery history was calibrated.
+    pipeline: PipelineCalibration | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,6 +351,90 @@ def _parameters(features: FeatureSet, assumptions: CalibrationAssumptions) -> tu
     return tuple(parameters)
 
 
+def _missing_duration(history: PipelineHistory, minimum: int) -> str | None:
+    if history.deployment_status == "not_requested":
+        return "delivery_history_not_requested"
+    if history.deployment_status == "unavailable":
+        return "no_production_deployment"
+    # Each can have its own speed, and the model has one pipeline.
+    if history.environments > 1:
+        return "several_production_environments"
+    if history.tasks > 1:
+        return "several_deployment_tasks"
+    return "too_few_measured_attempts" if len(history.elapsed) < minimum else None
+
+
+def _calibrate_pipeline(history: PipelineHistory, minimum: int) -> tuple[tuple[Parameter, ...], PipelineCalibration]:
+    """Derive what the delivery history establishes, and give a reason for every other pipeline value."""
+    parameters = []
+    unavailable = dict(_NOT_ESTABLISHED)
+    if reason := _missing_duration(history, minimum):
+        unavailable["duration_seconds"] = reason
+    else:
+        parameters.append(
+            _parameter(
+                PIPELINE_DURATION,
+                {
+                    "kind": "empirical_elapsed",
+                    "seconds": tuple(value.total_seconds() for value in history.elapsed),
+                    "collection_status": history.deployment_status,
+                },
+                unit="elapsed_seconds",
+                basis="derived",
+                sample_count=len(history.elapsed),
+                missingness="successful attempts only; the others are counted under Deployment pipeline, and leaving "
+                "out unfinished ones can make durations too short; simulated attempts that fail or flake use these "
+                "times too",
+                grouping="deployments with one task to one declared production environment, from in_progress to "
+                "success, including repeats; several services deployed with one task are not told apart; elapsed "
+                "time, never active effort",
+                fallback="none; used only by a scenario that asks for it",
+                references=("feature_set.pipeline", _PIPELINE_REFERENCE),
+            )
+        )
+    checks = [check for check in history.checks if len(check.elapsed) >= minimum]
+    if checks:
+        parameters.append(
+            _parameter(
+                _TRUNK_CHECKS,
+                {
+                    "kind": "median_elapsed_by_check",
+                    "checks": tuple(
+                        {
+                            "check": check.code,
+                            "median_seconds": median(value.total_seconds() for value in check.elapsed),
+                            "successful_runs": len(check.elapsed),
+                            "failed_runs": check.failed,
+                            "commits_with_repeats": check.repeated,
+                        }
+                        for check in checks
+                    ),
+                    "checks_with_too_few_runs": len(history.checks) - len(checks),
+                    "unfinished_runs": history.unfinished_checks,
+                    "unmeasured_runs": history.unmeasured_checks,
+                    "collection_status": history.check_status,
+                },
+                unit="elapsed_seconds",
+                basis="derived",
+                sample_count=sum(len(check.elapsed) for check in checks),
+                missingness="successful runs only; a rerun is not reliably recognized, so failed runs give no rate",
+                grouping="each check code on its own; descriptive, and never used as a deployment duration",
+                fallback="none",
+                references=("feature_set.pipeline", _PIPELINE_REFERENCE),
+            )
+        )
+    elif history.check_status == "not_requested":
+        unavailable[_TRUNK_CHECKS] = "delivery_history_not_requested"
+    else:
+        unavailable[_TRUNK_CHECKS] = "too_few_measured_runs" if history.checks else "no_measured_trunk_check"
+    return tuple(parameters), PipelineCalibration(
+        history.deployment_status,
+        history.check_status,
+        history.attempts,
+        {name: _unavailable(reason) for name, reason in unavailable.items()},
+    )
+
+
 def _missing_weeks(features: FeatureSet) -> str:
     """Say why no training week is complete, and what to do about it."""
     if not features.unobserved_weeks:
@@ -409,6 +523,7 @@ def calibrate_model(
     ):
         flags.append("incomplete_source_collections")
     assumptions_json = json.dumps(assumptions.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    pipeline_parameters, pipeline = _calibrate_pipeline(features.pipeline, thresholds.min_pipeline_attempts)
     model = CalibratedModel(
         schema_version=1,
         model_version=MODEL_VERSION,
@@ -436,7 +551,8 @@ def calibrate_model(
         ),
         evidence_flags=tuple(flags),
         arrival_templates=features.week_templates,
-        parameters=_parameters(features, assumptions),
+        parameters=(*_parameters(features, assumptions), *pipeline_parameters),
+        pipeline=pipeline,
     )
     record = CalibrationRecord(
         schema_version=1,
@@ -455,6 +571,20 @@ def calibrate_model(
         for name in ("defect_escape_rate", "security_risk_change", "policy_safety")
     }
     return CalibrationResult(model, record, coverage, unsupported)
+
+
+def describe_pipeline(model: CalibratedModel) -> list[str]:
+    """Say whether the model has pipeline durations, or nothing if no delivery history was requested."""
+    pipeline = model.pipeline
+    if pipeline is None or pipeline.deployment_status == "not_requested":
+        return []
+    missing = pipeline.unavailable.get("duration_seconds")
+    measured = pipeline.attempts["measured"]
+    result = f"from {measured} successful attempts" if missing is None else f"unavailable ({missing.reason})"
+    return [
+        f"Pipeline duration: {result}. Deployment history before the cutoff: {pipeline.deployment_status}. Attempts "
+        f"without a result, left out: {pipeline.attempts['unfinished']}. Other pipeline values must be declared."
+    ]
 
 
 def _code(value: object) -> str:
@@ -529,6 +659,22 @@ def render_model_card(result: CalibrationResult) -> str:
                 f"- Fallback: {parameter.fallback_rule}",
                 f"- Evidence: {', '.join(parameter.evidence_references)}",
                 f"- confidence interval: `null` (reason: `{interval.reason}`)",
+                "",
+            )
+        )
+    if (pipeline := model.pipeline) is not None:
+        lines.extend(
+            (
+                "## Deployment pipeline",
+                "",
+                f"- Production deployments known before the cutoff: `{pipeline.deployment_status}`",
+                f"- Trunk checks known before the cutoff: `{pipeline.trunk_check_status}`",
+                f"- Deployment attempts by result, and repeats: `{json.dumps(pipeline.attempts, sort_keys=True)}`",
+                *(f"- `{name}`: `null` (reason: `{value.reason}`)" for name, value in pipeline.unavailable.items()),
+                "",
+                "Observed pipeline duration is elapsed time, never active effort. A failed deployment status is an "
+                "observation of the pipeline, not a defect, and can also mean that the deployment was rejected or "
+                "cancelled. This history does not show what caused faster or slower delivery.",
                 "",
             )
         )

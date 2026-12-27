@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from merge_carlo.attribution import AttributionConfig, resolve_attribution
 from merge_carlo.simulation.arrivals import TemplateArrival, WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
-from merge_carlo.store import CISource, known_from
+from merge_carlo.store import CISource, Status, known_from
 
 Decision = Literal["approved", "changes_requested"]
 
@@ -98,6 +98,38 @@ class AttributionCounts:
 
 
 @dataclass(frozen=True, slots=True)
+class TrunkCheck:
+    """One check on trunk commits, recognized by its code because its name is not stored."""
+
+    code: str
+    # Only successful runs, from the start of each to its end.
+    elapsed: tuple[timedelta, ...]
+    failed: int
+    # Commits on which one workflow run holds it several times: a rerun, or two jobs with the same name.
+    repeated: int
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineHistory:
+    """Production deployments and trunk checks known before the cutoff, kept apart from each other.
+
+    `elapsed` has one time for each successful deployment whose statuses show when it started.
+    `attempts` says how every production deployment was counted, and how many were repeats.
+    """
+
+    deployment_status: Status = "not_requested"
+    elapsed: tuple[timedelta, ...] = ()
+    attempts: dict[str, int] = field(default_factory=dict)
+    environments: int = 0
+    tasks: int = 0
+    check_status: Status = "not_requested"
+    checks: tuple[TrunkCheck, ...] = ()
+    unfinished_checks: int = 0
+    # Any other result, such as skipped or cancelled, or no known check or valid start.
+    unmeasured_checks: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class FeatureSet:
     dataset_content_hash: str
     readiness_policy: Literal["strict", "created_at_proxy"]
@@ -118,6 +150,7 @@ class FeatureSet:
     pull_requests_observed_at: datetime | None = None
     # Weeks that ended by the cutoff but not by that time, so they are no templates.
     unobserved_weeks: int = 0
+    pipeline: PipelineHistory = field(default_factory=PipelineHistory)
 
 
 def _rows(data: Mapping[str, object], name: str) -> list[dict[str, object]]:
@@ -369,6 +402,154 @@ def _size(pull: dict[str, object], cutoff: datetime) -> SizeSnapshot | None:
     )
 
 
+def _attempt(deployment: dict[str, object], statuses: list[dict[str, object]]) -> tuple[str, timedelta | None]:
+    """Classify one deployment by its statuses from before the cutoff, and measure it if they show how long it ran.
+
+    GitHub reports a rejected or cancelled deployment as `failure` or `error` too, so only a
+    success is sure to have run to its end. Time before `in_progress` is waiting. A start in
+    the same second as the success was reported with it, so it shows no instant deployment.
+    """
+    if deployment["statuses"] != "complete":
+        return "incomplete_statuses", None
+    times: dict[object, list[datetime]] = {}
+    for row in statuses:
+        if row["environment"] not in (None, deployment["environment"]):
+            return "unclear_result", None
+        times.setdefault(row["state"], []).append(_timestamp(row["created_at"]))
+    failed = not times.keys().isdisjoint(("failure", "error"))
+    if "success" not in times:
+        if failed:
+            return "failed", None
+        return "unclear_result" if "inactive" in times else "unfinished", None
+    if failed:
+        return "unclear_result", None
+    ended, starts = min(times["success"]), set(times.get("in_progress", ()))
+    if len(starts) != 1 or (started := min(starts)) >= ended:
+        return "start_unknown", None
+    if any(started < at <= ended for state in ("waiting", "queued", "pending") for at in times.get(state, ())):
+        return "start_unknown", None
+    return "measured", ended - started
+
+
+def _trunk_checks(
+    data: Mapping[str, object], commits: set[object], cutoff: datetime
+) -> tuple[tuple[TrunkCheck, ...], int, int]:
+    """Describe each check on these trunk commits, and count its unfinished runs and those that show no duration."""
+    elapsed: dict[str, list[timedelta]] = {}
+    failed: Counter[str] = Counter()
+    runs: Counter[tuple[str, object, object]] = Counter()
+    unfinished = unmeasured = 0
+    for row in _rows(data, "ci_observations"):
+        if row.get("scope") != "trunk" or row["head_sha"] not in commits:
+            continue
+        if not is_before(row["started_at"] or row["completed_at"], cutoff):
+            continue
+        if not is_before(row["completed_at"], cutoff):
+            unfinished += 1
+            continue
+        check = cast(dict[str, object], row.get("check") or {})
+        code = check.get("code")
+        if isinstance(code, str):
+            runs[code, row["head_sha"], check["suite_id"]] += 1
+        started_at = _optional_timestamp(row["started_at"])
+        duration = None if started_at is None else _timestamp(row["completed_at"]) - started_at
+        if (
+            not isinstance(code, str)
+            or duration is None
+            or duration < timedelta(0)
+            or row["conclusion"] not in ("success", "failure", "timed_out")
+        ):
+            unmeasured += 1
+            continue
+        measured = elapsed.setdefault(code, [])
+        if row["conclusion"] == "success":
+            measured.append(duration)
+        else:
+            failed[code] += 1
+    repeated = Counter(code for code, _ in {(code, sha) for (code, sha, _), count in runs.items() if count > 1})
+    checks = tuple(
+        TrunkCheck(code, tuple(sorted(elapsed[code])), failed[code], repeated[code]) for code in sorted(elapsed)
+    )
+    return checks, unfinished, unmeasured
+
+
+def observe_pipeline(data: Mapping[str, object], cutoff: datetime) -> PipelineHistory:
+    """Measure the delivery history of a collected dataset with events strictly before the cutoff.
+
+    It reads the collected dataset, not a view of `as_of`, which has no delivery history.
+    A deployment or commit after the cutoff that lacks its statuses or checks leaves no gap, but a gap in
+    a list itself always counts, because nothing shows where it is. So does a cutoff that the
+    collection did not reach. A repository with redeployments, rollbacks or unknown
+    repeats is partial, because they are not modeled.
+    """
+
+    def known(name: str) -> list[dict[str, object]]:
+        return [row for row in _rows({name: [], **data}, name) if is_before(row["created_at"], cutoff)]
+
+    collected = {
+        row["kind"]: row["status"] for row in _rows(data, "collection_status") if row["status"] != "not_requested"
+    }
+
+    analysis_end = _timestamp(cast(dict[str, object], data["manifest"])["analysis_end"])
+
+    def status(kind: str, found: object, complete: bool) -> Status:
+        if kind not in collected:
+            return "not_requested"
+        if not found:
+            return "unavailable"
+        reached = all(_timestamp(row["observed_at"]) >= cutoff for row in known(kind))
+        whole = complete and reached and cutoff <= analysis_end and collected[kind] == "complete"
+        return "complete" if whole else "partial"
+
+    production = [
+        row for row in known("deployments") if cast(dict[str, object], row["environment"])["production"] is True
+    ]
+    statuses: dict[object, list[dict[str, object]]] = {}
+    for row in known("deployment_statuses"):
+        statuses.setdefault(row["deployment_id"], []).append(row)
+    attempts = [_attempt(row, statuses.get(row["id"], [])) for row in production]
+    results = Counter(result for result, _ in attempts)
+    repeats = Counter(row["repeat"] for row in production)
+    # A later update can return trunk to an old commit, whose checks were not trunk history before the cutoff.
+    updates = [row for row in known("trunk_updates") if row["update"] != "branch_deletion"]
+    checks, unfinished, unmeasured = _trunk_checks(data, {row["sha"] for row in updates}, cutoff)
+    return PipelineHistory(
+        status(
+            "deployments",
+            production,
+            all(row["statuses"] == "complete" and row["repeat"] in ("none", "retry") for row in production),
+        ),
+        tuple(sorted(elapsed for _, elapsed in attempts if elapsed is not None)),
+        {
+            **{
+                name: results[name]
+                for name in (
+                    "measured",
+                    "unfinished",
+                    "failed",
+                    "start_unknown",
+                    "unclear_result",
+                    "incomplete_statuses",
+                )
+            },
+            "retries": repeats["retry"],
+            "redeployments": repeats["redeployment"],
+            "rollbacks": repeats["rollback"],
+            "unknown_repeats": repeats[None],
+        },
+        len({cast(dict[str, object], row["environment"])["code"] for row in production}),
+        len({row["task"] for row in production}),
+        status(
+            "trunk_updates",
+            checks or unfinished or unmeasured,
+            all(row["checks"] == "complete" for row in updates),
+        ),
+        checks,
+        unfinished,
+        unmeasured,
+    )
+
+
 def build_features(
     data: dict[str, object],
     *,
@@ -419,6 +600,7 @@ def build_features(
     # The interval above and this time stay the collected ones: a rebuild cannot certify weeks nobody
     # collected, and it moves later observations to the cutoff.
     list_observed_at = _observed_through(_rows(data, "pull_requests"))
+    pipeline = observe_pipeline(data, cutoff)
     rebuilt_history = None
     earlier = {row["id"] for row in _rows(data, "pull_requests") if is_before(row["created_at"], cutoff)}
     late = [row for row in _rows(data, "pull_requests") if row["id"] not in earlier or _late_snapshot(row, cutoff)]
@@ -605,4 +787,5 @@ def build_features(
         observed_after_cutoff=len(late),
         pull_requests_observed_at=list_observed_at,
         unobserved_weeks=len(ended_weeks) - len(week_starts),
+        pipeline=pipeline,
     )
