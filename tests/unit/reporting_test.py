@@ -320,7 +320,7 @@ def test_report_shows_review_clocks_with_samples_counts_and_missing_measures(tmp
     # Every measure the saved file lacks says so, and is neither zero nor left out.
     missing = "null (not_recorded)"
     assert (
-        f"| low | load | all_work | Ready to first human decision | {missing} | {missing} | 7 [7, 7] "
+        f"| low | load | all_work | First reviews: ready to decision | {missing} | {missing} | 7 [7, 7] "
         "| 10 of 10 (not_recorded: 10) |"
     ) in report
     assert f"| low | load | all_work | 4 [4, 4] | 2 [2, 2] | 1 [1, 1] | 6 [6, 6] | {missing} |" in report
@@ -328,6 +328,44 @@ def test_report_shows_review_clocks_with_samples_counts_and_missing_measures(tmp
     for label, (_, value) in clocks.items():
         assert f"| low | load | all_work | Reviewed merges: {label} | {value} [{value}, {value}] |" in report
     assert "all_work&#46;ready_to_first_review" not in report  # not repeated in the table of other metrics
+
+
+@pytest.mark.parametrize(
+    "defined,reasons,cell",
+    [
+        # Two of the ten runs are truncated, which the first section of the report counts.
+        (8, {"engine_truncated": 2}, "5 [5, 5]"),
+        (8, {}, "5 [5, 5]"),
+        (
+            7,
+            {"engine_truncated": 2, "exceeds_number_range": 1},
+            "5 [5, 5]; undefined in 3 of 10 (engine_truncated: 2, exceeds_number_range: 1)",
+        ),
+        # Older files give no reasons.
+        (7, {}, "5 [5, 5]; undefined in 3 of 10 (not_recorded: 3)"),
+        (
+            0,
+            {"no_declared_review_capacity": 10},
+            "null [null, null]; undefined in 10 of 10 (no_declared_review_capacity: 10)",
+        ),
+    ],
+)
+def test_reviewer_service_says_when_a_usable_run_has_no_value(
+    tmp_path: Path, defined: int, reasons: dict[str, int], cell: str
+) -> None:
+    value = Metric(5) if defined else Metric(None, "no_defined_replications")
+    row = SummaryRow(
+        assumption="low",
+        scenario="load",
+        metric="review_service.demanded_seconds",
+        summary=MetricSummary(10, defined, 10 - defined, value, value, value),
+        undefined_reasons=reasons,
+    )
+    summary = fixture()
+    (tmp_path / "summary.json").write_text(summary.model_copy(update={"rows": [*summary.rows, row]}).model_dump_json())
+    missing = "null (not_recorded)"
+    before, after = f"{missing} | {missing} | {missing}", f"{missing} | {missing}"
+    assert f"| low | load | {before} | {cell} | {after} |" in html.unescape(render_report(tmp_path))
 
 
 def compared(medians: dict[str, dict[str, float | None]]) -> Summary:
@@ -838,6 +876,22 @@ def mixed(
 BATCHES_ELSEWHERE = "Comparisons with a run that has an integration policy are left out"
 
 
+@pytest.mark.parametrize(
+    "saved,explained",
+    [
+        pytest.param(fixture().model_dump(mode="json"), 0, id="neither"),
+        pytest.param(fixture().model_dump(mode="json") | QUEUE, 1, id="queue"),
+        pytest.param(mixed(POLICY), 1, id="policy"),
+        pytest.param(mixed(POLICY | {"gate": "merge_queue"}) | QUEUE, 1, id="both"),
+    ],
+)
+def test_the_first_mention_of_trunk_breakage_explains_it(tmp_path: Path, saved: dict[str, Any], explained: int) -> None:
+    (tmp_path / "summary.json").write_text(json.dumps(saved))
+    before, *later = render_report(tmp_path).split("Trunk breakage means that ")
+    assert len(later) == explained and "Trunk breakage" not in before
+    assert all(text.count("Trunk breakage is not modeled") > 1 for text in later)
+
+
 @pytest.mark.parametrize("limitations", [(), ("only_declared_comparisons",)])
 def test_tables_of_pull_requests_leave_out_batches_and_say_where_they_are(
     tmp_path: Path, limitations: tuple[str, ...]
@@ -861,7 +915,7 @@ def test_tables_of_pull_requests_leave_out_batches_and_say_where_they_are(
     for group in ("integration.", "friction.", "pipeline.", "merge_queue."):
         assert group not in merges
     # What only a queue of pull requests makes true.
-    assert "the time after the first review start also includes the time in that queue" not in report
+    assert "before a pull request enters that queue" not in report
     assert "attempts are the checks outside the queue" not in report
     # What a batch does only without a queue.
     assert "With the gate direct_verification, an attempt without a failing increment can flake." in report
@@ -883,13 +937,15 @@ def test_only_a_value_that_every_run_lacks_for_one_reason_is_put_in_words(
     value = Metric(5) if missing < 10 else Metric(None, "no_defined_replications")
     stats, metric = MetricSummary(10, 10 - missing, missing, value, value, value), "all_work.merge_latency_median"
     row = SummaryRow(assumption="low", scenario="more", metric=metric, summary=stats, undefined_reasons=reasons)
-    data["rows"].append(row.model_dump(mode="json"))
+    service = row.model_copy(update={"metric": "review_service.demanded_seconds"})
+    data["rows"] += [service.model_dump(mode="json"), row.model_dump(mode="json")]
     pair, arrivals = data["comparisons"][1], "all_work.arrivals"
     measures = pair["other_measures"] | {arrivals: data["rows"][-1]["summary"]}
     data["comparisons"][1] = pair | {"other_measures": measures, "undefined_reasons": {arrivals: reasons}}
     (tmp_path / "summary.json").write_text(json.dumps(data))
     report = html.unescape(render_report(tmp_path))
     assert f"| low | more | {metric} | {cell} |" in report
+    assert f"| low | more | {'null (not_recorded) | ' * 3}{cell.split(';')[0]}" in report
     assert f"| low | more | low / baseline | all_work.arrivals (count) | {delta} | " in report
     assert f"| low | more | low / baseline | no value; 0/10 defined | {delta} | null (not_recorded) | " in report
 
@@ -933,7 +989,7 @@ def test_a_baseline_without_merges_gives_the_reason_beside_each_missing_value(
     header, rule, merges = lines[at - 2 : at + 1]
     assert header.endswith("| Undefined pairs |") and header.count("|") == rule.count("|") == merges.count("|")
     assert f"| 0 [0, 0]; {defined}/10 defined | {relative} |" in merges and merges.endswith(f"| {reasons} |")
-    assert "| low | more | all_work | Ready to merge, with bypassed merges | no value (no_merges) |" in report
+    assert "| low | more | all_work | All merges: ready to merge | no value (no_merges) |" in report
 
 
 def test_a_report_without_batch_comparisons_leaves_none_out(tmp_path: Path) -> None:

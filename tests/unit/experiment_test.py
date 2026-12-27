@@ -1463,8 +1463,10 @@ def test_artifacts_written_by_v0_1_1_still_load(tmp_path: Path) -> None:
     report = (tmp_path / "report.md").read_text().replace("&#95;", "_")
     assert "| base | additive | 2 | 2 | 0 |" in report
     # v0.1.1 did not measure the first decision, so the report says so instead of showing a zero.
-    assert "| base | additive | all_work | Ready to first human decision | null (not_recorded) |" in report
-    start = next(line for line in report.splitlines() if "| base | additive | all_work | Ready to first review" in line)
+    assert "| base | additive | all_work | First reviews: ready to decision | null (not_recorded) |" in report
+    start = next(
+        line for line in report.splitlines() if "| base | additive | all_work | First reviews: ready to review" in line
+    )
     assert before["additive", "all_work.first_review_median"]["defined"] == 2
     assert f"| {before['additive', 'all_work.first_review_median']['median']['value']:.6g} [" in start
     missing = "null (not_recorded)"
@@ -1818,6 +1820,8 @@ def test_merge_queue_scenarios_save_and_report_the_example_of_the_spec(tmp_path:
     ):
         assert "Trunk breakage is not modeled, with or without a merge queue." in sections[heading], heading
         assert "leave out its main benefit and are not a net result." in sections[heading], heading
+    clocks = sections["Review clocks and open work"]
+    assert "the coordination delay comes before a pull request enters that queue" in clocks
     assert "- trunk_breakage_not_modeled" in sections["Assumptions and data coverage"]
     assert " loss" not in report
     assert "| one | oracle_isolation (optimistic bound) | 1 | 1 | constant |" in report

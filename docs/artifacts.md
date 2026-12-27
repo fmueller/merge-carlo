@@ -238,9 +238,9 @@ Each row in `summary.json` counts in `undefined_reasons` why runs have no value:
 report shows [review clocks and open work](limitations.md#review-clocks-and-open-work)
 in their own tables, with the sample size and these reasons beside each clock, and the
 [work balance and reviewer service](limitations.md#work-balance-and-reviewer-service)
-in two more. There, and beside the merge difference per added arrival, it shows
-`not_recorded` for a measure the bundle lacks, and beside a clock whose reasons it
-lacks.
+in two more. There, a value that some usable runs lack also shows the number of undefined
+runs and these reasons. In all of these tables, and beside the merge difference per added
+arrival, the report shows `not_recorded` for a measure or a reason the bundle lacks.
 
 Backlog exceedance and the share of paired runs with more merges use two-sided
 95% Wilson intervals. These estimate conditional run-event probabilities, not

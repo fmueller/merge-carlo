@@ -650,10 +650,10 @@ passed behind an earlier group. Open work includes queued pull requests, and the
 the queue is part of `first_review_to_merge_*`.
 
 `oracle_isolation` finds every failing member at once, without extra builds to locate it.
-It is an optimistic bound. Both rules also know whether a red build flaked or has a
-failing member. A flaky build is never split, and a failing one is never retried first. A
-real queue cannot tell, so `bisect` too can understate the time and builds that isolation
-takes.
+It is an optimistic bound. Both rules also know whether a build failed by chance (a flake)
+or because of a failing member. A flaky build is never split, and a failing one is never
+retried first. A real queue cannot tell, so `bisect` too can understate the time and builds
+that isolation takes.
 
 Neither side of a comparison with a run without a queue models trunk breakage, which a
 queue exists to prevent. Do not read the added latency or builds as a net loss.
@@ -1484,7 +1484,8 @@ declared conflicts in both, and the last three need a pipeline in both.
 
 - **Left out because another measure covers them:** open and undeployed increments at the end mostly mirror the
   integrated and deployed ones, and branch lifetime and the time from integration to deployment are parts of the times
-  above. Utilization and review service describe the use of the declared duty, not a side of the trade-off.
+  above. Demanded review service is the review effort that work asks for, and consumed service and utilization describe
+  the use of the declared duty. None of them is a side of the trade-off.
 - **Left out because no paired delta is saved:** review debt, bypassed increments, queue builds and
   the run failure rate.
 - **More is not better.** Each measure keeps its own direction, and the report never combines them.

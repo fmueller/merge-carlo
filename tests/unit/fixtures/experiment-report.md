@@ -24,13 +24,24 @@ Load-response metrics: run-level median [central 90% range], not pooled PR obser
 
 ### Review clocks and open work
 
-Each run has its own median and p95 over pull requests. The cells give the median [5%, 95%] of these run values. Clocks marked (count) are counts; all others are in seconds. Active review is simulated reviewer service, based on assumed effort; the other times are elapsed time. The first two clocks cover first reviews decided in the window; a decision approves or requests changes. Reviewed merges are pull requests merged in the window after human review. For each of them, ready to first review start plus first review start to merge gives ready to merge, but medians and p95s need not add up. The time after the first review start also includes repeat queue waits, author response, off-duty time, rechecks and the coordination delay before merge, so it is not review effort. Initial verification covers all checks before the first review; author response covers fixes after failed checks and after requested changes. Fixes for checks that fail before the first review come before the first review start. Open work is every ready pull request until merge or closure. An arrival sees the open work just before any event at its time. all&#95;work includes pull requests already open when the window starts; new&#95;ready covers only those that became ready in it, so its arrivals do not see older ones.
+Each run has its own median and p95 over pull requests. The cells give the median [5%, 95%] over the runs with a value. The sample size covers every run that was not truncated, so it can be zero beside a median. Clocks are in seconds unless marked (count).
+
+- First reviews: decided in the measurement window, by an approval or requested changes.
+- Reviewed merges: merged in the window after human review. For each, the times before and after the first review start add up to ready to merge, but medians and p95s need not.
+- All merges: reviewed merges plus bypassed ones, which had no human review.
+- First review start to merge: not review effort. It also includes repeat queue waits, author response, off-duty time, repeated checks and the declared coordination delay after approval.
+- Queue waits: time until a reviewer starts, including reviewers' off-duty time. A repeat wait of zero means no repeat visit, or that each one started at once.
+- Active review: simulated work, based on assumed effort. The other times are elapsed time.
+- Initial verification: all checks before the first review.
+- Author response: fixes after requested changes and failed checks, also before the first review. Zero means no fix was needed, or fixes take no time.
+- Open work: every ready pull request until merge or closure. An arrival sees the count just before any event at its time.
+- new&#95;ready: only pull requests that became ready in the window, so its arrivals do not see older ones. all&#95;work: also those already open when it starts.
 
 | Assumption | Scenario | Population | Clock | Median | p95 | Sample size per run | Undefined runs |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| low | load | all&#95;work | Ready to first review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
-| low | load | all&#95;work | Ready to first human decision | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
-| low | load | all&#95;work | Ready to merge, with bypassed merges | null (not&#95;recorded) | null (not&#95;recorded) | 3 [1, 9] | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | First reviews: ready to review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | First reviews: ready to decision | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | all&#95;work | All merges: ready to merge | null (not&#95;recorded) | null (not&#95;recorded) | 3 [1, 9] | 10 of 10 (not&#95;recorded: 10) |
 | low | load | all&#95;work | Reviewed merges: ready to merge | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
 | low | load | all&#95;work | Reviewed merges: ready to first review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
 | low | load | all&#95;work | Reviewed merges: first review start to merge | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
@@ -41,9 +52,9 @@ Each run has its own median and p95 over pull requests. The cells give the media
 | low | load | all&#95;work | Reviewed merges: completed visits (count) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
 | low | load | all&#95;work | Reviewed merges: author response | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
 | low | load | all&#95;work | Open work seen by arrivals (count) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
-| low | load | new&#95;ready | Ready to first review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
-| low | load | new&#95;ready | Ready to first human decision | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
-| low | load | new&#95;ready | Ready to merge, with bypassed merges | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | First reviews: ready to review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | First reviews: ready to decision | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
+| low | load | new&#95;ready | All merges: ready to merge | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
 | low | load | new&#95;ready | Reviewed merges: ready to merge | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
 | low | load | new&#95;ready | Reviewed merges: ready to first review start | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
 | low | load | new&#95;ready | Reviewed merges: first review start to merge | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
@@ -55,8 +66,6 @@ Each run has its own median and p95 over pull requests. The cells give the media
 | low | load | new&#95;ready | Reviewed merges: author response | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
 | low | load | new&#95;ready | Open work seen by arrivals (count) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | 10 of 10 (not&#95;recorded: 10) |
 
-Bypassed merges have no review start, so the clocks of reviewed merges leave them out. Closed and unfinished pull requests have no merge.
-
 | Assumption | Scenario | Population | Reviewed merges | Bypassed merges | Closed without merge | Open at the end | Open work, time average |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | low | load | all&#95;work | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) | null (not&#95;recorded) |
@@ -64,13 +73,13 @@ Bypassed merges have no review start, so the clocks of reviewed merges leave the
 
 ### Work balance and reviewer service
 
-Both tables cover all work in the measurement window, including pull requests already open when it starts. In every run, open at the start plus arrivals, less merges and closures without merge, gives open at the end. The cells give the median [5%, 95%] over usable runs, which need not add up; the first section counts these runs. Work left open describes this window only; it does not show what happens later or what limits the flow.
+Both tables cover all&#95;work, as defined above. In every run, open at the start plus arrivals, less merges and closures without merge, gives open at the end. The cells give the median [5%, 95%] over the usable runs with a value, which need not add up. Work left open describes this window only, not what happens later or what limits the flow.
 
 | Assumption | Scenario | Open at the start | Arrivals | Merges | Closed without merge | Open at the end |
 | --- | --- | --- | --- | --- | --- | --- |
 | low | load | null (not&#95;recorded) | null (not&#95;recorded) | 3 [1, 9] | null (not&#95;recorded) | null (not&#95;recorded) |
 
-All columns except utilization are in seconds. Queue wait adds up the time pull requests spend in the review queue during the window. Demanded service is the full assumed effort of every visit that enters the queue in the window, even if it does not finish there. Consumed service is the review done in the window, also for visits that entered earlier, so either can be larger. Service on repeat visits is the part of consumed service after a pull request's first visit. Utilization is consumed service divided by duty. Without duty it is undefined, but work still waits.
+All columns except utilization are in seconds. Queue wait adds up the time in the review queue during the window. Demanded service is the full assumed effort of every visit that enters the review queue in the window, finished or not. Consumed service is the review done in the window, also for earlier visits, so either can be larger. Service on repeat visits is the part of consumed service after a pull request's first visit. Utilization is consumed service divided by duty. Without duty it is undefined, but work still waits.
 
 | Assumption | Scenario | Queue wait | Duty | Utilization | Demanded service | Consumed service | Service on repeat visits |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -90,7 +99,7 @@ Backlog threshold exceedance (strictly above the declared threshold):
 
 ### Merge difference per added arrival
 
-Each difference is the named run minus the run it is compared with. In each replication, the difference in all-work merges is divided by the difference in arrivals. This needs more arrivals in the window of the named run, and two runs that differ only in additive demand: same assumption set, duty, review bypass and merge queue. Otherwise the pair is undefined. The value can be negative or above one, for example when work moves across the edges of the window. It is not a probability and does not count resolved issues. The cells give the median [5%, 95%] over the pairs defined for that column, so dividing the two differences need not give the last value.
+Each difference is the named run minus the run it is compared with. In each replication, the all&#95;work merge difference is divided by the arrival difference. The named run needs more arrivals, and only additive demand (added pull requests) may differ. Another assumption set, duty, absence, review bypass or merge queue leaves the pair undefined, even an absence or bypass that changes nothing. So does replacement demand (AI instead of human pull requests) in either run. The value can be negative or above one, for example when work crosses an edge of the window. It is not a probability and does not count resolved issues. Each cell covers the pairs defined for its column, so dividing the two differences need not give the last value.
 
 | Assumption | Scenario | Compared with | Merge difference | Arrival difference | Merge difference per added arrival | Undefined pairs |
 | --- | --- | --- | --- | --- | --- | --- |

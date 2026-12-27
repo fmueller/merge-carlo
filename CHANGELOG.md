@@ -41,7 +41,8 @@ Notable user-facing changes are recorded here using
   balance per run beside queue wait, reviewer duty, utilization, the service that
   visits demand and receive, and the service spent on repeat visits. For each
   comparison of pull-request runs, it also gives the merge difference per added
-  arrival, or the reason why there is none. See
+  arrival, or the reason why there is none. A value that only some usable runs have
+  shows how many runs lack it, and why. See
   [added demand and changed effort](docs/configuration.md#cross-added-demand-with-changed-effort).
 - Simulate a merge queue between approval and merge: `merge_queue` in a scenario declares
   group sizes, parallel speculative builds, member failures, merge conflicts, flaky builds

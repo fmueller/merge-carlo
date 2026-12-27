@@ -50,7 +50,7 @@ _STRUCTURAL_FIT_LIMITATIONS: tuple[StructuralFitLimitation, ...] = (
 _STRUCTURAL_FIT_LIMITATION_LABELS: dict[StructuralFitLimitation, str] = {
     "multiple_required_approvals": "multiple required approvals",
     "reviewer_routing": "reviewer routing",
-    "merge_queues": "merge queues",
+    "merge_queues": "merge queues, which a scenario can add",
     "full_branch_protection": "full branch protection",
 }
 
@@ -1081,8 +1081,8 @@ def render_fit_diagnostics(result: ValidationResult) -> str:
             "count is a lower bound; the gate is decided only when every possible count agrees."
         )
     limitations = "\n".join(
-        f"- `{limitation}` — {_STRUCTURAL_FIT_LIMITATION_LABELS[limitation]}; unsupported in v0.1 and a "
-        "structural-fit limitation to investigate, not a measured cause."
+        f"- `{limitation}` — {_STRUCTURAL_FIT_LIMITATION_LABELS[limitation]}; never part of the validation "
+        "replay. A structural-fit limitation to investigate, not a measured cause."
         for limitation in result.structural_fit_limitations
     )
     return (
@@ -1103,8 +1103,8 @@ def render_fit_diagnostics(result: ValidationResult) -> str:
         "### Initialization discrepancy\n\n"
         f"{initialization_text} Warm-up from empty does not guarantee steady state.\n\n"
         "### Structural-fit limitations\n\n"
-        "The v0.1 workflow is a CI-before-review, one-required-review central FIFO model. "
-        "The following unsupported semantics are structural-fit limitations to investigate, not measured causes:\n\n"
+        "The validation replay uses a CI-before-review, one-required-review central FIFO model. "
+        "The following semantics are structural-fit limitations to investigate, not measured causes:\n\n"
         f"{limitations}\n\n"
         "A failed descriptive gate or initialization mismatch identifies a fit discrepancy; it does not establish "
         "causal validation, productivity, safety, defect, or policy conclusions, and it does not diagnose an engine "

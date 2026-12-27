@@ -581,7 +581,7 @@ def test_failed_mechanistic_fit_exposes_structural_limits_without_causal_claims(
     for limitation in (
         "multiple required approvals",
         "reviewer routing",
-        "merge queues",
+        "merge queues, which a scenario can add; never part of the validation replay",
         "full branch protection",
     ):
         assert limitation in report
@@ -1089,7 +1089,7 @@ def test_report_is_the_complete_deterministic_evidence_record() -> None:
 
     assert (
         hashlib.sha256(report.encode()).hexdigest()
-        == "fe00ce6c7f3837cd7e8ce7fcacbec4160bac583af9eb9e3350098da72b777ca0"
+        == "bc85726f4767d7cb28abd7b99f2eb0297971fab15f967a1a5a9184e6b9a88edf"
     )
 
 

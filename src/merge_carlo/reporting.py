@@ -112,9 +112,9 @@ TRADE_OFFS = (
 
 # Label, saved name without its `_median` or `_p95` ending, and the saved count of its sample.
 CLOCKS = (
-    ("Ready to first review start", "first_review", "first_decisions"),
-    ("Ready to first human decision", "first_decision", "first_decisions"),
-    ("Ready to merge, with bypassed merges", "ready_to_merge", "merges"),
+    ("First reviews: ready to review start", "first_review", "first_decisions"),
+    ("First reviews: ready to decision", "first_decision", "first_decisions"),
+    ("All merges: ready to merge", "ready_to_merge", "merges"),
     ("Reviewed merges: ready to merge", "reviewed_merge", "reviewed_merges"),
     ("Reviewed merges: ready to first review start", "ready_to_first_review", "reviewed_merges"),
     ("Reviewed merges: first review start to merge", "first_review_to_merge", "reviewed_merges"),
@@ -824,13 +824,19 @@ def _row_cell(summary: Summary, row: SummaryRow | None) -> str:
     return _cell(None if row is None else row.summary)
 
 
+# Goes before the first mention in a report.
+_TRUNK_BREAKAGE = (
+    "Trunk breakage means that changes pass their checks separately but break trunk, the main branch, once combined. "
+)
+
+
 def _trunk_breakage(summary: Summary) -> str:
     """Return the limitation that belongs beside every comparison of runs with and without a queue."""
     if not summary.merge_queues:
         return ""
     return (
-        "Trunk breakage is not modeled, with or without a merge queue. Preventing it is the main reason to use a "
-        "queue, so these numbers leave out its main benefit and are not a net result.\n\n"
+        "Trunk breakage is not modeled, with or without a merge queue. A queue exists to prevent it, so these numbers "
+        "leave out its main benefit and are not a net result.\n\n"
     )
 
 
@@ -899,23 +905,29 @@ def _clocks(summary: Summary) -> str:
     return (
         "\n\n### Review clocks and open work\n\n"
         + _trunk_breakage(summary)
-        + "Each run has its own median and p95 over pull requests. The cells give the median [5%, 95%] of these run "
-        "values. Clocks marked (count) are counts; all others are in seconds. Active review is simulated reviewer "
-        "service, based on assumed effort; the other times are elapsed time. The first two clocks "
-        "cover first reviews decided in the window; a decision approves or requests changes. Reviewed merges are "
-        "pull requests merged in the window after human review. For each of them, ready to first review start plus "
-        "first review start to merge gives ready to merge, but medians and p95s need not add up. The time after "
-        "the first review start also includes repeat queue waits, author response, off-duty time, rechecks and the "
-        "coordination delay before merge, so it is not review effort. "
-        "Initial verification covers all checks before the first review; author response covers fixes after failed "
-        "checks and after requested changes. Fixes for checks that fail before the first review come before the "
-        "first review start. Open work is every ready pull request until merge or closure. An arrival sees the open "
-        "work just before any event at its time. all&#95;work includes pull requests already open when the window "
-        "starts; new&#95;ready covers only those that became ready in it, so its arrivals do not see older ones."
+        + "Each run has its own median and p95 over pull requests. The cells give the median [5%, 95%] over the runs "
+        "with a value. The sample size covers every run that was not truncated, so it can be zero beside a median. "
+        "Clocks are in seconds unless marked (count).\n\n"
+        "- First reviews: decided in the measurement window, by an approval or requested changes.\n"
+        "- Reviewed merges: merged in the window after human review. For each, the times before and after the "
+        "first review start add up to ready to merge, but medians and p95s need not.\n"
+        "- All merges: reviewed merges plus bypassed ones, which had no human review.\n"
+        "- First review start to merge: not review effort. It also includes repeat queue waits, author response, "
+        "off-duty time, repeated checks and the declared coordination delay after approval.\n"
+        "- Queue waits: time until a reviewer starts, including reviewers' off-duty time. A repeat wait of zero means "
+        "no repeat visit, or that each one started at once.\n"
+        "- Active review: simulated work, based on assumed effort. The other times are elapsed time.\n"
+        "- Initial verification: all checks before the first review.\n"
+        "- Author response: fixes after requested changes and failed checks, also before the first review. "
+        "Zero means no fix was needed, or fixes take no time.\n"
+        "- Open work: every ready pull request until merge or closure. An arrival sees the count just before any "
+        "event at its time.\n"
+        "- new&#95;ready: only pull requests that became ready in the window, so its arrivals do not see older ones. "
+        "all&#95;work: also those already open when it starts."
         + (
-            " With a merge queue, the time after the first review start also includes the time in that queue, and "
-            "author response also covers fixes after an ejection for a failure or conflict. The queue waits in this "
-            "table are waits for a reviewer."
+            "\n- With a merge queue, the coordination delay comes before a pull request enters that queue. First "
+            "review start to merge includes the time in it, and author response includes fixes after an ejection for "
+            "a failure or conflict."
             if _queued_pull_requests(summary)
             else ""
         )
@@ -927,9 +939,7 @@ def _clocks(summary: Summary) -> str:
             for run, level in populations
             for clock, name, sample in CLOCKS
         )
-        + "\n\nBypassed merges have no review start, so the clocks of reviewed merges leave them out. Closed and "
-        "unfinished pull requests have no merge.\n\n"
-        "| Assumption | Scenario | Population | Reviewed merges | Bypassed merges | Closed without merge | "
+        + "\n\n| Assumption | Scenario | Population | Reviewed merges | Bypassed merges | Closed without merge | "
         "Open at the end | Open work, time average |\n"
         "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
         + "\n".join(
@@ -958,21 +968,27 @@ def _run_table(
 
 def _workload(summary: Summary) -> str:
     rows = {(row.assumption, row.scenario, row.metric): row for row in summary.rows}
+    usable = {(count.assumption, count.scenario): count.usable for count in summary.replication_counts}
     runs = _pull_request_runs(summary)
     if not runs:
         return ""
 
+    def cell(key: tuple[str, str, str]) -> str:
+        row = rows.get(key)
+        if row is None or row.summary.defined == usable[key[:2]]:
+            return _row_cell(summary, row)
+        return _reasoned_cell(rows, key, in_words=bool(summary.integration_policies))
+
     def table(columns: tuple[tuple[str, str], ...]) -> str:
-        return _run_table(runs, columns, lambda key: _row_cell(summary, rows.get(key)))
+        return _run_table(runs, columns, cell)
 
     return (
         "\n\n### Work balance and reviewer service\n\n"
         + _trunk_breakage(summary)
-        + "Both tables cover all work in the measurement window, including pull requests already open when it starts. "
-        "In every run, open at the start plus arrivals, less merges and closures without merge, gives open at the "
-        "end. The cells give the median [5%, 95%] over usable runs, which need not add up; the first section counts "
-        "these runs. Work left open describes this window only; it does not show what happens later or what limits "
-        "the flow.\n\n"
+        + "Both tables cover all&#95;work, as defined above. In every run, open at the start plus arrivals, less "
+        "merges and closures without merge, gives open at the end. The cells give the median [5%, 95%] over the "
+        "usable runs with a value, which need not add up. Work left open describes this window only, not what happens "
+        "later or what limits the flow.\n\n"
         + table(
             (
                 ("Open at the start", "all_work.wip_start"),
@@ -982,12 +998,12 @@ def _workload(summary: Summary) -> str:
                 ("Open at the end", "all_work.wip_end"),
             )
         )
-        + "\n\nAll columns except utilization are in seconds. Queue wait adds up the time pull requests spend in the "
-        "review queue during the window. Demanded service is the full assumed effort of every visit that enters the "
-        "queue in the window, even if it does not finish there. Consumed service is the review done in the window, "
-        "also for visits that entered earlier, so either can be larger. Service on repeat visits is the part of "
-        "consumed service after a pull request's first visit. Utilization is consumed service divided by duty. "
-        "Without duty it is undefined, but work still waits.\n\n"
+        + "\n\nAll columns except utilization are in seconds. Queue wait adds up the time in the review queue during "
+        "the window. Demanded service is the full assumed effort of every visit that enters the review queue in the "
+        "window, finished or not. Consumed service is the review done in the window, also for earlier visits, so "
+        "either can be larger. Service on repeat visits is the part of consumed service after a pull request's first "
+        "visit. Utilization is consumed service divided by duty. Without duty it is undefined, but work still "
+        "waits.\n\n"
         + table(
             (
                 ("Queue wait", "all_work.queue_wait_seconds"),
@@ -1132,7 +1148,7 @@ def _batch_trunk_breakage(summary: Summary) -> str:
     """Return the limitation that belongs beside every measure of an integration policy."""
     conflicts = any(item.friction and item.friction.conflict_probability for item in summary.integration_policies)
     return (
-        "Trunk breakage is not modeled: a batch that was verified against an older trunk always integrates cleanly"
+        "Trunk breakage is not modeled: a batch verified against an older trunk always integrates cleanly"
         + (", unless a declared conflict stops it before it integrates" if conflicts else "")
         + ". These results do not show that risk, and do not mean that it is absent.\n\n"
     )
@@ -1219,7 +1235,7 @@ def _integration(summary: Summary) -> str:
 
     return (
         "\n\n### Integration policies\n\n"
-        + _trunk_breakage(summary)
+        + (_trunk_breakage(summary) or _TRUNK_BREAKAGE)
         + _batch_trunk_breakage(summary)
         + "These runs package the arriving work into batches. A work increment is one arrival, which is one pull "
         "request in a run without an integration policy. Integration is the moment a batch reaches trunk in the "
@@ -1991,8 +2007,8 @@ def _queue_comparisons(summary: Summary) -> str:
         _trunk_breakage(summary)
         + "Isolation of failing members: "
         + "; ".join(f"{_isolation(rule)} in {named(items)}" for rule, items in rules.items() if items)
-        + ". Both rules know whether a red build flaked or has a failing member. A real queue cannot tell, so both can "
-        "understate time and builds."
+        + ". Both rules know whether a build failed by chance (a flake) or because of a failing member. A real "
+        "queue cannot tell, so both can understate time and builds."
         + (
             " With flaky builds, runs that group entries differently can also see different failures."
             if _queued_pull_requests(summary)
@@ -2119,13 +2135,14 @@ def _added_arrivals(summary: Summary) -> str:
         "\n\n### Merge difference per added arrival\n\n"
         + _trunk_breakage(summary)
         + _left_out(summary)
-        + "Each difference is the named run minus the run it is compared with. In each replication, the difference in "
-        "all-work merges is divided by the difference in arrivals. This needs more arrivals in the window of the named "
-        "run, and two runs that differ only in additive demand: same assumption set, duty, review bypass and "
-        "merge queue. Otherwise the pair is undefined. The value can be negative or above one, for example when work "
-        "moves across the edges of the window. It is not a probability and does not count resolved issues. The cells "
-        "give the median [5%, 95%] over the pairs defined for that column, so dividing the two differences need not "
-        "give the last value.\n\n"
+        + "Each difference is the named run minus the run it is compared with. In each replication, the "
+        "all&#95;work merge difference is divided by the arrival difference. The named run needs more arrivals, "
+        "and only additive demand (added pull requests) may differ. Another assumption set, duty, absence, review "
+        "bypass or merge queue leaves the pair undefined, even an absence or bypass that changes nothing. So does "
+        "replacement demand (AI instead of human pull requests) in either run. The value can be negative or above "
+        "one, for example when work crosses an edge of the window. It is not a probability and does not count "
+        "resolved issues. Each cell covers the pairs defined for its column, so dividing the two differences need "
+        "not give the last value.\n\n"
         "| Assumption | Scenario | Compared with | Merge difference | Arrival difference | "
         "Merge difference per added arrival | Undefined pairs |\n"
         "| --- | --- | --- | --- | --- | --- | --- |\n" + "\n".join(row(pair) for pair in pairs)
@@ -2394,6 +2411,7 @@ def render_report(
             else ""
         ),
         f"## Scenario comparison — {label}\n\n"
+        + (_TRUNK_BREAKAGE if summary.merge_queues else "")
         + _trunk_breakage(summary)
         + "Load-response metrics: run-level median [central 90% range], not pooled PR observations. "
         "Undefined runs are excluded explicitly; null is not zero. "
