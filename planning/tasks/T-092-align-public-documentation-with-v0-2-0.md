@@ -84,3 +84,4 @@ Compare the README, CHANGELOG.md, AGENTS.md, CONTRIBUTING.md, `docs/` and `examp
 - The review of T-091 found two older sentences in `docs/limitations.md` to correct. "Friction measures" says that a zero means it
   could have happened, which is false for a declared probability of zero. "Merge queue" says that members that passed in one
   build merge together, but an earlier ejection can make them build again first.
+- The report of T-134 found that `docs/github-transport.md` still says that there is no ingestion CLI yet.
