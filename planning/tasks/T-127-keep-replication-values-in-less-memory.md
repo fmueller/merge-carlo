@@ -1,12 +1,12 @@
 ---
 id: T-127-keep-replication-values-in-less-memory
 title: Keep the values of all replications in less memory
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#capacity-and-throughput-comparisons
 dependencies:
     - T-106-set-summary-size-cap
-updated_at: "2026-12-27T03:52:50Z"
+updated_at: "2026-12-27T16:01:08Z"
 ---
 
 # T-127-keep-replication-values-in-less-memory Keep the values of all replications in less memory
@@ -37,3 +37,8 @@ The estimate comes from 51 pairs, one set with a baseline and 50 equal scenarios
 ## Implementation Notes
 
 - Most values are a number without a reason, and there are few different reasons. An array of floats per measure, with the reasons beside it, would need about 8 bytes per value instead of about 90.
+- `_Samples` keeps one array of doubles per run, and one byte per value that says whether it is a float, an integer or missing, and for which reason. The differences for `paired-deltas.jsonl` use it too. One array per measure would add about 190 arrays per pair.
+- No measure mixes integers and floats, and integers are only counts, so a double holds them exactly.
+- The peak grows by 1.95 to 1.99 KB per replication of a pair instead of 13.4 to 14.6 KB. The 1.1 GB that 1,001 pairs need for the summary and the report remain.
+- No test was added. The golden bundle and the tests of reasons and differences already fail when values, reasons or replications are mixed up.
+- 2026-12-27T16:01:08Z: verification pass

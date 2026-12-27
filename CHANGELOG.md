@@ -186,6 +186,9 @@ Notable user-facing changes are recorded here using
   allow fewer replications for so many scenarios. `report` now reads a `summary.json` of
   up to 96 MiB instead of 16 MiB, because each run and comparison saves more measures. See
   [summary size limit](docs/artifacts.md#summary-size-limit).
+- `simulate` needs less memory for many replications: about 2 KB for each replication of a
+  scenario in an assumption set. Results are the same. Building the summary of many
+  scenarios still takes memory; see [memory](docs/performance.md#memory).
 - The scenario `extended-duty` in `examples/scenarios.yaml` is now `short-duty`,
   because it shortens duty. Its results are the same. Your own copy keeps working. If you
   use the new file with a `comparisons` list that names `extended-duty`, change the name

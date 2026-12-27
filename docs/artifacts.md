@@ -270,9 +270,11 @@ Two other things can stop such a run first:
   sums this over the scenarios and the baseline and multiplies it by sets and replications. With 1,001 pairs, 20 arrivals
   a week and four weeks in total, that allows 99 replications. 1,000 replications need fewer than five arrivals in the
   busiest week, even if the run lasts only one week.
-- **Memory.** `simulate` keeps every measure of every replication until it writes the summary, about 14 KB per
-  replication of each pair. The 99 replications above would need about 1.4 GB for that, and 1,000 about 14 GB. Building
-  the summary and the report needs memory too: with 2 replications, a run of 1,001 pairs needed 1.2 GB.
+- **Memory.** `simulate` keeps every measure of every replication until it writes the summary, about 2 KB per
+  replication of each pair. Building the summary and the report needs memory that grows with the pairs: a run of
+  1,001 pairs needed 1.1 GB with 2 replications and 1.2 GB with 20. Extrapolated from these runs, it would need about
+  1.4 GB with the 99 replications above and 3 to 4 GB with 1,000. Nobody has run either; see
+  [memory](performance.md#memory).
 
 What counts for the size is the number of pairs of assumption set and scenario, with the baseline as a scenario. With
 default comparisons and up to 1,000 replications, every even split into sets and scenarios fits up to these totals. A

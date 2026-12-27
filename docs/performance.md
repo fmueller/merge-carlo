@@ -113,9 +113,34 @@ pair rather than by the replication count.
 
 Memory is not constant in the replication count. Exact medians, intervals, and
 event probabilities in `summary.json` need every per-replication metric scalar,
-so the writer retains those scalars until the summary is computed. Peak RSS above
-startup grew from 5.8 MB at 50 replications to 22.4 MB at 800, roughly 21 KB per
-additional replication for this six-run-per-replication workload.
+so the writer retains those scalars until the summary is computed. In the results
+above, recorded with version 0.1.0, peak RSS above startup grew from 5.8 MB at 50
+replications to 22.4 MB at 800, roughly 22 KB per additional replication for this
+six-run-per-replication workload.
+
+Since then each run saves more measures, but the writer keeps each value in 9 bytes
+instead of a Python object of 56 to 80. Measured on 2026-12-27 on a 2-CPU Linux machine
+with 4 GB and Python 3.13, before and after that change, with one assumption set, a
+baseline and 50 equal scenarios (51 pairs of set and scenario). This is a small synthetic
+test experiment, not the benchmark workload above:
+
+| Scenarios | Replications | Peak before | Peak after |
+| --- | ---: | ---: | ---: |
+| Plain | 50 | 148.5 MiB | 117.4 MiB |
+| Plain | 200 | 254.9 MiB | 131.6 MiB |
+| Integration policy with merge queue, bypass, friction curves and pipeline | 50 | 148.2 MiB | 119.7 MiB |
+| The same | 200 | 245.9 MiB | 134.2 MiB |
+
+**Each replication of a pair now adds about 2 KB, down from about 14 KB.** The run
+does not take measurably longer: 33.2 s of CPU time instead of 33.1 s for 40 replications
+of the plain scenarios, as the mean of three runs that differed by up to 1.1 s.
+
+The rest of the peak grows with the pairs and not with the replications. Most of it comes
+from building the summary and rendering the report. With a baseline and 1,000 plain
+scenarios (1,001 pairs), the peak was 1,070 MiB (1.1 GB) at 2 replications and 1,103 MiB
+(1.2 GB) at 20. Per replication of a pair, that is 2 KB more at the peak and 2.5 KB more
+before the summary. At 1,000 replications the run would need 3 to 4 GB. This is
+extrapolated: nobody has run it.
 
 ## Profile
 

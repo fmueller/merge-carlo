@@ -6,6 +6,7 @@ import json
 import platform
 import shutil
 import tempfile
+from array import array
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, fields
@@ -115,6 +116,48 @@ class ArtifactLineage:
             "readiness_policy": self.readiness_policy,
             "evidence_status": self.evidence_status,
         }
+
+
+class _Samples:
+    """The measures of one run or comparison, by replication.
+
+    A value takes 9 bytes here and 56 to 80 as a `Metric`, and the summary needs those of all replications.
+    """
+
+    def __init__(self) -> None:
+        # The position of each measure within a replication.
+        self.measures: dict[str, int] = {}
+        # Doubles are exact for every measure: the integers are counts far below 2**53.
+        self._numbers = array("d")
+        # What each number is: 0 a float, 1 an integer, and 2 + n no value, for the reason at index n.
+        self._kinds = bytearray()
+        self._reasons: list[str | None] = []
+
+    def add(self, replication: Mapping[str, Metric]) -> None:
+        """Append the next replication, which has the same measures as the first."""
+        if not self.measures:
+            self.measures = {measure: position for position, measure in enumerate(replication)}
+        for measure in self.measures:
+            sample = replication[measure]
+            if sample.value is None:
+                if sample.reason not in self._reasons:
+                    self._reasons.append(sample.reason)
+                self._numbers.append(0)
+                self._kinds.append(2 + self._reasons.index(sample.reason))
+            else:
+                self._numbers.append(sample.value)
+                self._kinds.append(isinstance(sample.value, int))
+
+    def at(self, measure: str, replication: int) -> Metric:
+        index = replication * len(self.measures) + self.measures[measure]
+        kind = self._kinds[index]
+        if kind >= 2:
+            return Metric(None, self._reasons[kind - 2])
+        number = self._numbers[index]
+        return Metric(int(number) if kind else number)
+
+    def of(self, measure: str) -> list[Metric]:
+        return [self.at(measure, replication) for replication in range(len(self._kinds) // len(self.measures))]
 
 
 def _json(value: object) -> str:
@@ -432,9 +475,9 @@ def _curved(experiment: Experiment) -> list[str]:
     ]
 
 
-def _curve_uses(experiment: Experiment, values: Mapping[tuple[str, str, str], list[Metric]]) -> list[CurveUse]:
+def _curve_uses(experiment: Experiment, values: Mapping[tuple[str, str], _Samples]) -> list[CurveUse]:
     def counts(assumption: str, scenario: str, measure: str) -> list[int]:
-        return [int(item.value or 0) for item in values[assumption, scenario, f"friction.{measure}"]]
+        return [int(item.value or 0) for item in values[assumption, scenario].of(f"friction.{measure}")]
 
     found = []
     curved = sorted(_curved(experiment))
@@ -649,7 +692,7 @@ def _bundle(
     }:
         card["friction_provenance"] = friction_provenance
     _write(stage / "model-card.json", card)
-    values: dict[tuple[str, str, str], list[Metric]] = defaultdict(list)
+    values: dict[tuple[str, str], _Samples] = defaultdict(_Samples)
     limitations: set[str] = set() if assumption_provenance is None else {MODEL_EFFORT_REPLACED}
     if experiment.comparisons:
         limitations.add(ONLY_DECLARED_COMPARISONS)
@@ -695,8 +738,7 @@ def _bundle(
                     limitations.add("engine_truncated")
                 if counts.batch_metrics is not None and counts.batch_metrics.deployment_limit_reached:
                     limitations.add(DEPLOYMENT_LIMIT_REACHED)
-                for name, sample in _run_metrics(counts).items():
-                    values[(row.assumption_id, scenario, name)].append(sample)
+                values[row.assumption_id, scenario].add(_run_metrics(counts))
             limitations.update(limit.split(":", 1)[0] for limit in row.limitations)
             if row.trace is not None:
                 _line(
@@ -727,20 +769,22 @@ def _bundle(
                     },
                 )
     rows = []
-    for (assumption, scenario, metric), samples in sorted(values.items()):
-        defined = [sample.value for sample in samples if sample.value is not None]
-        rows.append(
-            SummaryRow(
-                assumption=assumption,
-                scenario=scenario,
-                metric=metric,
-                summary=summarize_metrics(samples),
-                event_probability=wilson(int(sum(defined)), len(defined))
-                if metric.endswith(".backlog_exceeded")
-                else None,
-                undefined_reasons=_reasons(samples),
+    for (assumption, scenario), run_samples in sorted(values.items()):
+        for metric in sorted(run_samples.measures):
+            samples = run_samples.of(metric)
+            defined = [sample.value for sample in samples if sample.value is not None]
+            rows.append(
+                SummaryRow(
+                    assumption=assumption,
+                    scenario=scenario,
+                    metric=metric,
+                    summary=summarize_metrics(samples),
+                    event_probability=wilson(int(sum(defined)), len(defined))
+                    if metric.endswith(".backlog_exceeded")
+                    else None,
+                    undefined_reasons=_reasons(samples),
+                )
             )
-        )
     comparisons = []
     queued = {item.scenario for item in merge_queues}
     with (stage / "paired-deltas.jsonl").open("w", encoding="utf-8") as output:
@@ -753,8 +797,8 @@ def _bundle(
                 both_queued = {pair.run.scenario, pair.compared_with.scenario} <= queued
                 deltas = {
                     measure: _differences(
-                        values[*run_key, measure],
-                        values[*other_key, measure],
+                        values[run_key].of(measure),
+                        values[other_key].of(measure),
                         comparable=_same_unit(measure, units, queued=both_queued),
                     )
                     for measure in ("all_work.merges", *COMPARED_MEASURES)
@@ -762,14 +806,18 @@ def _bundle(
                 absolute = deltas["all_work.merges"]
                 relative = [
                     _relative(delta, other)
-                    for delta, other in zip(absolute, values[*other_key, "all_work.merges"], strict=True)
+                    for delta, other in zip(absolute, values[other_key].of("all_work.merges"), strict=True)
                 ]
                 matched = _only_demand_added(experiment, pair)
                 per_arrival = [
                     _per_added_arrival(merges, arrivals, matched=matched)
                     for merges, arrivals in zip(absolute, deltas["all_work.arrivals"], strict=True)
                 ]
-                paired.append((pair, deltas, relative, per_arrival))
+                measured = {**deltas, MERGES_PER_ADDED_ARRIVAL: per_arrival, "relative": relative}
+                kept = _Samples()
+                for replication in range(experiment.replications):
+                    kept.add({measure: samples[replication] for measure, samples in measured.items()})
+                paired.append((pair, kept))
                 defined = [delta.value for delta in absolute if delta.value is not None]
                 undefined = {
                     measure: _reasons(samples)
@@ -789,7 +837,7 @@ def _bundle(
                     )
                 )
             for replication in range(experiment.replications):
-                for pair, deltas, relative, per_arrival in paired:
+                for pair, kept in paired:
                     _line(
                         output,
                         {
@@ -799,12 +847,12 @@ def _bundle(
                             "compared_with": asdict(pair.compared_with),
                             "replication": replication,
                             "measure": "all_work.merges",
-                            "absolute": asdict(deltas["all_work.merges"][replication]),
-                            "relative": asdict(relative[replication]),
+                            "absolute": asdict(kept.at("all_work.merges", replication)),
+                            "relative": asdict(kept.at("relative", replication)),
                             "other_measures": {
-                                measure: asdict(deltas[measure][replication]) for measure in COMPARED_MEASURES
+                                measure: asdict(kept.at(measure, replication)) for measure in COMPARED_MEASURES
                             },
-                            MERGES_PER_ADDED_ARRIVAL: asdict(per_arrival[replication]),
+                            MERGES_PER_ADDED_ARRIVAL: asdict(kept.at(MERGES_PER_ADDED_ARRIVAL, replication)),
                         },
                     )
     curve_uses = _curve_uses(experiment, values)
