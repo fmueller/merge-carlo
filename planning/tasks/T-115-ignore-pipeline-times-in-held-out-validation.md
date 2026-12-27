@@ -1,12 +1,12 @@
 ---
 id: T-115-ignore-pipeline-times-in-held-out-validation
 title: Let prepare-validation ignore pipeline times outside its interval
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#end-to-end-holdout-validation-preparation
 dependencies:
     - T-098-reject-duplicate-keys-and-oversized-configuration
-updated_at: "2026-12-25T22:33:16Z"
+updated_at: "2026-12-27T09:09:10Z"
 ---
 
 # T-115-ignore-pipeline-times-in-held-out-validation Let prepare-validation ignore pipeline times outside its interval
@@ -31,3 +31,15 @@ updated_at: "2026-12-25T22:33:16Z"
 - `Experiment._check_integration` in `src/merge_carlo/simulation/runner.py` checks the pipeline calendar while the experiment is built. `prepare_holdout` builds one without running it.
 - T-098 put the same check for duty calendars in `Experiment.check_duty`, which only `simulate` calls. The pipeline check can move there. `test_duty_outside_the_validation_interval_is_not_checked` in `tests/unit/holdout_test.py` is the matching test.
 - `DutyCalendar` checks dated absences when it is built, so moving the pipeline check does not solve that case. The review of T-098 reproduced it with an absence from 2026-10-25T02:30:00 in Europe/Berlin.
+- Decision: no check moved. `prepare_holdout` drops every scenario's pipeline and the dated absences in its own calendars
+  before it builds the experiment. So `simulate`, `write_experiment` and `run_experiment` refuse exactly what they did.
+- Scenarios are not dropped as a whole, so a scenario calendar or absence that names an undeclared calendar or reviewer is
+  still refused. The configuration models check the rest of a pipeline or absence when the file loads.
+- Newly accepted beside the skipped and repeated times: absence and pipeline dates that Python cannot convert to UTC, such
+  as year 1, which failed with `date value out of range`. `simulate` still refuses them.
+- Still refused although only `simulate` uses it: a skipped or repeated start or end of the run or warm-up in `execution`.
+- Old and new code ran through both commands on 18 scenario files. The five files with a skipped or repeated time gave the
+  same bytes in all output files as the file without it. `simulate` gave the same exit codes, messages and results.
+- Mutation tests of `prepare_holdout`: 384/425 (90.4%), without a crash and with no survivor in the changed lines. They ran
+  before the undeclared-reviewer case was added.
+- 2026-12-27T09:09:10Z: verification pass

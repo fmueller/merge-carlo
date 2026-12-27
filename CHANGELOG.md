@@ -208,6 +208,7 @@ Notable user-facing changes are recorded here using
   - A base-60 number, such as `1:30`, of more than 10,000 characters: write the plain number.
 - A local time that a clock change skips or repeats is refused before the first run. The
   message names the duty calendar and reviewer, or the scenario with its pipeline.
+  `prepare-validation` checks only times under `execution`.
 - `report` refuses results whose `resolved-scenarios.json` is damaged and names that file. Before,
   it read the file only for some scenarios. Results without the file still give a report.
 - `build_features` in the Python API takes much less time on datasets with thousands of

@@ -39,6 +39,13 @@ and replications come from the `execution` section of the
 [scenario file](configuration.md), which must declare calendars and reviewers;
 its interventions and comparisons are ignored.
 
+The scenario file must still be valid, including the parts that are ignored. The command
+checks [local times that a clock change skips or repeats](calendars.md) only under
+`execution`: the start and end of the run and its warm-up, reviewers' duty windows that
+overlap the validation interval, and every dated absence. It accepts such a time in a
+scenario's own calendar, absence or pipeline. Only `simulate` uses these: it refuses every
+such absence, and such a duty or pipeline time on a date of its run.
+
 The replay tests the simulator under those declared inputs: arrivals, human
 effort and duty, with no change requests, verification or coordination time. No
 fitted quantity, such as an arrival template or requested-change prevalence,

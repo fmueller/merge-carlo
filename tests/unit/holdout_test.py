@@ -172,7 +172,7 @@ def calibrate(value: Dataset, out: Path) -> None:
     write_calibration(calibrate_model(features, assumptions, coverage), out)
 
 
-def scenario(*, absences: tuple[Row, ...] = ()) -> Row:
+def scenario(*, absences: tuple[Row, ...] = (), timezone: str = "UTC") -> Row:
     windows = [{"name": "mon", "weekday": 0, "start": "09:00", "end": "17:00"}]
     return {
         "schema_version": 1,
@@ -180,7 +180,7 @@ def scenario(*, absences: tuple[Row, ...] = ()) -> Row:
             "observation_start": "2026-02-02T00:00:00",
             "root_seed": 9,
             "replications": 2,
-            "calendars": [{"name": "weekday", "timezone": "UTC", "windows": windows, "absences": absences}],
+            "calendars": [{"name": "weekday", "timezone": timezone, "windows": windows, "absences": absences}],
             "reviewers": [{"name": "reviewer", "calendar": "weekday"}],
         },
         "scenarios": [],
@@ -565,20 +565,39 @@ def test_deployments_after_the_cutoff_cannot_change_the_calibrated_pipeline(tmp_
     assert (model.pipeline.deployment_status, model.pipeline.attempts["unfinished"]) == ("complete", 1)
 
 
-def test_a_scenario_that_asks_for_a_missing_duration_does_not_stop_the_preparation(tmp_path: Path) -> None:
-    pipeline = {
-        **{"trigger": "per_integration", "duration_seconds": "calibrated", "increment_failure_probability": 0},
-        **{"flake_probability": 0, "max_run_attempts": 1, "fix_forward_seconds": 0},
-    }
+PIPELINE = {"increment_failure_probability": 0, "flake_probability": 0, "max_run_attempts": 1, "fix_forward_seconds": 0}
+SUNDAYS = {"timezone": "Europe/Berlin", "times": [{"weekday": 6, "at": "02:30:00"}]}
+SCHEDULED = {**PIPELINE, "trigger": "scheduled", "duration_seconds": [60], "calendar": SUNDAYS}
+SKIPPED = {"start": "2026-03-29T02:30:00", "end": "2026-03-30T00:00:00"}
+REPEATED = {"start": "2026-10-25T02:30:00", "end": "2026-10-26T00:00:00"}
+DAY_OFF = {"start": "2026-02-03T00:00:00", "end": "2026-02-04T00:00:00"}
+CALENDAR = {"name": "weekday", "timezone": "Europe/Berlin", "windows": []}
+
+
+@pytest.mark.parametrize(
+    ("start", "ignored"),
+    [
+        ("2026-02-02", {"pipeline": {**PIPELINE, "trigger": "per_integration", "duration_seconds": "calibrated"}}),
+        ("2026-03-30", {"pipeline": SCHEDULED}),
+        ("2026-10-26", {"pipeline": SCHEDULED}),
+        ("2026-03-30", {"calendars": [{**CALENDAR, "absences": [SKIPPED]}]}),
+        ("2026-10-26", {"calendars": [{**CALENDAR, "absences": [REPEATED]}]}),
+    ],
+)
+def test_what_only_simulate_reads_neither_stops_nor_changes_the_preparation(
+    tmp_path: Path, start: str, ignored: Row
+) -> None:
     integration = {
         **{"policy": "short_lived_pull_request", "packaging": {"rule": "one_increment_per_batch"}},
         **{"gate": "direct_verification", "review": "blocking_review"},
     }
+    entry = {"name": "observed", "integration": integration}
     scenarios = scenario()
-    scenarios["scenarios"] = [{"name": "observed", "integration": integration, "pipeline": pipeline}]
-    dataset().prepare(tmp_path / "with", scenarios=scenarios)
-    dataset().prepare(tmp_path / "without")
-    assert evidence(tmp_path / "with") == evidence(tmp_path / "without")
+    scenarios["execution"]["observation_start"] = f"{start}T00:00:00"
+    dataset().prepare(tmp_path / "without", scenarios={**scenarios, "scenarios": [entry]})
+    dataset().prepare(tmp_path / "with", scenarios={**scenarios, "scenarios": [{**entry, **ignored}]})
+    for name in ("replay-evidence.json", "preparation.json"):
+        assert (tmp_path / "with" / name).read_bytes() == (tmp_path / "without" / name).read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -594,9 +613,25 @@ def test_a_scenario_that_asks_for_a_missing_duration_does_not_stop_the_preparati
             },
             "must declare calendars and reviewers",
         ),
+        # Held-out validation uses these calendars, so it checks every absence in them.
+        (
+            scenario(absences=(REPEATED,), timezone="Europe/Berlin"),
+            "duty calendar 'weekday': ambiguous local boundary 2026-10-25T02:30:00",
+        ),
+        (
+            {
+                **scenario(),
+                "scenarios": [{"name": "typo", "calendars": [{"name": "weekdays", "timezone": "UTC", "windows": []}]}],
+            },
+            "scenario calendar override is not declared by execution",
+        ),
+        (
+            {**scenario(), "scenarios": [{"name": "typo", "absences": [{"reviewer": "other", "absences": [DAY_OFF]}]}]},
+            "scenario absence reviewer is not declared by execution",
+        ),
     ],
 )
-def test_missing_baseline_duty_writes_nothing(tmp_path: Path, scenarios: Row, message: str) -> None:
+def test_unusable_duty_writes_nothing(tmp_path: Path, scenarios: Row, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         dataset().prepare(tmp_path / "out", scenarios=scenarios)
     assert list(tmp_path.iterdir()) == []

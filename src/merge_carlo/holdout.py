@@ -29,7 +29,7 @@ from merge_carlo.calibration import (
     write_calibration,
 )
 from merge_carlo.configuration import ScenarioConfig
-from merge_carlo.experiment import asks_for_calibration, build_experiment, load_model
+from merge_carlo.experiment import build_experiment, load_model
 from merge_carlo.features import (
     INCOMPLETE_HINT,
     READINESS_BASES,
@@ -471,11 +471,17 @@ def prepare_holdout(
         write_calibration(calibration, stage / "model")
         source = load_model(stage / "model" / "model.json")
         # Like the interventions, comparisons belong to simulate and may name its assumption sets.
-        # So does a pipeline with calibrated durations, which this model may not have.
+        # So do pipelines and the absences in a scenario's own calendars: they can need durations that
+        # this model lacks, or name a local time that a clock change skips or repeats.
         ignored = {
             "comparisons": (),
             "scenarios": tuple(
-                entry.model_copy(update={"pipeline": None}) if asks_for_calibration(entry) else entry
+                entry.model_copy(
+                    update={
+                        "pipeline": None,
+                        "calendars": tuple(item.model_copy(update={"absences": ()}) for item in entry.calendars),
+                    }
+                )
                 for entry in scenarios.scenarios
             ),
         }
