@@ -1,11 +1,11 @@
 ---
 id: T-131-honor-rate-limit-after-last-retry
 title: Honor a rate limit after the last retry
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#end-to-end-holdout-validation-preparation
 dependencies: []
-updated_at: "2026-12-27T12:50:36Z"
+updated_at: "2026-12-27T20:51:59Z"
 ---
 
 # T-131-honor-rate-limit-after-last-retry Honor a rate limit after the last retry
@@ -30,3 +30,20 @@ An answer that breaks off on the last allowed attempt loses its rate-limit heade
 ## Main code
 
 `GitHubTransport._collect` in `src/merge_carlo/github.py`, where `retry_limit` and `network_error` are returned before `_ready_at` is set.
+
+## Implementation Notes
+
+- The three branches that retry now share `_back_off`. Waits, requests and reasons within one collection are unchanged.
+- **No limit, no delay.** A 5xx answer, a connection failure or another broken answer without rate-limit headers does not delay the next collection. It is not a request to slow down, and the next collection has its own retries. A 5xx with `Retry-After`, or with `x-ratelimit-remaining: 0`, does delay it.
+- **60 seconds for a limit without a deadline.** This covers a `429`, a secondary limit known only by its text, and a GraphQL `RATE_LIMITED`. GitHub asks for at least one minute. The backoff belongs to a page, so it does not go on to 480 seconds: every following collection would then wait that long as well.
+- A `403` that broke off without headers also counts as a limit without a deadline, as in T-119.
+- A deadline that has passed delays the next request by 1 second, as after a first refusal.
+- A deadline that is not finite now ends all later collections with `wait_limit`. Before, this held for about a second, and a collection that began later slept an hour and then sent its request.
+- No request is sent before the stored deadline, so a new deadline cannot replace one that is still ahead, unless the system clock is set back during a request.
+- Whole run with 100 pull requests (200 collections) and a lasting refusal, before and after, with the default limits and no jitter. The first three send 800 requests both times:
+  - secondary limit known by its text: 23.3 and 26.7 hours
+  - `Retry-After: 600`: 100 and 133 hours
+  - `503` or connection failure without headers: 0.39 hours, unchanged
+  - `Retry-After: 7200`: one request, no wait, unchanged
+- T-135 covers a run that goes on although GitHub keeps refusing.
+- 2026-12-27T20:51:59Z: verification pass

@@ -101,8 +101,28 @@ a deadline wait at least 60 seconds. Exponential fallback plus random jitter
 prevents synchronized retries. A primary limit exhausted on success delays the
 next request, including the next collection. Excessive waits stop with
 `wait_limit`, never retry early. Missing/malformed deadlines fall back
-conservatively; non-finite deadlines stop. Injected clock, sleep, jitter and
-`httpx.MockTransport` support deterministic offline tests.
+conservatively; after a non-finite deadline, nothing more is sent.
+
+The last allowed attempt for a page also delays the next collection on the same transport,
+although the collection itself has ended with `retry_limit` or `network_error`:
+
+| Last answer | Wait before the next request, plus jitter |
+|---|---|
+| `Retry-After`, or `x-ratelimit-remaining: 0` with a reset time, also on a server error or an answer that broke off | Until that time, at least 1 second |
+| A rate limit without a readable deadline, or a `403` that broke off without one | 60 seconds |
+| A server error, a broken connection or another answer that broke off, without these headers | None |
+
+GitHub asks clients to wait [at least one
+minute](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#handle-rate-limit-errors-appropriately)
+after a limit without a deadline. The other failures ask for nothing, and the next
+collection has its own retries. A server error, or a `200` that broke off, with an
+unreadable `Retry-After` waits 1 second. If the wait is longer than `max_wait`, the
+following collections end with `wait_limit` and send nothing until it is short enough.
+While GitHub keeps refusing, each collection waits for its retries and then once more, so
+a run with many pull requests can take hours.
+
+Injected clock, sleep, jitter and `httpx.MockTransport` support deterministic offline
+tests.
 
 The adapter emits no remote diagnostics. It also suppresses the current thread's
 httpcore HTTP/1.1 and connection traces during transport work, because DEBUG

@@ -370,6 +370,66 @@ def test_a_broken_answer_waits_as_long_as_its_rate_limit(
     assert waits == [wait + 0.25 for wait in expected_waits]
 
 
+# Without a status the connection fails, without content the body breaks off, and without a wait nothing is sent.
+@pytest.mark.parametrize(
+    "status,headers,content,reason,expected_wait",
+    [
+        (429, {"Retry-After": "600"}, b"", "retry_limit", 600),
+        (503, {"Retry-After": "30"}, b"", "retry_limit", 30),
+        (200, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "401"}, None, "network_error", 300),
+        # A deadline that has passed or cannot be read counts as in a first refusal.
+        (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "50"}, b"", "retry_limit", 1),
+        (503, {"Retry-After": "invalid"}, b"", "retry_limit", 1),
+        # A limit without a deadline asks for a minute. A failure that names no limit asks for nothing.
+        (403, {}, b"You have exceeded a secondary rate limit.", "retry_limit", 60),
+        (403, {}, None, "network_error", 60),
+        (503, {}, b"", "retry_limit", 0),
+        (200, {}, None, "network_error", 0),
+        (None, {}, None, "network_error", 0),
+        # Too long a wait stops every later collection without a request.
+        (429, {"Retry-After": "3700"}, b"", "retry_limit", None),
+        (429, {"Retry-After": "inf"}, b"", "retry_limit", None),
+    ],
+)
+def test_the_last_answer_of_a_failed_collection_delays_the_next_one(
+    status: int | None, headers: dict[str, str], content: bytes | None, reason: str, expected_wait: int | None
+) -> None:
+    now = 99.75
+    sent: list[tuple[str, float]] = []
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, now))
+        if request.url.path == "/b":
+            return httpx.Response(200, json=[])
+        if len(sent) == 1 or status is None:
+            raise httpx.ConnectError("")
+        stream = BreakingStream(httpx.ReadError("")) if content is None else httpx.ByteStream(content)
+        return httpx.Response(status, headers=headers, stream=stream)
+
+    with GitHubTransport(
+        limits=TransportLimits(max_retries=1),
+        transport=httpx.MockTransport(respond),
+        sleep=sleep,
+        clock=lambda: now,
+        jitter=lambda: 0.25,
+    ) as github:
+        assert github.collect("/a").reason == reason
+        following = [github.collect("/b").reason]
+        now += 2  # Local work between two collections takes time.
+        following.append(github.collect("/b").reason)
+    # The first request of /a fails, so its last one is sent after the usual second and the jitter.
+    failed = [("/a", 99.75), ("/a", 101)]
+    if expected_wait is None:
+        assert (following, sent) == (["wait_limit"] * 2, failed)
+    else:
+        resumed = 101 + expected_wait + (0.25 if expected_wait else 0)
+        assert (following, sent) == ([None] * 2, [*failed, ("/b", resumed), ("/b", resumed + 2)])
+
+
 @pytest.mark.parametrize(
     "limits,reason,expected_waits",
     [

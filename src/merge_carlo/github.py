@@ -71,6 +71,10 @@ def _query_page(name: QueryName, data: object) -> tuple[list[object] | None, str
     return nodes, cast(str, cursor) if more else None
 
 
+def _names_limit(headers: httpx.Headers) -> bool:
+    return "retry-after" in headers or headers.get("x-ratelimit-remaining") == "0"
+
+
 class _UnsafeURL(ValueError):
     """A static diagnostic for refused URLs."""
 
@@ -210,8 +214,23 @@ class GitHubTransport:
             except (KeyError, ValueError):
                 delays.append(max(60, fallback))
         if any(not math.isfinite(delay) for delay in delays):
-            return self.limits.max_wait + 1
+            return math.inf
         return max(0, max(delays, default=fallback))
+
+    def _back_off(self, retries: int, headers: httpx.Headers, *, limited: bool) -> bool:
+        """Delay the next request, also that of a later collection. Return whether the page has a retry left.
+
+        After the last retry, delay only if the answer asks for it. `limited` marks a refusal, or a possible
+        one, that asks for a slower pace even without a deadline.
+        """
+        last = retries >= self.limits.max_retries
+        if last and not limited and not _names_limit(headers):
+            return False
+        # The backoff belongs to a page. After its last retry, the next collection waits as after a first refusal.
+        step = 1 if last else 2**retries
+        delay = max(step, self._delay(headers, (60 if limited else 1) * step))
+        self._ready_at = self._clock() + delay + self._jitter()
+        return not last
 
     def collect(
         self,
@@ -317,9 +336,8 @@ class GitHubTransport:
                 try:
                     response = self._transport.handle_request(request)
                 except httpx.TransportError:
-                    if retries >= self.limits.max_retries:
+                    if not self._back_off(retries, httpx.Headers(), limited=False):
                         return failed("network_error")
-                    self._ready_at = self._clock() + 2**retries + self._jitter()
                     retries += 1
                     continue
                 try:
@@ -342,12 +360,9 @@ class GitHubTransport:
                                     return failed("payload_limit", partial=True)
                                 payload.extend(chunk)
                         except httpx.TransportError:
-                            if retries >= self.limits.max_retries:
-                                return failed("network_error")
                             # The lost part of a 403 could have named a secondary rate limit, so wait as for one.
-                            fallback = (60 if status == 403 else 1) * 2**retries
-                            delay = max(2**retries, self._delay(response.headers, fallback))
-                            self._ready_at = self._clock() + delay + self._jitter()
+                            if not self._back_off(retries, response.headers, limited=status == 403):
+                                return failed("network_error")
                             retries += 1
                             continue
                     if status == 200 and self._token and self._token.encode() in payload:
@@ -365,18 +380,14 @@ class GitHubTransport:
                     rate_limited = status == 429 or (
                         (status == 403 or bool(errors))
                         and (
-                            "retry-after" in response.headers
-                            or response.headers.get("x-ratelimit-remaining") == "0"
+                            _names_limit(response.headers)
                             or b"secondary rate limit" in payload.lower()
                             or "RATE_LIMITED" in error_types
                         )
                     )
                     if rate_limited or status >= 500:
-                        if retries >= self.limits.max_retries:
+                        if not self._back_off(retries, response.headers, limited=rate_limited):
                             return failed("retry_limit")
-                        fallback = (60 if rate_limited else 1) * 2**retries
-                        delay = max(2**retries, self._delay(response.headers, fallback))
-                        self._ready_at = self._clock() + delay + self._jitter()
                         retries += 1
                         continue
                     if status != 200:
