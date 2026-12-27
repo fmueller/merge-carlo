@@ -95,7 +95,8 @@ A CI record is one check run or one commit status, never a summary of a commit:
 | `source` | `check_run` or `commit_status`. The two can share an `id`. |
 | `scope` | `pull_request_head`, `merge_group` or `trunk` |
 | `head_sha` | The commit the check belongs to |
-| `attempt` | A positive number, or null for unknown. `collect` stores 1 for a check of a merge group or of trunk whose workflow run was never repeated, and otherwise null, because GitHub states no attempt for a check. |
+| `attempt` | A positive number, or null for unknown. `collect` stores 1 for a check of a merge group or of trunk whose workflow run was never repeated. For a repeated run of a merge group it stores [the attempt of the job](cohort-collection.md#repeated-workflow-runs). Any other attempt is null. |
+| `first_attempt_complete` | Only on checks of a merge group whose workflow run was repeated, or states no attempt: true if [the jobs of the run show](cohort-collection.md#repeated-workflow-runs) that every check of its first attempt is stored, else false. Any other record lacks the field, so older datasets keep their content hash. |
 | `status`, `conclusion` | As GitHub states them for a check run. For a status, `pending` has no conclusion; `success`, `failure` and `error` are the conclusion of a `completed` one. |
 | `started_at`, `completed_at` | Check runs only |
 | `created_at` | Commit statuses only: when the status was reported |
@@ -118,6 +119,9 @@ Batch("ci_observations", trunk_checks, scope="trunk")
 
 The exported status then has a `scope`. A batch without one covers head checks, and its
 status is exported without the field, as before.
+
+The field `first_attempt_complete` does not raise the schema version, which counts changes of the
+tables. Earlier development versions cannot read a dataset with it.
 
 A record without `source` has the shape of earlier versions. It still needs a `pr_id`, is
 stored without the new fields, and keeps its content hash. A record with a `source` but
@@ -146,9 +150,10 @@ Compare two check runs like this:
 
 - **The same `id`: one check run stored twice**, for example for a merge group and for trunk.
 - **Different IDs with the same code, suite and commit: a rerun**, except in the cases below. Both
-  values must be known. The pair does not say which attempt came first, and the code never sets
-  `attempt`. If both have attempt 1, the workflow run was not repeated, so two jobs share the name
-  or a workflow created the checks itself.
+  values must be known. Only a known `attempt` says which came first, and the code never sets it.
+  If both have attempt 1, two jobs share the name or a workflow created the checks itself. If a job
+  that was not repeated is listed again under a later attempt, it looks like a rerun but has the
+  times of the first.
 - **The same code in different suites of one commit: no rerun of a GitHub Actions job.** It is
   another workflow with the same job name, or a second run of the same workflow, for example for
   another event.

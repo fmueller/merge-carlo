@@ -111,7 +111,8 @@ in the file, because nobody could tell which of them the dataset already holds.
 
 - A pull request without a success or failure is unknown, never passed.
 - Each stored attempt counts, so a later success does not remove a failure. A success may follow failures that
-  nobody recorded, because GitHub [does not number attempts](cohort-collection.md#ci-checks).
+  nobody recorded, because GitHub's list of checks [does not number
+  attempts](cohort-collection.md#ci-checks).
 - Only checks of the last known head commit count, not those of merge groups or trunk. Results after the
   merge are left out, because the same commit can also be on trunk. So are results without a time if the pull
   request was merged.

@@ -185,6 +185,7 @@ class _StoredCI(_StoredModel):
     source: CISource | None = None
     scope: CIScope | None = None
     attempt: Identifier | None = None
+    first_attempt_complete: Annotated[bool, Field(strict=True)] | None = None
     created_at: AwareDatetime | None = None
     observed_at: AwareDatetime | None = None
     check: _StoredCheck | None = None
@@ -499,16 +500,18 @@ def inspect_dataset(
 
     if ci["requested"]:
         limitations.append(
-            "CI checks do not show which result came from a first attempt: GitHub numbers no attempt and may have "
-            "deleted earlier ones. A commit status has no start or completion time, so it counts as missing both."
+            "CI checks do not show which result came from a first attempt: the list of checks numbers no attempt, and "
+            "GitHub may have deleted earlier ones. A commit status has no start or completion time, so it counts as "
+            "missing both."
         )
 
     if set(QUEUE_KINDS) & collected:
         limitations.append(
             "Merge-group verification time runs from the start of the first GitHub Actions check to the end of the "
             "last. It leaves out the wait for a runner, other CI services, groups rebuilt before the entry left the "
-            "queue, and groups with a rerun or a cancelled check. The time between entering the queue and merging "
-            "includes waiting and is no verification time. No simulation assumption is derived from either."
+            "queue, and groups whose first attempt is not fully known or had a cancelled check. It never includes a "
+            "rerun or the pause before it. The time between entering the queue and merging includes waiting and is no "
+            "verification time. No simulation assumption is derived from either."
         )
 
     if "deployments" in collected:

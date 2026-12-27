@@ -1,12 +1,12 @@
 ---
 id: T-123-read-attempt-numbers-of-repeated-workflow-runs
 title: Read attempt numbers of repeated workflow runs
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#ci-enrichment
 dependencies:
     - T-122-tell-ci-checks-apart
-updated_at: "2026-12-26T17:05:02Z"
+updated_at: "2026-12-27T14:51:35Z"
 ---
 
 # T-123-read-attempt-numbers-of-repeated-workflow-runs Read attempt numbers of repeated workflow runs
@@ -37,3 +37,10 @@ The codes of T-122 show which check runs belong to one check, but not whether Gi
 ## Implementation Notes
 
 - Trunk checks of T-082 can use the same source. Pull-request head checks would need a request for the workflow runs first.
+- `_group_checks` is now `_run_checks`. `_job_attempts` reads the jobs of a repeated merge-group run, and `_first_attempt_whole` decides whether its first attempt can be measured.
+- GitHub's documentation, read on 2026-12-27, does not say how it lists a job that was not repeated. Tests cover one entry with attempt 1, a second entry under the later attempt, and an entry only under the later attempt. The first two give the same time, the third none. Live GitHub was not called.
+- `first_attempt_complete` on the checks of a repeated run tells `inspect` whether every check of the first attempt is stored. Other records lack the field, so older hashes stay. The tables do not change, so schema 3 stays.
+- Trunk checks do not get attempts. No result uses them, and each repeated run would cost a request.
+- A denied list of jobs changes neither the stored checks nor their completeness. Only a leaked token makes them `partial`, because the user must hear of it.
+- Two gaps are documented in `docs/cohort-collection.md`: a first job of which GitHub returns neither job nor check, and three or more attempts with two jobs of one name.
+- 2026-12-27T14:51:35Z: verification pass

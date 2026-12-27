@@ -147,6 +147,7 @@ What the stored checks can and cannot show:
   without any check and call their result unknown.
 - **A success may not be the first attempt.** Reruns that GitHub still returns are stored
   separately. The list of checks does not number them, so the attempt is stored as unknown.
+  Only checks of [merge groups](#repeated-workflow-runs) can have the number of a repeated attempt.
 - **Names are stored only as codes.** A code made with your private workspace key, together with
   GitHub's ID of the check suite, tells a rerun from a different check. An unknown name is never
   matched with another. You cannot select a check by its name later. See [check
@@ -173,12 +174,12 @@ uv run merge-carlo collect --repo OWNER/REPO \
   --out out/cohort --workspace /private/path/merge-carlo-key --merge-queue
 ```
 
-This needs a token, also for a public repository, because GitHub documents the history of
-queue events only in GraphQL, which requires one. It takes one request for the settings, one
-per pull request, and two per commit at which a pull request left the queue, or more for long
-lists. For a private repository, the token needs read access to pull requests, merge queues,
-Actions and checks, or the classic `repo` scope. A fine-grained personal token may not offer
-access to checks.
+This needs a token, also for a public repository, because GitHub documents the history of queue
+events only in GraphQL, which requires one. It takes one request for the settings, one per pull
+request, and two per commit at which a pull request left the queue, or more for long lists. Each
+[repeated workflow run](#repeated-workflow-runs) of a merge group takes one more. For a private
+repository, the token needs read access to pull requests, merge queues, Actions and checks, or
+the classic `repo` scope. A fine-grained personal token may not offer access to checks.
 
 Like CI checks, this data is optional and comes last. A denied request leaves the rest of the
 dataset complete and the exit code at 0. `--resume` replaces the whole dataset, so repeat
@@ -210,8 +211,9 @@ What is stored:
   except a merge counts as `unknown`. `failed_checks` does not say whether this pull request,
   an earlier one in the group or a flaky check caused the failure.
 - **Verification time** of a merge group runs from the start of its first check to the end of
-  its last, without skipped ones. It is measured only if all requested group checks of
-  the pull request arrived, finished and were not cancelled, and no workflow run was repeated.
+  its last, without skipped ones. It is measured only if all requested group checks of the pull
+  request arrived, and those of the first attempt finished and were not cancelled. If a workflow
+  run was repeated, only its [first attempt](#repeated-workflow-runs) counts.
 
 What the history cannot show:
 
@@ -228,6 +230,51 @@ What the history cannot show:
   verification time, and no command offers it as such.
 - **No simulation assumption is derived from this history.** Set the queue policy of a scenario
   yourself.
+
+### Repeated workflow runs
+
+A check of a workflow run that was never repeated has attempt 1. For a repeated run of a merge group,
+`collect` also reads [the jobs of the run](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run),
+which state their attempt and their check run. A check gets the attempt of its job. The attempt
+stays unknown if
+
+- the check has no job, for example because a workflow created the check itself;
+- two jobs name the check, or its job has no valid attempt, belongs to another run or commit, or names
+  a check run of another repository, which includes the new name of a renamed one; or
+- GitHub denied the list of jobs, or it broke off. The stored checks and their completeness stay as
+  they are, except that a list with your token in it makes the group checks `partial`, so that you
+  are told to revoke the token.
+
+`inspect` then measures the group from the first attempts of all its workflow runs. Later attempts
+and the pause before them never count. If one first attempt is not fully known, the group is not
+measured. This holds if
+
+- the attempt of any check of the repeated run is unknown;
+- GitHub lists a job of the first attempt whose check is not stored;
+- a later attempt has more jobs of one name than the first. Then a job of the first attempt is
+  missing, or the workflow made other jobs in the rerun, for example from a matrix that was skipped
+  before;
+- a job of a later attempt that was not skipped started before the repeat, but no earlier job has its
+  name and times. It may belong to the first attempt; or
+- GitHub leaves out a name or time that these comparisons need, or says that the repeat began before
+  the first attempt ended.
+
+GitHub's documentation, read on 2026-12-27, does not say how the list shows a job that was not
+repeated when only the failed ones were. These rules give the same time if it appears once with
+attempt 1 or again under the later attempt, and none if it appears only under the later attempt.
+None of this was checked against live GitHub.
+
+Two gaps remain, and in both the measured time can be too short:
+
+- A job of the first attempt is not noticed as missing if GitHub returns neither the job nor its check,
+  and either no later attempt has the job or another job shares its name.
+- The list of runs states only when the latest attempt began. For a run with three or more attempts and
+  two jobs of one name, GitHub could list one of them under the first attempt and the other only from a
+  middle attempt on. This is not noticed if the other one started when the listed jobs of the first
+  attempt had ended.
+
+The names of jobs, steps, runners and workflows are not stored. Attempts of trunk checks are not read:
+those of a repeated run stay unknown, and no result uses them.
 
 ## Delivery history
 

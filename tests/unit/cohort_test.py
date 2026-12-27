@@ -928,11 +928,217 @@ def test_missing_queue_data_is_unavailable_and_leaves_core_data_complete(
 def test_a_removal_without_a_commit_leaves_group_checks_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rerun = {**ACTIONS_RUN, "run_attempt": 2}
     nodes = [removal("R_1", None), removal("R_2", "manual", None)]
-    data, _ = collect_queue(tmp_path, monkeypatch, queue_answers(nodes, [rerun]))
+    data, _ = collect_queue(tmp_path, monkeypatch, queue_answers(nodes, [ACTIONS_RUN]))
     assert optional_statuses(data)["merge_group"] == ("partial", "unavailable")
-    # The run was repeated, and a check does not say which attempt it belongs to.
+
+
+def test_a_repeat_without_a_start_time_leaves_the_first_attempt_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = queue_answers([removal("R_1", None)], [{**ACTIONS_RUN, "run_attempt": 2}])
+    answers |= {"check-runs": httpx.Response(200, json={"check_runs": REPEATED}), "jobs": found_jobs(*JOBS)}
+    data, _ = collect_queue(tmp_path, monkeypatch, answers)
+    assert by_id(data, "ci_observations", "attempt", "first_attempt_complete") == {
+        80: (1, False),
+        81: (1, False),
+        82: (2, False),
+    }
+
+
+def group_check(identifier: int, name: str, start: int, end: int, suite: int = 9) -> dict[str, object]:
+    times = {"started_at": f"2026-01-06T00:{start:02}:00Z", "completed_at": f"2026-01-06T00:{end:02}:00Z"}
+    return {**RUN, "id": identifier, "name": name, "head_sha": GROUP, "check_suite": {"id": suite}, **times}
+
+
+def group_job(check: dict[str, object], attempt: int) -> dict[str, object]:
+    return {
+        "id": cast(int, check["id"]) + 1000,
+        "run_id": 1,
+        "head_sha": GROUP,
+        "run_attempt": attempt,
+        "check_run_url": f"https://api.github.com/repos/Example/repo/check-runs/{check['id']}",
+        **{name: check[name] for name in ("name", "conclusion", "started_at", "completed_at")},
+        "steps": [{"name": "PRIVATE-step"}],
+        "runner_name": "PRIVATE-runner",
+        "runner_group_name": "PRIVATE-pool",
+        "workflow_name": "PRIVATE-workflow",
+    }
+
+
+BUILD, TEST = "PRIVATE-build", "PRIVATE-test"
+# The first attempt lasts from minute 0 to 10. Only the failed test is repeated, after a pause.
+REPEATED = [group_check(80, BUILD, 0, 5), group_check(81, TEST, 2, 10), group_check(82, TEST, 40, 48)]
+JOBS = [group_job(check, attempt) for check, attempt in zip(REPEATED, (1, 1, 2), strict=True)]
+COPY = group_check(83, BUILD, 0, 5)
+OTHER_RUN = {**ACTIONS_RUN, "id": 2, "check_suite_id": 8}
+
+
+def found_jobs(*jobs: dict[str, object], **headers: str) -> httpx.Response:
+    return httpx.Response(200, json={"total_count": len(jobs), "jobs": jobs}, headers=headers)
+
+
+@pytest.mark.parametrize(
+    "checks,jobs,others,attempts,seconds",
+    [
+        *(
+            (checks, found_jobs(*map(group_job, checks, attempts)), [], attempts, seconds)
+            for checks, attempts, seconds in [
+                # Two jobs share a name. The one that passed ran last, and only the later attempt lists it.
+                (
+                    [
+                        group_check(80, TEST, 12, 20),
+                        group_check(81, TEST, 2, 10),
+                        group_check(82, BUILD, 2, 10),
+                        group_check(83, BUILD, 40, 48),
+                    ],
+                    [2, 1, 1, 2],
+                    None,
+                ),
+                # GitHub returns neither the first test nor its job, but the test was repeated.
+                ([REPEATED[0], REPEATED[2]], [1, 2], None),
+                # Nor one of two first tests with the same name. Both were repeated.
+                (
+                    [group_check(80 + index, TEST, *times) for index, times in enumerate([(0, 5), (40, 45), (40, 48)])],
+                    [1, 2, 2],
+                    None,
+                ),
+                # Nor anything of the first attempt.
+                (REPEATED[2:], [2], None),
+                # Only the second of three attempts lists the last job of the first.
+                (
+                    [*REPEATED, group_check(83, "PRIVATE-slow", 12, 20), group_check(84, TEST, 25, 28)],
+                    [1, 1, 3, 2, 2],
+                    None,
+                ),
+                # The repeat, at minute 40, cannot have begun before the first attempt ended.
+                ([REPEATED[0], group_check(81, TEST, 2, 45), REPEATED[2]], [1, 1, 2], None),
+                # A job skipped in the first attempt took no part in it.
+                (
+                    [
+                        *REPEATED,
+                        {**group_check(83, "PRIVATE-deploy", 12, 12), "conclusion": "skipped", "completed_at": None},
+                        group_check(84, "PRIVATE-deploy", 50, 55),
+                    ],
+                    [1, 1, 2, 1, 2],
+                    600,
+                ),
+                # Repeated twice. The third attempt lists the test of the second again.
+                (
+                    [
+                        *REPEATED[:2],
+                        group_check(82, BUILD, 20, 25),
+                        group_check(83, TEST, 20, 28),
+                        group_check(84, BUILD, 40, 48),
+                        group_check(85, TEST, 20, 28),
+                    ],
+                    [1, 1, 2, 2, 3, 3],
+                    600,
+                ),
+                # The second attempt cannot have started before the first ended.
+                ([*REPEATED, COPY, group_check(84, TEST, 5, 28)], [1, 1, 3, 3, 2], None),
+            ]
+        ),
+        # GitHub does not document how it lists the build, which was not repeated: once ...
+        (REPEATED, found_jobs(*JOBS), [], [1, 1, 2], 600),
+        # ... or again, as another check run with the old times ...
+        ([*REPEATED, COPY], found_jobs(*JOBS, group_job(COPY, 2)), [], [1, 1, 2, 2], 600),
+        # ... or only under the later attempt. The test alone would then look like the whole first attempt.
+        (REPEATED, found_jobs(group_job(REPEATED[0], 2), *JOBS[1:]), [], [2, 1, 2], None),
+        # GitHub still lists a job of the first attempt, but no longer its check run.
+        (REPEATED[1:], found_jobs(*JOBS), [], [1, 2], None),
+        # The repeat began after the checks were read.
+        (REPEATED[:2], found_jobs(*JOBS), [], [1, 1], 600),
+        # Without its job, a check may belong to any attempt.
+        (REPEATED, found_jobs(*JOBS[1:]), [], [None, 1, 2], None),
+        (REPEATED, httpx.Response(403), [], [None] * 3, None),
+        (REPEATED, found_jobs(*JOBS, Link='<?page=2>; rel="next"'), [], [None] * 3, None),
+        # Every run of the commit counts: this one was not repeated and ended last.
+        ([*REPEATED, group_check(90, BUILD, 1, 20, 8)], found_jobs(*JOBS), [OTHER_RUN], [1, 1, 2, 1], 1200),
+        # Whether this run was repeated is unknown, so its jobs are not requested.
+        (
+            [*REPEATED, group_check(90, BUILD, 1, 20, 8)],
+            found_jobs(*JOBS),
+            [{**OTHER_RUN, "run_attempt": None}],
+            [1, 1, 2, None],
+            None,
+        ),
+        # The jobs of this run are not known, because the answer lists those of the first.
+        (
+            [*REPEATED, group_check(90, BUILD, 1, 20, 8)],
+            found_jobs(*JOBS),
+            [{**OTHER_RUN, "run_attempt": 2}],
+            [1, 1, 2, None],
+            None,
+        ),
+        *(
+            (REPEATED, found_jobs(*JOBS[:2], {**JOBS[2], **wrong}), [], [1, 1, None], None)
+            for wrong in cast(
+                list[dict[str, object]],
+                [
+                    {"run_attempt": None},
+                    {"run_attempt": True},
+                    {"run_attempt": 0},
+                    # Repeated once more while collect reads it.
+                    {"run_attempt": 3},
+                    {"run_id": 2},
+                    {"head_sha": SHA},
+                    {"check_run_url": None},
+                    {"check_run_url": "PRIVATE-url/82"},
+                    {"check_run_url": "https://api.github.com/repos/example/other/check-runs/82"},
+                ],
+            )
+        ),
+        (REPEATED, found_jobs(*JOBS, group_job(REPEATED[2], 1)), [], [1, 1, None], None),
+        # Without the end of a first job, it is unknown when the first attempt ended.
+        (REPEATED, found_jobs(JOBS[0], {**JOBS[1], "completed_at": None}, JOBS[2]), [], [1, 1, 2], None),
+        # The attempt is known, but not whether this job is a repeat.
+        *(
+            (REPEATED, found_jobs(*JOBS[:2], {**JOBS[2], **missing}), [], [1, 1, 2], None)
+            for missing in ({"name": None}, {"started_at": "2026-01-06T00:40:00"})
+        ),
+    ],
+)
+def test_a_repeated_group_is_measured_only_if_its_whole_first_attempt_is_known(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    checks: list[dict[str, object]],
+    jobs: httpx.Response,
+    others: list[dict[str, object]],
+    attempts: list[int | None],
+    seconds: float | None,
+) -> None:
+    caplog.set_level("DEBUG")
+    run = {**ACTIONS_RUN, "run_attempt": max(2, *(number or 0 for number in attempts))}
+    run["run_started_at"] = "2026-01-06T00:40:00Z"
+    answers = queue_answers([removal("R_1", "merged")], [run, *others])
+    answers |= {"check-runs": httpx.Response(200, json={"check_runs": checks}), "jobs": jobs}
+    data, requests = collect_queue(tmp_path, monkeypatch, answers)
+    stored = sorted(rows(data, "ci_observations"), key=lambda row: cast(int, row["id"]))
+    assert [row["attempt"] for row in stored] == attempts
+    assert all(row["first_attempt_complete"] is False for row in stored if row["attempt"] is None)
+    # Whatever the jobs say, the checks are complete.
+    assert optional_statuses(data)["merge_group"] == COMPLETE
+    asked = {(request.url.path, request.url.query) for request in requests if request.url.path.endswith("/jobs")}
+    assert asked - {("/repos/example/repo/actions/runs/1/jobs", b"page=2")} == {
+        (f"/repos/example/repo/actions/runs/{number}/jobs", b"filter=all&per_page=100")
+        for number in (1, *(run["id"] for run in others if run["run_attempt"] == 2))
+    }
+    report = inspect_dataset(tmp_path / "data.sqlite")
+    queue = cast(dict[str, dict[str, object]], report["merge_queue"])
+    assert queue["group_verification"]["maximum_seconds"] == seconds
+    assert b"PRIVATE" not in (tmp_path / "data.sqlite").read_bytes()
+    assert "PRIVATE" not in json.dumps(report) + render_inspection(report) + caplog.text
+
+
+def test_a_token_leaked_through_the_jobs_of_a_repeated_run_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = queue_answers([removal("R_1", None)], [{**ACTIONS_RUN, "run_attempt": 2}])
+    answers["jobs"] = found_jobs({"name": "private-token"})
+    data, _ = collect_queue(tmp_path, monkeypatch, answers)
+    assert optional_statuses(data)["merge_group"] == ("partial", "credential_in_response")
     assert [row["attempt"] for row in rows(data, "ci_observations")] == [None]
 
 
@@ -1086,7 +1292,7 @@ def collect_delivery(
             ]
             return httpx.Response(200, json={"check_runs": checks})
         if name == "runs":
-            return httpx.Response(200, json={"workflow_runs": [trunk_run(sha)]})
+            return httpx.Response(200, json={"workflow_runs": [trunk_run(sha, run_attempt=2 if sha == PUSHED else 1)]})
         if name == "statuses":
             number, other = int(parent) * 10, "PRIVATE-staging" if parent == "3" else "Live"
             return httpx.Response(200, json=[deployed(number, "success"), deployed(number + 1, "failure", other)])
@@ -1148,7 +1354,8 @@ def test_delivery_history_keeps_declared_production_repeats_and_trunk_checks(tmp
     # The second check of each commit belongs to a workflow run of another event, such as merge_group.
     assert by_id(data, "ci_observations", "scope", "pr_id", "head_sha", "attempt") == {
         30: ("trunk", None, MERGED, 1),
-        40: ("trunk", None, PUSHED, 1),
+        # Its run was repeated, and the jobs of trunk runs are not requested.
+        40: ("trunk", None, PUSHED, None),
         50: ("trunk", None, QUEUED, 1),
     }
     assert optional_statuses(data) == {
@@ -1162,7 +1369,7 @@ def test_delivery_history_keeps_declared_production_repeats_and_trunk_checks(tmp
     }
     stored = (tmp_path / "data.sqlite").read_bytes()
     assert not any(text in stored for text in (b"PRIVATE", b"Live", b"LIVE", b"release/main"))
-    assert all(url.path.startswith("/repos/example/repo") for url in urls)
+    assert all(url.path.startswith("/repos/example/repo") and not url.path.endswith("/jobs") for url in urls)
     asked = [url.params for url in urls if url.path.endswith("/actions/runs")]
     assert {(params["event"], params["branch"]) for params in asked} == {("push", "release/main")}
     assert next(url.params["ref"] for url in urls if url.path.endswith("/activity")) == "refs/heads/release/main"

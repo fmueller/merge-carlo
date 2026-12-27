@@ -142,12 +142,14 @@ Notable user-facing changes are recorded here using
   merge groups, so a rerun can be told from another check. You cannot select a check by its
   name later.
   No model parameter uses the checks yet. See [CI checks](docs/cohort-collection.md#ci-checks).
-- Collect merge queue history with `collect --merge-queue`: when pull requests entered and
-  left GitHub's queue and why, the current queue settings, and the GitHub Actions checks of
-  merge groups. `inspect` counts merges, merge conflicts and other removals, and shows
-  measured verification times. Missing history is unavailable, never "no queue", and does not
-  change the exit code. This needs a token, and no model parameter uses the history yet. See
-  [merge queue history](docs/cohort-collection.md#merge-queue-history).
+- Collect merge queue history with `collect --merge-queue`: when pull requests entered and left
+  GitHub's queue and why, the current queue settings, and the GitHub Actions checks of merge
+  groups. `inspect` counts merges, merge conflicts and other removals, and shows measured
+  verification times. If a workflow run was repeated, only its first attempt counts, and the
+  group is not measured if that attempt is not fully known. Missing history is unavailable,
+  never "no queue", and does not change the exit code. This needs a token, and no model
+  parameter uses the history yet. See [merge queue
+  history](docs/cohort-collection.md#merge-queue-history).
 - Collect deployments and changes of the default branch with `collect --delivery-history`.
   Declare each production environment with `--production-environment`; no name counts on its
   own. Missing history is reported as unavailable, never as "no pipeline", and does not change

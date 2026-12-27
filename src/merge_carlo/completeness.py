@@ -180,24 +180,28 @@ def ejection_reason(removal: Mapping[str, object]) -> Literal["merge_conflict", 
 def _group_seconds(data: Mapping[str, object], complete: set[object]) -> dict[str, object]:
     """Measure each merge-group commit from the start of its first check to the end of its last.
 
-    A commit counts only if all its checks are stored, finished, were not cancelled and are
-    first attempts. After a rerun the time would include the pause before it. Skipped checks
-    took no part and are left out.
+    A commit counts only if all checks of the first attempts of its workflow runs are stored,
+    finished and were not cancelled. Later attempts are left out, because the time would include
+    the pause before them. So are skipped checks, which took no part.
     """
     groups: dict[object, list[dict[str, object]]] = {}
     for row in _rows(data, "ci_observations"):
         if row.get("scope") == "merge_group":
-            checks = groups.setdefault(row["head_sha"], [])
-            if row["conclusion"] != "skipped":
-                checks.append(row)
+            groups.setdefault(row["head_sha"], []).append(row)
     seconds: list[float] = []
-    for checks in groups.values():
+    for rows in groups.values():
+        ran = [row for row in rows if row["conclusion"] != "skipped"]
+        # Only a check of a repeated run says if the first attempt is whole.
+        if any(row.get("first_attempt_complete") is False for row in rows) or any(
+            row["pr_id"] not in complete or (row["attempt"] != 1 and not row.get("first_attempt_complete"))
+            for row in ran
+        ):
+            continue
+        checks = [row for row in ran if row["attempt"] == 1]
         spans = [
             (datetime.fromisoformat(str(row["started_at"])), datetime.fromisoformat(str(row["completed_at"])))
             for row in checks
-            if row["pr_id"] in complete
-            and row["attempt"] == 1
-            and row["status"] == "completed"
+            if row["status"] == "completed"
             and row["conclusion"] not in (None, "cancelled", "stale")
             and row["started_at"]
             and row["completed_at"]

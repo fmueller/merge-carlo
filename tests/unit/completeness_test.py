@@ -224,6 +224,16 @@ def test_group_time_comes_only_from_complete_first_attempts_on_the_group_commit(
         group_check(8, "f", 1, 50, pr_id=1002),
         group_check(9, "g", 50, 1),
         group_check(10, "h", 1, 50, scope="pull_request_head"),
+        # A repeated run counts from minute 10 to 20 of its first attempt, whatever became of the later one.
+        group_check(14, "k", 10, 20, first_attempt_complete=True),
+        group_check(15, "k", 40, 50, first_attempt_complete=True, attempt=2, conclusion="cancelled"),
+        # The missing check may have been the last, even if those that are left were skipped.
+        group_check(16, "l", 1, 50),
+        group_check(17, "l", 0, 0, conclusion="skipped", first_attempt_complete=False),
+        group_check(18, "m", 1, 50, first_attempt_complete=True, status="in_progress", completed_at=None),
+        # A stored attempt alone does not show that the first one is whole.
+        group_check(19, "n", 1, 50),
+        group_check(20, "n", 51, 52, attempt=2),
     ]
     # Entering and leaving the queue two days apart is not verification time.
     data["merge_queue_events"] = [
@@ -235,10 +245,10 @@ def test_group_time_comes_only_from_complete_first_attempts_on_the_group_commit(
     ]
     summary = queue_summary(data)
     assert summary["group_verification"] == {
-        "commits": 9,
-        "measured": 2,
+        "commits": 13,
+        "measured": 3,
         "minimum_seconds": 240,
-        "median_seconds": 630,
+        "median_seconds": 600,
         "maximum_seconds": 1020,
     }
     assert (summary["added"], summary["merged"]) == (1, 1)

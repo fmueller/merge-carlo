@@ -140,7 +140,9 @@ def _linked_id(raw: dict[str, object], name: str) -> int | None:
     return _number(linked.get("id")) if isinstance(linked, dict) else None
 
 
-def _check_run(raw: dict[str, object], sha: object, scope: CIScope, attempt: int | None = None) -> dict[str, object]:
+def _check_run(
+    raw: dict[str, object], sha: object, scope: CIScope, attempt: int | None = None, whole: bool | None = None
+) -> dict[str, object]:
     return {
         "id": raw.get("id"),
         "source": "check_run",
@@ -148,6 +150,7 @@ def _check_run(raw: dict[str, object], sha: object, scope: CIScope, attempt: int
         # A run on another commit loses its SHA here, so the projection rejects it.
         "head_sha": sha if raw.get("head_sha") == sha else None,
         "attempt": attempt,
+        "first_attempt_complete": whole,
         "status": raw.get("status"),
         "conclusion": raw.get("conclusion"),
         "started_at": raw.get("started_at"),
@@ -163,7 +166,7 @@ def _check_run(raw: dict[str, object], sha: object, scope: CIScope, attempt: int
 def _collect_ci(transport: GitHubTransport, base: str, pull: dict[str, object], clock: Callable[[], datetime]) -> Batch:
     """Read both kinds of checks on the head commit stored for a pull request.
 
-    `filter=all` includes reruns, which GitHub leaves out by default. No response
+    `filter=all` includes reruns, which GitHub leaves out by default. Neither response
     numbers them, and older ones may be deleted, so the attempt stays unknown.
     """
     pr_id = cast(int, pull["id"])
@@ -207,6 +210,84 @@ def _quote(name: str) -> str:
     return quote(name, safe="", errors="replace")
 
 
+def _moment(value: object) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(cast(str, value))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else None
+
+
+def _first_attempt_whole(jobs: list[tuple[int, dict[str, object]]], latest: int, began: datetime | None) -> bool:
+    """Say if the `jobs`, each with its attempt, show every job of the first attempt as one of it.
+
+    GitHub does not document how it lists a job that a later attempt did not repeat. If only the
+    later attempt has it, the first must not pass for whole without it. So no later attempt may have
+    more jobs of one name than the first. Two jobs can share a name, so each later job must also
+    be a copy, with the times of an earlier one, or start after the repeat began. That is known for the
+    `latest` attempt only. Any other one began after the first ended.
+    """
+    names: dict[int, Counter[object]] = {1: Counter()}
+    ran = []
+    for attempt, job in jobs:
+        name = job.get("name")
+        names.setdefault(attempt, Counter())[name] += 1
+        # A skipped job took no part, so it cannot change the time.
+        if job.get("conclusion") != "skipped":
+            start, end = _moment(job.get("started_at")), _moment(job.get("completed_at"))
+            if start is None or end is None:
+                return False
+            ran.append((attempt, name, start, end))
+    ended = max((end for attempt, _, _, end in ran if attempt == 1), default=None)
+    # Not `>`, which is false as soon as the first attempt has a job that the later one lacks.
+    if ended is None or began is None or began < ended or any(not later <= names[1] for later in names.values()):
+        return False
+    return all(
+        attempt == 1
+        or start >= (began if attempt == latest else ended)
+        or any(earlier < attempt and other == [name, start, end] for earlier, *other in ran)
+        for attempt, name, start, end in ran
+    )
+
+
+def _job_attempts(
+    transport: GitHubTransport, base: str, run: dict[str, object], checks: list[dict[str, object]]
+) -> tuple[list[int | None], bool, str | None]:
+    """Read the attempt of each of the `checks` of a repeated workflow run from the jobs of the run.
+
+    Also say if all checks of the first attempt are among them, and why the list of jobs broke off.
+    Any job or check without a counterpart leaves that open. Names are only compared here.
+    """
+    number, latest = run.get("id"), run.get("run_attempt")
+    unknown: list[int | None] = [None] * len(checks)
+    if type(number) is not int or type(latest) is not int:
+        return unknown, False, None
+    answer = transport.collect(f"{base}/actions/runs/{number}/jobs?filter=all&per_page=100", records_key="jobs")
+    if answer.status != "complete":
+        return unknown, False, answer.reason
+    stated: dict[str, list[int | None]] = {}
+    jobs = []
+    for job in answer.records:
+        attempt = job.get("run_attempt")
+        fits = job.get("run_id") == number and job.get("head_sha") == run.get("head_sha")
+        known = attempt if fits and type(attempt) is int and 1 <= attempt <= latest else None
+        # GitHub ignores the case of a repository name.
+        stated.setdefault(str(job.get("check_run_url")).lower(), []).append(known)
+        if known is not None and isinstance(job.get("name"), str):
+            jobs.append((known, job))
+    urls = [f"https://api.github.com{base}/check-runs/{raw.get('id')}".lower() for raw in checks]
+    # Two jobs of one check run contradict each other.
+    attempts = [found[0] if len(found := stated.get(url, [])) == 1 else None for url in urls]
+    first = {url for url, found in stated.items() if 1 in found}
+    whole = (
+        len(jobs) == len(answer.records)
+        and None not in attempts
+        and first <= set(urls)
+        and _first_attempt_whole(jobs, latest, _moment(run.get("run_started_at")))
+    )
+    return attempts, whole, None
+
+
 def _run_checks(
     transport: GitHubTransport, base: str, sha: object, scope: CollectedScope, branch: str = ""
 ) -> list[Collection]:
@@ -215,7 +296,8 @@ def _run_checks(
     A workflow run states the event that started it. That shows that the commit belongs to
     a merge group, and tells the checks of the group from those of trunk, which can move to
     the same commit. Checks of other services state no event, so they are left out. A run
-    without a rerun shows that its checks are first attempts, so runs are read last.
+    without a rerun shows that its checks are first attempts, so runs are read after them.
+    For a repeated run of a merge group, its jobs state the attempts.
     A commit can be pushed to several branches, so trunk checks also need the `branch`.
     """
     event = "merge_group" if scope == "merge_group" else "push"
@@ -243,11 +325,17 @@ def _run_checks(
     ended = all(run.get("status") == "completed" for run in found)
     if checks.status == "complete" and not (ended and attempts.keys() <= set(suites)):
         results.append(_gap(transport, "unavailable", "unavailable"))
-    rows = [
-        _check_run(raw, sha, scope, attempts[suite])
-        for raw, suite in zip(checks.records, suites, strict=True)
-        if suite is not None and suite in attempts
-    ]
+    repeated = {_number(run.get("check_suite_id")): run for run in found if run.get("run_attempt") != 1}
+    rows = []
+    for suite, attempt in attempts.items():
+        own = [raw for raw, linked in zip(checks.records, suites, strict=True) if suite is not None and linked == suite]
+        numbers, whole = [attempt] * len(own), None
+        if own and scope == "merge_group" and suite in repeated:
+            numbers, whole, reason = _job_attempts(transport, base, repeated[suite], own)
+            if reason == "credential_in_response":
+                # Unlike any other reason, this must be reported.
+                results.append(_gap(transport, "partial", reason))
+        rows += [_check_run(raw, sha, scope, number, whole) for raw, number in zip(own, numbers, strict=True)]
     return [*results, replace(checks, records=rows, requested_at=checks.requested_at[: len(rows)])]
 
 

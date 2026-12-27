@@ -348,6 +348,10 @@ class _CIRecord(_CI):
     head_sha: Sha
     # None is unknown, never a first attempt.
     attempt: Identifier | None = None
+    # Whether every check of the first attempt of a repeated workflow run is stored. Any other check lacks it.
+    first_attempt_complete: Annotated[bool, Field(strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # When a commit status was reported. It has neither a start nor a completion time.
     created_at: Timestamp | None = None
     observed_at: Timestamp
