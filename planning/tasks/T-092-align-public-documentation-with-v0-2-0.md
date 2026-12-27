@@ -48,6 +48,7 @@ dependencies:
     - T-126-count-retries-after-failed-deployments
     - T-127-keep-replication-values-in-less-memory
     - T-128-keep-review-utilization-at-or-below-one
+    - T-129-stop-hung-build
 updated_at: "2026-12-23T20:29:44Z"
 ---
 

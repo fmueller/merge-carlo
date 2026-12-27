@@ -13,6 +13,7 @@ jobs:
   lint-and-typecheck:
     name: Linting and Type Checking
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -39,6 +40,7 @@ jobs:
     name: Commit Policy Guards
     needs: lint-and-typecheck
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -59,6 +61,7 @@ jobs:
     name: Unit Tests (Python ${{ matrix.python-version }})
     needs: lint-and-typecheck
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

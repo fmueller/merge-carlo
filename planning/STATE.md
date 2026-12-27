@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-27T08:12:55Z"
+updated_at: "2026-12-27T08:16:55Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,8 +10,8 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
-next_action: Resolve blocker on T-102-adopt-mutmut-decorated-functions
-last_verification_result: pass for T-112-say-when-a-bypass-has-no-eligible-work at 2026-12-27T08:12:55Z
+next_action: 'Start task T-114-warn-about-reviewers-missing-from-dataset: Warn about declared reviewers missing from the dataset'
+last_verification_result: pass for T-129-stop-hung-build at 2026-12-27T08:16:55Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -39,11 +39,11 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-112-say-when-a-bypass-has-no-eligible-work at 2026-12-27T08:12:55Z
+- pass for T-129-stop-hung-build at 2026-12-27T08:16:55Z
 
 ## Next Action
 
-- Resolve blocker on T-102-adopt-mutmut-decorated-functions
+- Start task T-114-warn-about-reviewers-missing-from-dataset: Warn about declared reviewers missing from the dataset
 
 ## Relevant Artifacts
 
@@ -57,6 +57,6 @@ continuation_notes:
 
 - todo: 10
 - in_progress: 0
-- completed: 115
+- completed: 116
 - blocked: 3
 - cancelled: 0
