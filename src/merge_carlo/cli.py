@@ -21,6 +21,7 @@ from merge_carlo.completeness import (
     describe_ci,
     describe_delivery,
     describe_incomplete,
+    describe_missing_reviewers,
     describe_queue,
     describe_unknown_dismissals,
     dismissal_counts,
@@ -392,7 +393,11 @@ def calibrate(
     _emit(ctx, f"Evidence status: {result.model.evidence_status}")
     for flag in result.model.evidence_flags:
         _emit(ctx, f"Evidence flag: {flag}")
-    for line in [*describe_pipeline(result.model), *describe_unknown_dismissals(dismissal_counts(data))]:
+    for line in [
+        *describe_pipeline(result.model),
+        *describe_unknown_dismissals(dismissal_counts(data)),
+        *describe_missing_reviewers(data, reviewers),
+    ]:
         _emit(ctx, line)
 
 
@@ -415,13 +420,14 @@ def prepare_validation(
         with ProjectedStore(dataset, WorkspaceKey(workspace), existing_only=True) as store:
             manifests = store.manifests()
             data = store.export(manifests[0].id)
+        reviewers = read_human_reviewers(human_reviewers)
         record = prepare_holdout(
             data,
             dataset_content_hash=dataset_content_hash(data),
             retrieved_at=manifests[0].retrieved_at,
             cutoff=datetime.fromisoformat(cutoff),
             timezone=timezone,
-            human_reviewers=read_human_reviewers(human_reviewers),
+            human_reviewers=reviewers,
             assumptions=read_assumptions(assumptions),
             scenarios=load_scenario_config(scenarios),
             out=out,
@@ -438,7 +444,10 @@ def prepare_validation(
         f"{record.validation.included} held-out arrivals; {record.validation.unknown_readiness} excluded for unknown "
         f"readiness. Calibration evidence: {record.evidence_status}.",
     )
-    for line in describe_unknown_dismissals(dismissal_counts(data)):
+    for line in [
+        *describe_unknown_dismissals(dismissal_counts(data)),
+        *describe_missing_reviewers(data, reviewers),
+    ]:
         _emit(ctx, line)
 
 

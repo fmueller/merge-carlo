@@ -152,9 +152,23 @@ can try out account IDs. Do not save a list that links people to pseudonyms. You
 history keeps the IDs you typed and so shows whom you declared; remove that entry.
 
 If the command fails, it leaves the file empty, so correct it and run it again. Without
-an ID it writes `[]`, which declares nobody. An ID that never reviewed in this dataset, or
-another workspace's key, causes no error. If `substantive_decisions` in
-`calibration.json` is unexpectedly low, check both.
+an ID it writes `[]`, which declares nobody.
+
+`calibrate` and `prepare-validation` say how many of the declared reviewers submitted no
+review in the dataset, if there are any. The message names nobody:
+
+```text
+Declared human reviewers who submitted no review in this dataset: 1 of 2. Their entries do not change the estimates. The usual cause is a wrong account ID or another workspace's key. Reviews by the person you meant are then left out. A reviewer who has not reviewed yet is fine.
+```
+
+It is not an error: the exit code and the estimates stay the same. **If all of them are
+missing, first check that the command above used the same key directory as `--workspace`.**
+
+The count covers every stored review, also those after the cutoff, so no message does not
+mean that a reviewer affects the fit. Dismissed reviews and reviews that only comment count
+as submitted; ordinary pull-request comments are not collected. A review whose author is
+unknown counts for nobody, and a review that could not be collected is not counted, so a
+correct ID can also be reported as missing.
 
 ### Active review effort
 

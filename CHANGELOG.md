@@ -111,6 +111,10 @@ Notable user-facing changes are recorded here using
   [calibration guide](docs/calibration.md#from-a-collected-dataset-to-a-report). It has
   an example of every input file, says where each value comes from and how to find a
   reviewer's pseudonym, and says which model to simulate for a report with validation.
+- Notice a wrong reviewer declaration: `calibrate` and `prepare-validation` say how many
+  declared human reviewers submitted no review in the dataset, without naming them. The
+  usual cause is a wrong account ID or another workspace's key. See
+  [human reviewers](docs/calibration.md#human-reviewers).
 - See the dataset content hash that a coverage record needs: `inspect` prints it and
   saves it in both of its files. For a dataset with several extractions, select one with
   `inspect --extraction`; the error lists their IDs.

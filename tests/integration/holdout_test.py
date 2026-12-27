@@ -20,6 +20,8 @@ CUTOFF = START + timedelta(weeks=8)
 END = CUTOFF + timedelta(weeks=8)
 # Their fitted reviews are dismissed only after the validation interval. The second event names no usable review ID.
 DISMISSED, UNMATCHED = 5, 6
+# Reviews only the last pull request, long after the cutoff.
+LATE_REVIEWER = 9
 
 
 def _respond(request: httpx.Request) -> httpx.Response:
@@ -54,7 +56,8 @@ def _respond(request: httpx.Request) -> httpx.Response:
     if path.endswith("/reviews"):
         submitted = (created + timedelta(days=1)).isoformat()
         state = "DISMISSED" if number in (DISMISSED, UNMATCHED) else "APPROVED"
-        review = {"id": number, "state": state, "submitted_at": submitted, "user": {"id": 7, "type": "User"}}
+        reviewer = {"id": LATE_REVIEWER if number == (END - START).days else 7, "type": "User"}
+        review = {"id": number, "state": state, "submitted_at": submitted, "user": reviewer}
         return httpx.Response(200, json=[review])
     merged_at = (created + timedelta(days=2)).isoformat()
     events: list[dict[str, object]] = [{"id": number, "event": "merged", "created_at": merged_at}]
@@ -111,7 +114,9 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
         "--out", tmp_path / "data", "--workspace", key, "--attribution-config", tmp_path / "attribution.yaml",
     )  # fmt: skip
     assert code == 0, output
-    (tmp_path / "reviewers.json").write_text(json.dumps([WorkspaceKey(key).actor(7)]), encoding="utf-8")
+    (tmp_path / "reviewers.json").write_text(
+        json.dumps([WorkspaceKey(key).actor(account) for account in (7, LATE_REVIEWER)]), encoding="utf-8"
+    )
     prepared = tmp_path / "prepared"
     prepare = (
         "--dataset", tmp_path / "data/dataset.sqlite", "--workspace", key, "--cutoff", CUTOFF.isoformat(),
@@ -122,12 +127,24 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
     assert code == 0, output
     assert "56 held-out arrivals; 0 excluded for unknown readiness" in output
     assert "Dismissals with an unknown original state or review ID: 1." in output
+    assert "Declared human reviewers" not in output
     # 49 of the 56 fitted pull requests have seven-day follow-up, and the decision of one is unknown.
     assert json.loads((prepared / "model/calibration.json").read_text())["substantive_decisions"] == 48
     assert b"PRIVATE" not in (tmp_path / "data/dataset.sqlite").read_bytes()
     with ProjectedStore(tmp_path / "data/dataset.sqlite", WorkspaceKey(key), existing_only=True) as store:
         dataset_hash = store.content_hash(store.manifests()[0].id)
     assert json.loads((prepared / "replay-evidence.json").read_text())["dataset_content_hash"] == dataset_hash
+
+    # An author who never reviewed is counted, not named, and changes no estimate.
+    pseudonyms = [WorkspaceKey(key).actor(account) for account in (7, LATE_REVIEWER, 1000)]
+    (tmp_path / "reviewers.json").write_text(json.dumps(pseudonyms), encoding="utf-8")
+    code, output = run("--json", "prepare-validation", *prepare, "--timezone", "UTC", "--out", tmp_path / "mixed")
+    assert code == 0, output
+    message = json.loads(output.splitlines()[-1])["message"]
+    assert message.startswith("Declared human reviewers who submitted no review in this dataset: 1 of 3. ")
+    assert not any(pseudonym in output for pseudonym in pseudonyms)
+    for name in ("replay-evidence.json", "model/model.json", "model/calibration.json", "model/model-card.md"):
+        assert (tmp_path / "mixed" / name).read_bytes() == (prepared / name).read_bytes()
 
     # Real elapsed review takes a day, assumed active effort ten minutes: the gate must fail, held out.
     evidence = prepared / "replay-evidence.json"

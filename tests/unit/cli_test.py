@@ -674,6 +674,41 @@ def test_calibrate_selects_an_extraction_and_replaces_a_bundle_only_on_request(
 
 
 @pytest.mark.unit
+def test_calibrate_counts_missing_reviewers_without_naming_them_or_changing_the_bundle(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    paths, _ = synthetic_calibration_inputs(tmp_path / "inputs")
+    roster = paths["configs/human-reviewers.json"]
+    (known,) = json.loads(roster.read_text(encoding="utf-8"))
+    absent = WorkspaceKey(paths["/private/path/merge-carlo-key"]).actor(9000000001)
+    out = tmp_path / "model"
+
+    def calibrate(*reviewers: str) -> tuple[list[dict[str, object]], dict[str, bytes]]:
+        roster.write_text(json.dumps(reviewers), encoding="utf-8")
+        result = runner.invoke(app, [*_calibrate_args(paths, out), "--overwrite"])
+        assert result.exit_code == 0, result.output
+        assert known not in result.output and absent not in result.output
+        return [json.loads(line) for line in result.stdout.splitlines()], {
+            path.name: path.read_bytes() for path in out.iterdir()
+        }
+
+    records, bundle = calibrate(known)
+    warned, same_bundle = calibrate(known, absent, absent)
+    assert same_bundle == bundle
+    assert warned[:-1] == records
+    assert (warned[-1]["exit_code"], warned[-1]["status"]) == (0, "ok")
+    assert str(warned[-1]["message"]).startswith(
+        "Declared human reviewers who submitted no review in this dataset: 1 of 2. "
+    )
+
+    for invalid in (json.dumps([known, 202]), f'["{known}", 202'):
+        roster.write_text(invalid, encoding="utf-8")
+        refused = runner.invoke(app, [*_calibrate_args(paths, out), "--overwrite"])
+        assert refused.exit_code == 2
+        assert known not in refused.output and "202" not in json.loads(refused.stdout)["message"]
+
+
+@pytest.mark.unit
 def test_calibrate_reports_a_stored_delivery_history_that_is_too_small(runner: CliRunner, tmp_path: Path) -> None:
     seen = {"environment": {"name": "live", "production": True}, "observed_at": "2026-09-02T00:00:00Z"}
     created = "2026-08-05T09:00:00Z"

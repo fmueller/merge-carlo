@@ -11,6 +11,7 @@ from merge_carlo.completeness import (
     describe_ci,
     describe_delivery,
     describe_incomplete,
+    describe_missing_reviewers,
     describe_queue,
     describe_unknown_dismissals,
     dismissal_counts,
@@ -139,6 +140,34 @@ def test_unknown_dismissals_are_not_confused_with_older_or_valid_ones() -> None:
     assert counts == {"stored": 6, "unknown_state_or_review_id": 3, "collected_without_these_fields": 2}
     assert describe_unknown_dismissals(counts) == ["Dismissals with an unknown original state or review ID: 3."]
     assert describe_unknown_dismissals({**counts, "unknown_state_or_review_id": 0}) == []
+
+
+def test_a_declared_reviewer_counts_as_missing_only_without_any_submitted_review() -> None:
+    def review(author: str | None, state: str, submitted_at: str | None = "2026-01-02T00:00:00Z") -> dict[str, object]:
+        user = None if author is None else {"id": author, "type": "User"}
+        return {"state": state, "submitted_at": submitted_at, "user": user}
+
+    data: dict[str, object] = {
+        "reviews": [
+            review("approver", "APPROVED"),
+            review("approver", "APPROVED"),
+            review("dismissed", "DISMISSED"),
+            review("commenter", "COMMENTED"),
+            review("drafting", "PENDING", None),
+            review("undeclared", "APPROVED"),
+            review(None, "APPROVED"),
+        ]
+    }
+    present = frozenset({"approver", "dismissed", "commenter"})
+    assert describe_missing_reviewers(data, present) == []
+    assert describe_missing_reviewers(data, frozenset()) == []
+    (all_missing,) = describe_missing_reviewers(data, frozenset({"absent"}))
+    assert "in this dataset: 1 of 1. " in all_missing
+    assert describe_missing_reviewers(data, present | {"drafting", "absent"}) == [
+        "Declared human reviewers who submitted no review in this dataset: 2 of 5. Their entries do not change the "
+        "estimates. The usual cause is a wrong account ID or another workspace's key. Reviews by the person you meant "
+        "are then left out. A reviewer who has not reviewed yet is fine."
+    ]
 
 
 def test_a_token_leaked_through_optional_ci_is_still_urgent() -> None:

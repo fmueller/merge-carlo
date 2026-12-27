@@ -417,3 +417,20 @@ def describe_unknown_dismissals(counts: Mapping[str, int]) -> list[str]:
     """Render `dismissal_counts` as a message line, or none when every collected value is known."""
     count = counts["unknown_state_or_review_id"]
     return [f"Dismissals with an unknown original state or review ID: {count}."] if count else []
+
+
+def describe_missing_reviewers(data: Mapping[str, object], reviewers: frozenset[str]) -> list[str]:
+    """Count declared reviewers without a submitted review of any kind, never naming one."""
+    authors = {
+        cast(dict[str, object], row["user"])["id"]
+        for row in _rows(data, "reviews")
+        if row.get("user") is not None and row.get("submitted_at") is not None
+    }
+    missing = len(reviewers - authors)
+    if not missing:
+        return []
+    return [
+        f"Declared human reviewers who submitted no review in this dataset: {missing} of {len(reviewers)}. Their "
+        "entries do not change the estimates. The usual cause is a wrong account ID or another workspace's key. "
+        "Reviews by the person you meant are then left out. A reviewer who has not reviewed yet is fine."
+    ]
