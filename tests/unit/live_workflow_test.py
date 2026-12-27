@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import shutil
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+import yaml
 
 from merge_carlo.calibration import calibrate_model, load_assumptions, write_calibration
 from merge_carlo.configuration import load_scenario_config
@@ -584,6 +587,211 @@ def test_main_continues_after_a_blocked_repository_and_matches_generated_horizon
     assert scenario.execution is not None
     assert scenario.execution.horizon_days == 14
     assert scenario.execution.warmup_days == 14
+
+
+class _DefaultScenarios:
+    """A run that has generated its scenario file for a cutoff of 2026-06-16, UTC and 7 days."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.collected = 0
+        self.root = tmp_path
+        self.path = tmp_path / "out" / "default-scenarios.yaml"
+        monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
+        monkeypatch.setattr(workflow, "_run_repository", self._run_repository)
+        assert self.run() == 0
+        # A run that stops must not create the key again.
+        shutil.rmtree(tmp_path / "private")
+        self.collected = 0
+
+    def _run_repository(self, repository: str, *_: object) -> workflow.RepositoryResult:
+        self.collected += 1
+        return workflow.RepositoryResult(repository, workflow._repo_slug(repository), "simulated", "complete")
+
+    def run(self, *more: str) -> int:
+        return workflow.main(
+            [
+                "--repo", "example/repo", "--out", str(self.path.parent), "--workspace", str(self.root / "private"),
+                # The file holds whole seconds only.
+                "--cutoff", "2026-06-16T00:00:00.5Z", "--timezone", "UTC", *more,
+            ]
+        )  # fmt: skip
+
+    def edit(self, old: str, new: str) -> None:
+        text = self.path.read_text(encoding="utf-8")
+        assert old in text
+        self.path.write_text(text.replace(old, new), encoding="utf-8")
+
+    def tree(self) -> dict[Path, bytes | None]:
+        return {path: path.read_bytes() if path.is_file() else None for path in self.root.rglob("*")}
+
+
+@pytest.fixture
+def generated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _DefaultScenarios:
+    return _DefaultScenarios(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("options", "edits", "named", "repeat"),
+    [
+        (
+            ["--cutoff", "2026-08-01T00:00:00Z"],
+            {},
+            {"--cutoff"},
+            "--cutoff 2026-06-16T00:00:00Z",
+        ),
+        # The start moves by two hours, but only because of the time zone.
+        (["--timezone", "Europe/Berlin"], {}, {"--timezone"}, "--timezone 'UTC'"),
+        (["--horizon-days", "14"], {}, {"--horizon-days"}, "--horizon-days 7"),
+        (
+            # The longest values must not push the advice out of the diagnostic.
+            [
+                *("--cutoff", "2026-08-01T00:00:00Z"),
+                *("--timezone", "America/North_Dakota/New_Salem"),
+                *("--horizon-days", "3000"),
+            ],
+            {"timezone: UTC": "timezone: America/Argentina/Buenos_Aires", "_days: 7": "_days: 3650"},
+            {"--cutoff", "--timezone", "--horizon-days"},
+            "--timezone 'America/Argentina/Buenos_Aires' --cutoff 2026-06-16T03:00:00Z --horizon-days 3650",
+        ),
+        # Both 00:30 and 01:30 UTC are 02:30 on the day the clocks go back; either gives this start.
+        (
+            ["--end", "2026-12-01T00:00:00Z"],
+            {"2026-06-17T00:00:00": "2026-10-26T02:30:00", "timezone: UTC": "timezone: Europe/Berlin"},
+            {"--cutoff", "--timezone"},
+            "--timezone 'Europe/Berlin' --cutoff 2026-10-25T00:30:00Z",
+        ),
+        # 02:30 does not exist on the day before, when the clocks go forward.
+        (
+            ["--start", "2026-01-01T00:00:00Z", "--timezone", "Europe/Berlin"],
+            {"2026-06-17T00:00:00": "2026-03-30T02:30:00", "timezone: UTC": "timezone: Europe/Berlin"},
+            {"--cutoff"},
+            None,
+        ),
+        # The start fits the options of this run, but in the other time zone it needs another cutoff.
+        (
+            [],
+            {"timezone: UTC": "timezone: America/New_York"},
+            {"--timezone"},
+            "--timezone 'America/New_York' --cutoff 2026-06-16T04:00:00Z",
+        ),
+        # Of the two zones in the file, only UTC gives its start.
+        (
+            ["--timezone", "America/New_York"],
+            {"  calendars:\n": "  calendars:\n  - {name: us, timezone: America/New_York, windows: []}\n"},
+            {"--timezone"},
+            "--timezone 'UTC'",
+        ),
+        ([], {"warmup_days: 7": "warmup_days: 0"}, {"--horizon-days"}, None),
+        ([], {"horizon_days: 7": "horizon_days: 14"}, {"--horizon-days"}, None),
+        ([], {"  observation_start: '2026-06-17T00:00:00'\n": ""}, {"--cutoff"}, None),
+    ],
+)
+def test_resume_refuses_default_scenarios_of_other_options_and_names_the_matching_ones(
+    generated: _DefaultScenarios,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    edits: dict[str, str],
+    named: set[str],
+    repeat: str | None,
+) -> None:
+    for old, new in edits.items():
+        generated.edit(old, new)
+    before = generated.tree()
+
+    assert generated.run(*options, "--resume") == 2
+
+    assert generated.tree() == before
+    assert not generated.collected
+    error = capsys.readouterr().err
+    differences, advice = error.split("). ")
+    assert "default-scenarios.yaml" in differences
+    assert {name for name in ("--cutoff", "--timezone", "--horizon-days") if name in differences} == named
+    assert advice.endswith("move the file away for a new one, or pass it with --scenarios.\n")
+    assert ("Repeat with " in advice) == (repeat is not None)
+    assert ("and the earlier --start and --end" in advice) == ("--cutoff" in (repeat or ""))
+    if repeat is not None:
+        assert advice.startswith(f"Repeat with {repeat}")
+        assert generated.run(*options, *shlex.split(repeat), "--resume") == 0
+
+    # Another path to the same file is also a deliberate choice.
+    same = generated.path.parent / ".." / "out" / generated.path.name
+    assert generated.run(*options, "--scenarios", str(same), "--resume") == 0
+    assert generated.run(*options, "--scenarios", str(generated.path), "--resume") == 0
+    assert generated.path.read_bytes() == before[generated.path]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("'2026-06-17T00:00:00'", "2026-06-17 00:00:00.0  # my start"),
+        ("  horizon_days: 7\n  warmup_days: 7\n", ""),  # both default to 7
+        ("replications: 50", "replications: 3"),
+        # Accra has the same time as UTC, so the start fits both.
+        ("  calendars:\n", "  calendars:\n  - {name: gh, timezone: Africa/Accra, windows: []}\n"),
+        ("fraction: 0.25", "fraction: 0.5"),
+    ],
+)
+def test_resume_accepts_edits_that_keep_the_dates_of_default_scenarios(
+    generated: _DefaultScenarios, old: str, new: str
+) -> None:
+    generated.edit(old, new)
+    edited = generated.path.read_bytes()
+
+    assert generated.run("--resume") == 0
+    assert generated.collected == 1
+    assert generated.path.read_bytes() == edited
+
+
+@pytest.mark.parametrize("removed", ["execution", "calendars"])
+def test_resume_compares_only_what_is_left_in_default_scenarios(
+    generated: _DefaultScenarios, capsys: pytest.CaptureFixture[str], removed: str
+) -> None:
+    config = yaml.safe_load(generated.path.read_text(encoding="utf-8"))
+    if removed == "execution":
+        del config["execution"]
+    else:
+        del config["execution"]["calendars"], config["execution"]["reviewers"]
+    generated.path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    assert generated.run("--resume") == 0
+    # Without `execution`, the simulation takes its start from the cutoff of the run.
+    assert generated.run("--cutoff", "2026-08-01T00:00:00Z", "--resume") == (0 if removed == "execution" else 2)
+    assert generated.run("--horizon-days", "14", "--resume") == 2
+    if removed == "calendars":
+        # The time zone still moves the start, and nothing in the file tells it from another cutoff.
+        capsys.readouterr()
+        assert generated.run("--timezone", "Europe/Berlin", "--resume") == 2
+        assert "(--cutoff, --timezone, or --start and --end)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("obstacle", "message"),
+    [
+        ("invalid", "invalid configuration default-scenarios.yaml"),
+        ("directory", "invalid configuration default-scenarios.yaml: cannot read the file"),
+        ("symlink", "output paths must not contain symlinks"),
+    ],
+)
+def test_resume_refuses_unusable_default_scenarios_before_it_collects(
+    generated: _DefaultScenarios, capsys: pytest.CaptureFixture[str], obstacle: str, message: str
+) -> None:
+    if obstacle == "invalid":
+        generated.edit("schema_version: 1", 'schema_version: 1\n"\\e[31m": 1')
+    else:
+        generated.path.rename(generated.root / "elsewhere.yaml")
+        if obstacle == "directory":
+            generated.path.mkdir()
+        else:
+            generated.path.symlink_to(generated.root / "elsewhere.yaml")
+    before = generated.tree()
+
+    assert generated.run("--resume") == 2
+
+    assert generated.tree() == before
+    assert not generated.collected
+    error = capsys.readouterr().err
+    assert "\x1b" not in error
+    assert message in error
 
 
 def test_runner_rejects_symlinked_repository_output_and_workspace_inside_output(

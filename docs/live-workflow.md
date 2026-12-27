@@ -75,8 +75,9 @@ Neither step establishes intervention validity.
 
 `--resume` collects every repository you name again, into the dataset it already has. Use
 the same `--repo`, `--start`, `--end`, `--out` and `--workspace` as before, and repeat your
-other options. It works after an incomplete collection, after a run that stopped later, and
-after a finished run.
+other options. If they do not fit [the default scenario file](#the-default-scenario-file), the
+script stops. `--resume` works after an incomplete collection, after a run that stopped later,
+and after a finished run.
 
 Nothing changes while the script fetches the data of a repository. Just before it stores the
 new dataset, the script:
@@ -111,6 +112,37 @@ than its own two, or if a path it would replace is a symbolic link. Move these e
 repeat. Your other repositories continue, unless the link is `summary.json` or `summary.md`,
 which they share. If GitHub did not return the repository at all in its first run, it cannot
 be resumed; start it again with a new `--out`.
+
+## The default scenario file
+
+Without `--scenarios`, the first run writes `default-scenarios.yaml` into the output
+directory. Its simulation starts one day after the cutoff, as a local time in `--timezone`,
+and its horizon and warm-up are both `--horizon-days`. Later runs with `--resume` use this
+file again. You can edit it: the script never overwrites or deletes it.
+
+**The script stops with exit code 2 if the file was made for other dates.** It does so
+before any request and changes nothing. It compares only these values of the file with the
+options:
+
+| Value in the file | Options |
+| --- | --- |
+| `observation_start` | `--cutoff`, or `--start` and `--end`, whose middle is the default cutoff; also `--timezone` |
+| `timezone` of the calendars | `--timezone` |
+| `horizon_days` and `warmup_days` | `--horizon-days` |
+
+The error names what differs and, if the script finds options that match the file, which
+ones to repeat. You can also move the file away, so that the script writes a new one, or
+pass the file with `--scenarios`. A file that you pass must exist and is used as it is, also
+if it is this one.
+
+The spelling and order of the file do not matter, and a value you remove counts as its
+default: 7 days for the horizon and the warm-up. A missing `observation_start` has no
+default, so the script stops. If you add calendars for other time zones, one calendar must
+keep the name of the zone in `--timezone`. If you remove all calendars, another `--timezone`
+only shows in the start. If you remove `execution`, the simulation starts at midnight of the
+cutoff's day and only the days are compared. Changes to scenarios, seeds, replications,
+reviewers, duty windows and other values never stop a run, but the file must stay
+[valid](configuration.md).
 
 ## Authorization
 

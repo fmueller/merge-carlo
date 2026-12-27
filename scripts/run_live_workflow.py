@@ -35,10 +35,12 @@ from merge_carlo.calibration import (
 )
 from merge_carlo.cohort import SourceError, collect_cohort
 from merge_carlo.completeness import describe_unknown_dismissals, dismissal_counts, stopped_by
+from merge_carlo.configuration import ExecutionConfig, load_scenario_config
 from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
 from merge_carlo.github import GitHubTransport, TransportLimits
 from merge_carlo.inspection import write_inspection
+from merge_carlo.simulation.messages import quoted
 from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey
 
 DEFAULT_REPOSITORIES = (
@@ -266,6 +268,66 @@ def _reviewer_candidates(data: dict[str, object]) -> list[str]:
     return sorted(candidates)
 
 
+def _default_start(cutoff: datetime, timezone: str) -> datetime:
+    """Return the local time one day after the cutoff, in the whole seconds that the scenario file holds."""
+    return cutoff.astimezone(ZoneInfo(timezone)).replace(tzinfo=None, microsecond=0) + timedelta(days=1)
+
+
+def _cutoff_for(start: datetime | None, timezone: str) -> str | None:
+    """Return a cutoff that gives this start, if any does: clock changes skip some local times and repeat others."""
+    if start is None:
+        return None
+    try:
+        cutoff = (start - timedelta(days=1)).replace(tzinfo=ZoneInfo(timezone)).astimezone(UTC)
+        matches = _default_start(cutoff, timezone) == start
+    except OverflowError:
+        return None
+    return cutoff.isoformat().replace("+00:00", "Z") if matches else None
+
+
+def _check_default_scenarios(path: Path, cutoff: datetime, timezone: str, horizon_days: int) -> None:
+    """Refuse an existing file for other dates. Its values count as the simulation reads them, with their defaults."""
+    # Without `execution`, the simulation takes its start from the cutoff of the run, so only the days can differ.
+    expected = _default_start(cutoff, timezone)
+    execution = load_scenario_config(path).execution or ExecutionConfig(observation_start=expected)
+    start = execution.observation_start
+    differences: list[str] = []
+    repeat: list[str | None] = []
+
+    # Reviewers can work in several time zones: prefer one that explains the start. Without calendars, there is none.
+    zones = [calendar.timezone for calendar in execution.calendars]
+    fallback = timezone if timezone in zones or not zones else zones[0]
+    zone = next((name for name in (fallback, *zones) if _default_start(cutoff, name) == start), fallback)
+    if zone != timezone:
+        differences.append(f"time zone {quoted(zone)}, not {quoted(timezone)} (--timezone)")
+        repeat.append(f"--timezone {quoted(zone)}")
+    in_zone = _default_start(cutoff, zone)
+    if start not in (expected, in_zone):
+        found = "no start" if start is None else f"start {start.isoformat()}"
+        causes = "--cutoff, or --start and --end" if zones else "--cutoff, --timezone, or --start and --end"
+        differences.append(f"{found}, not {expected.isoformat()} ({causes})")
+    if start != in_zone:
+        matching = _cutoff_for(start, zone)
+        repeat.append(f"--cutoff {matching}" if matching else None)
+    horizon, warmup = execution.horizon_days, execution.warmup_days
+    if horizon != horizon_days or warmup != horizon_days:
+        differences.append(f"horizon {horizon} and warm-up {warmup}, not {horizon_days} days (--horizon-days)")
+        repeat.append(f"--horizon-days {horizon}" if horizon == warmup else None)
+    if not differences:
+        return
+    options = [option for option in repeat if option is not None]
+    advice = "Found no options that match it: "
+    if len(options) == len(repeat):
+        # The earlier cutoff can lie outside the interval of this run.
+        interval = "" if start == in_zone else " and the earlier --start and --end"
+        advice = f"Repeat with {' '.join(options)}{interval}, "
+    # Diagnostics are cut after 500 characters, which this keeps to with the longest time zone names.
+    raise RunnerInputError(
+        f"{path.name} does not fit this run: {'; '.join(differences)}. "
+        f"{advice}move the file away for a new one, or pass it with --scenarios."
+    )
+
+
 def _default_scenarios(
     path: Path,
     cutoff: datetime,
@@ -275,7 +337,7 @@ def _default_scenarios(
 ) -> Path:
     _assert_safe_path(path)
     try:
-        local_start = cutoff.astimezone(ZoneInfo(timezone)).replace(tzinfo=None) + timedelta(days=1)
+        local_start = _default_start(cutoff, timezone)
     except (ZoneInfoNotFoundError, ValueError):
         raise RunnerInputError("invalid timezone") from None
     config = {
@@ -304,6 +366,7 @@ def _default_scenarios(
         ],
     }
     if path.exists():
+        _check_default_scenarios(path, cutoff, timezone, horizon_days)
         return path
     path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     return path
@@ -701,7 +764,7 @@ def main(argv: list[str] | None = None) -> int:
         ):
             raise RunnerInputError("output directory must be absent or empty; choose a new --out")
         options.output.mkdir(parents=True, exist_ok=True)
-        if options.scenarios == options.output / "default-scenarios.yaml":
+        if namespace.scenarios is None:
             _default_scenarios(options.scenarios, options.cutoff, options.timezone, options.horizon_days)
         elif not options.scenarios.is_file():
             raise RunnerInputError("scenario file does not exist")
