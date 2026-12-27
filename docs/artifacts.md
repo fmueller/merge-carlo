@@ -397,7 +397,8 @@ Eleven changes show how to apply this:
   `delivery_history_not_requested` if there is no delivery history, and the minimum in `calibration.json`. So new models
   differ from earlier ones of the same dataset and have another content hash, but give the same simulated numbers. An
   older model lacks the field and still loads. Only a scenario that asks for calibrated durations then fails, and says
-  to calibrate again.
+  to calibrate again. If GitHub refused the deployments or trunk checks, the reason says so. These are new reason
+  codes, so the model stays at version 1.
   `duration_seconds: calibrated` is a new allowed value in the scenario file, which stays at version 1. Leave
   `calibrated_pipeline_values` out of `model-card.json` when no scenario asks for it.
 

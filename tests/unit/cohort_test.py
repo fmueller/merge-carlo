@@ -1128,6 +1128,17 @@ def test_a_repeated_group_is_measured_only_if_its_whole_first_attempt_is_known(
     report = inspect_dataset(tmp_path / "data.sqlite")
     queue = cast(dict[str, dict[str, object]], report["merge_queue"])
     assert queue["group_verification"]["maximum_seconds"] == seconds
+    # Only a list that did not arrive leaves a reason, on each check of its run.
+    unread = "permission" if jobs.status_code == 403 else "pagination_cycle" if "Link" in jobs.headers else None
+    assert {row.get("job_list_reason") for row in stored} == {unread}
+    assert all(("job_list_reason" in row) == (unread is not None) for row in stored)
+    assert queue["job_lists"] == {
+        "incomplete": int(unread is not None),
+        "incomplete_reasons": {unread: 1} if unread else {},
+    }
+    stated = f"could not be read for 1 of 1 merge-group commits: {unread} (1). Their verification time is not measured."
+    assert (stated in render_inspection(report)) == (unread is not None)
+    assert ("job lists of merge groups (Actions)" in render_inspection(report)) == (unread == "permission")
     assert b"PRIVATE" not in (tmp_path / "data.sqlite").read_bytes()
     assert "PRIVATE" not in json.dumps(report) + render_inspection(report) + caplog.text
 

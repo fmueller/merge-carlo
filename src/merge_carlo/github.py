@@ -371,7 +371,7 @@ class GitHubTransport:
                             or "RATE_LIMITED" in error_types
                         )
                     )
-                    if rate_limited or status in (500, 502, 503, 504):
+                    if rate_limited or status >= 500:
                         if retries >= self.limits.max_retries:
                             return failed("retry_limit")
                         fallback = (60 if rate_limited else 1) * 2**retries

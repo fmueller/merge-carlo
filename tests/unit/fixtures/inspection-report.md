@@ -35,8 +35,8 @@
 - lifecycle events of pull request 3 (number 13): unavailable
 - pull-request list: page_limit
 - lifecycle events of pull request 1 (number 11): page_limit
-- permission (1): Your GITHUB_TOKEN may not read this. Give it read access to pull requests and issues, then repeat the collection with --resume.
-- unavailable (2): GitHub did not return this. Check that your GITHUB_TOKEN can read pull requests and issues, then repeat the collection with --resume. A pull request deleted meanwhile is then left out.
+- permission (1): GitHub denied access. Your GITHUB_TOKEN may lack read access to pull requests, or an organization policy may block it. Correct this, then repeat the collection with --resume.
+- unavailable (2): GitHub did not return this. Check that your GITHUB_TOKEN can read pull requests, then repeat the collection with --resume. A pull request deleted meanwhile is then left out.
 - page_limit (2): There are more pages than --max-pages allows. Repeat the collection with --resume and a higher --max-pages.
 
 ## Date coverage

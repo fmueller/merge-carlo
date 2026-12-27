@@ -8,11 +8,14 @@ from typing import Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from merge_carlo.attribution import AttributionConfig, resolve_attribution
+from merge_carlo.completeness import stopped_by
 from merge_carlo.simulation.arrivals import TemplateArrival, WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.store import CISource, Status, known_from
 
 Decision = Literal["approved", "changes_requested"]
+# GitHub does not say why it returns nothing, so `unavailable` is never certain to be a refusal.
+Refusal = Literal["authentication", "permission", "unavailable"]
 
 # A review that is still DISMISSED in a view was a decision withdrawn by then, or its
 # original state is not recorded. The second kind may have been only a comment.
@@ -127,6 +130,10 @@ class PipelineHistory:
     unfinished_checks: int = 0
     # Any other result, such as skipped or cancelled, or no known check or valid start.
     unmeasured_checks: int = 0
+    # Why GitHub did not give the deployments, their statuses, and trunk with its checks, if access may be missing.
+    deployment_refusal: Refusal | None = None
+    status_refusal: Refusal | None = None
+    check_refusal: Refusal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -492,6 +499,16 @@ def observe_pipeline(data: Mapping[str, object], cutoff: datetime) -> PipelineHi
 
     analysis_end = _timestamp(cast(dict[str, object], data["manifest"])["analysis_end"])
 
+    def refusal(kind: str, scope: str | None = None, *, explained: bool = False) -> Refusal | None:
+        for row in _rows(data, "collection_status"):
+            if (row["kind"], row.get("scope")) == (kind, scope) and (
+                row["reason"] in ("authentication", "permission")
+                # A part that is not empty shows that the token has access.
+                or (not explained and (row["status"], row["reason"]) == ("unavailable", "unavailable"))
+            ):
+                return cast(Refusal, row["reason"])
+        return None
+
     def status(kind: str, found: object, complete: bool) -> Status:
         if kind not in collected:
             return "not_requested"
@@ -513,6 +530,10 @@ def observe_pipeline(data: Mapping[str, object], cutoff: datetime) -> PipelineHi
     # A later update can return trunk to an old commit, whose checks were not trunk history before the cutoff.
     updates = [row for row in known("trunk_updates") if row["update"] != "branch_deletion"]
     checks, unfinished, unmeasured = _trunk_checks(data, {row["sha"] for row in updates}, cutoff)
+    check_refusal = refusal("trunk_updates")
+    if check_refusal is None and any(row["checks"] != "complete" for row in updates):
+        # Trunk without a workflow run for its pushes has no check either, so only an explained refusal counts.
+        check_refusal = refusal("ci_observations", "trunk", explained=True)
     return PipelineHistory(
         status(
             "deployments",
@@ -547,6 +568,10 @@ def observe_pipeline(data: Mapping[str, object], cutoff: datetime) -> PipelineHi
         checks,
         unfinished,
         unmeasured,
+        refusal("deployments"),
+        # The deployments need the same access, so without an explanation it is not missing.
+        refusal("deployment_statuses", explained=True),
+        check_refusal,
     )
 
 
@@ -592,7 +617,9 @@ def build_features(
     if analysis_start >= analysis_end:
         raise ValueError("invalid projected feature input")
     if _first_statuses(data).get(("pull_requests", None)) != "complete":
-        raise IncompleteCollectionError(f"complete pull-request collection required; {INCOMPLETE_HINT}")
+        raise IncompleteCollectionError(
+            f"complete pull-request collection required; {stopped_by(data, 'pull_requests')}{INCOMPLETE_HINT}"
+        )
 
     readiness_policies = {row.get("readiness_policy") for row in _rows(data, "derived_features")}
     if readiness_policies and readiness_policies != {readiness_policy}:

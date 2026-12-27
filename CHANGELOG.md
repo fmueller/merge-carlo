@@ -176,6 +176,12 @@ Notable user-facing changes are recorded here using
   per line of this message. If you have an incomplete dataset with the reason
   `invalid_payload`, repeat `collect` with `--resume` once. See
   [incomplete collections](docs/cohort-collection.md#when-a-collection-is-incomplete).
+- See which GitHub access is missing. `collect` and `inspect` tell a rejected token from denied access and from
+  data that GitHub does not return, and name the permissions that each affected part needs. `calibrate` and
+  `prepare-validation` say if such a refusal is why they stop or why the model has no pipeline duration. If
+  GitHub refuses the repository itself, `collect` now says what to check. Pull requests, reviews and
+  lifecycle events need only read access to pull requests, not to issues. See
+  [access](docs/cohort-collection.md#access).
 
 ### Changed
 

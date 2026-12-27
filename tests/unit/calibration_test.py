@@ -18,6 +18,7 @@ from merge_carlo.calibration import (
     CalibrationThresholds,
     calibrate_model,
     describe_pipeline,
+    describe_pipeline_access,
     load_assumptions,
     render_model_card,
     write_calibration,
@@ -395,11 +396,11 @@ def test_no_complete_week_names_the_cause_and_the_remedy(
         calibrate_model(empty, load_assumptions(assumptions()), coverage())
 
 
-def deployments(measured: int, **fields: object) -> PipelineHistory:
+def deployments(measured: int, incomplete: int = 0, **fields: object) -> PipelineHistory:
     history = PipelineHistory(
         "partial",
         tuple(timedelta(seconds=60 + index) for index in range(measured)),
-        {"measured": measured, "unfinished": 2, "failed": 5},
+        {"measured": measured, "unfinished": 2, "failed": 5, "incomplete_statuses": incomplete},
         environments=1,
         tasks=1,
     )
@@ -447,7 +448,7 @@ def test_enough_measured_deployments_give_a_duration_and_nothing_else() -> None:
     assert "never active effort" in card and "not a defect" in card
     assert "does not show what caused faster or slower delivery" in card
     assert "- Production deployments known before the cutoff: `partial`" in card
-    assert '`{"failed": 5, "measured": 20, "unfinished": 2}`' in card
+    assert '`{"failed": 5, "incomplete_statuses": 0, "measured": 20, "unfinished": 2}`' in card
     assert describe_pipeline(result.model) == [
         "Pipeline duration: from 20 successful attempts. Deployment history before the cutoff: partial. Attempts "
         "without a result, left out: 2. Other pipeline values must be declared."
@@ -459,6 +460,20 @@ def test_enough_measured_deployments_give_a_duration_and_nothing_else() -> None:
     [
         (PipelineHistory(), "delivery_history_not_requested"),
         (deployments(0, deployment_status="unavailable"), "no_production_deployment"),
+        (
+            deployments(0, deployment_status="unavailable", deployment_refusal="authentication"),
+            "deployment_history_token_rejected",
+        ),
+        (
+            deployments(0, deployment_status="unavailable", deployment_refusal="unavailable"),
+            "deployment_history_not_returned",
+        ),
+        # The refused rest might have been enough ...
+        (deployments(1, deployment_refusal="permission"), "deployment_history_access_denied"),
+        (deployments(18, status_refusal="permission", incomplete=2), "deployment_history_access_denied"),
+        # ... or not. And no status could help without a production deployment.
+        (deployments(18, status_refusal="permission", incomplete=1), "too_few_measured_attempts"),
+        (deployments(0, deployment_status="unavailable", status_refusal="permission"), "no_production_deployment"),
         (deployments(19), "too_few_measured_attempts"),
         (deployments(40, environments=2), "several_production_environments"),
         (deployments(40, tasks=2), "several_deployment_tasks"),
@@ -473,8 +488,10 @@ def test_missing_small_or_mixed_deployments_give_a_reason_and_no_duration(
     assert result.model.pipeline.unavailable["duration_seconds"].reason == reason
     assert f"- `duration_seconds`: `null` (reason: `{reason}`)" in render_model_card(result)
     lines = describe_pipeline(result.model)
-    assert len(lines) == (reason != "delivery_history_not_requested")
-    assert all(line.startswith(f"Pipeline duration: unavailable ({reason}).") for line in lines)
+    refused = reason.startswith("deployment_history_")
+    assert len(lines) == (0 if reason == "delivery_history_not_requested" else 3 if refused else 1)
+    assert all(line.startswith(f"Pipeline duration: unavailable ({reason}).") for line in lines[:1])
+    assert ("deployments (Deployments)" in "".join(lines)) == refused
 
 
 def test_trunk_checks_are_described_per_check_apart_from_the_pipeline() -> None:
@@ -513,3 +530,10 @@ def test_trunk_checks_are_described_per_check_apart_from_the_pipeline() -> None:
     none = calibrated(replace(history, checks=())).model
     assert none.pipeline is not None
     assert none.pipeline.unavailable["trunk_check_elapsed"].reason == "no_measured_trunk_check"
+    for refusal, reason in (("permission", "access_denied"), ("unavailable", "not_returned")):
+        refused = calibrated(replace(history, check_refusal=refusal)).model  # type: ignore[arg-type]
+        assert refused.pipeline is not None
+        assert refused.pipeline.unavailable["trunk_check_elapsed"].reason == f"trunk_checks_{reason}"
+        assert (
+            "trunk updates (Contents), trunk checks (Actions, Checks)" in describe_pipeline_access(refused.pipeline)[0]
+        )

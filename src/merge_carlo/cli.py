@@ -13,11 +13,12 @@ from typer._click.exceptions import ClickException
 from merge_carlo import __version__
 from merge_carlo.artifacts import Evidence, write_experiment
 from merge_carlo.attribution import AttributionConfig
-from merge_carlo.calibration import calibrate_model, describe_pipeline, write_calibration
+from merge_carlo.calibration import calibrate_model, describe_pipeline, describe_pipeline_access, write_calibration
 from merge_carlo.cohort import SourceError, collect_cohort
 from merge_carlo.completeness import (
     ci_summary,
     delivery_summary,
+    describe_access,
     describe_ci,
     describe_delivery,
     describe_incomplete,
@@ -27,12 +28,15 @@ from merge_carlo.completeness import (
     dismissal_counts,
     incomplete_collections,
     queue_summary,
+    refused_access,
+    stopped_by,
 )
 from merge_carlo.configuration import export_schemas, load_quality_signals, load_scenario_config
 from merge_carlo.demo import demo_experiment
+from merge_carlo.experiment import load_model
 from merge_carlo.experiment import report as render_saved_report
 from merge_carlo.experiment import simulate as run_simulation
-from merge_carlo.features import IncompleteCollectionError, build_features
+from merge_carlo.features import INCOMPLETE_HINT, IncompleteCollectionError, build_features
 from merge_carlo.github import GitHubTransport, TransportLimits
 from merge_carlo.holdout import prepare_holdout, read_assumptions, read_coverage, read_human_reviewers
 from merge_carlo.inspection import ExtractionError, InspectionError, SignalsError, read_dataset, write_inspection
@@ -277,19 +281,24 @@ def collect(
     except DatasetVersionError as exc:
         _emit(ctx, f"Cannot collect: {exc}.", 2)
         raise typer.Exit(code=2) from None
-    except (SourceError, OSError):
-        _emit(ctx, "Cannot collect: source or access failure.", 3)
+    except SourceError as exc:
+        _emit(ctx, f"Cannot collect: {exc}.", 3)
+        raise typer.Exit(code=3) from None
+    except OSError:
+        _emit(ctx, "Cannot collect: a local file or directory could not be read or written.", 3)
         raise typer.Exit(code=3) from None
     except ValueError:
         _emit(ctx, "Cannot collect: invalid input, unavailable repository, or inaccessible dataset/workspace.", 2)
         raise typer.Exit(code=2) from None
     incomplete = describe_incomplete(incomplete_collections(data))
     exit_code = 3 if incomplete else 0
+    ci, queue, delivery = ci_summary(data), queue_summary(data), delivery_summary(data)
     for line in [
         *(incomplete or ["Collection complete."]),
-        *describe_ci(ci_summary(data)),
-        *describe_queue(queue_summary(data)),
-        *describe_delivery(delivery_summary(data)),
+        *describe_ci(ci),
+        *describe_queue(queue),
+        *describe_delivery(delivery),
+        *describe_access(refused_access(ci, queue, delivery)),
         *describe_unknown_dismissals(dismissal_counts(data)),
     ]:
         _emit(ctx, line, exit_code, err=False)
@@ -327,14 +336,15 @@ def inspect(
     _emit(ctx, f"Dataset inspection: {out / 'report.md'}")
     _emit(ctx, f"Dataset content hash: {inspected['dataset_content_hash']}")
     incomplete = describe_incomplete(cast(dict[str, object], inspected["incomplete_collections"]))
-    ci = describe_ci(cast(dict[str, object], inspected["ci_checks"]))
-    queue = describe_queue(cast(dict[str, object], inspected["merge_queue"]))
-    delivery = describe_delivery(cast(dict[str, object], inspected["delivery"]))
+    ci, queue, delivery = (
+        cast(dict[str, object], inspected[name]) for name in ("ci_checks", "merge_queue", "delivery")
+    )
     for line in [
         *incomplete,
-        *ci,
-        *queue,
-        *delivery,
+        *describe_ci(ci),
+        *describe_queue(queue),
+        *describe_delivery(delivery),
+        *describe_access(refused_access(ci, queue, delivery)),
         *describe_unknown_dismissals(cast(dict[str, int], inspected["dismissals"])),
         *(describe_quality(cast(dict[str, object], inspected["quality_signals"])) if signals else []),
     ]:
@@ -382,7 +392,20 @@ def calibrate(
             outcome_horizon=timedelta(days=outcome_horizon_days),
             declared_human_reviewers=reviewers,
         )
-        result = calibrate_model(features, assumptions, record)
+        try:
+            result = calibrate_model(features, assumptions, record)
+        except ValueError as exc:
+            rebuilt = features.rebuilt_history
+            # A whole week exists, but no pull request is usable, and some lack their lifecycle events.
+            if (
+                rebuilt
+                and rebuilt.lifecycle_exclusion["incomplete_lifecycle"]
+                and features.week_templates
+                and not features.pull_requests
+                and (cause := stopped_by(data, "lifecycle_events"))
+            ):
+                raise ValueError(f"{exc}; {cause}{INCOMPLETE_HINT}") from None
+            raise
         write_calibration(result, out, overwrite=overwrite)
     except (OSError, ValueError, OverflowError) as exc:
         source_failure = isinstance(exc, InspectionError | StoreError | IncompleteCollectionError)
@@ -393,6 +416,8 @@ def calibrate(
     _emit(ctx, f"Evidence status: {result.model.evidence_status}")
     for flag in result.model.evidence_flags:
         _emit(ctx, f"Evidence flag: {flag}")
+    if refused := stopped_by(data, "reviews", "lifecycle_events"):
+        _emit(ctx, f"Reviews or lifecycle events are incomplete: {refused}{INCOMPLETE_HINT}.")
     for line in [
         *describe_pipeline(result.model),
         *describe_unknown_dismissals(dismissal_counts(data)),
@@ -445,6 +470,7 @@ def prepare_validation(
         f"readiness. Calibration evidence: {record.evidence_status}.",
     )
     for line in [
+        *describe_pipeline_access(load_model(out / "model" / "model.json").model.pipeline),
         *describe_unknown_dismissals(dismissal_counts(data)),
         *describe_missing_reviewers(data, reviewers),
     ]:

@@ -79,6 +79,57 @@ failed child collection cannot become empty complete history. Exit codes are
 0 for complete core collections, 3 for incomplete core data or a source or access
 failure, and 2 for invalid input. Missing [CI checks](#ci-checks), [merge queue
 history](#merge-queue-history) and [delivery history](#delivery-history) do not change the code.
+If GitHub refuses the repository itself, `collect` exits 3, stores nothing, and says whether the
+token was rejected, access was denied, or the repository was [not found](#access).
+
+## Access
+
+A public repository can be read without a token, except for the [merge queue
+history](#merge-queue-history). For a private one, a [fine-grained
+token](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
+needs read access to:
+
+| Data | Repository permissions of a fine-grained token |
+| --- | --- |
+| Repository | Metadata, which every fine-grained token has |
+| Pull requests, reviews, lifecycle events | Pull requests |
+| CI checks | Checks, Commit statuses |
+| Merge queue events | Merge queues, Pull requests |
+| Merge queue settings | Merge queues |
+| Merge-group checks | Actions, Checks |
+| Job lists of merge groups | Actions |
+| Deployments, deployment statuses | Deployments |
+| Trunk updates | Contents |
+| Trunk checks | Actions, Checks |
+
+A classic token needs the `repo` scope for all of them.
+
+- **A fine-grained personal token cannot have Checks.** GitHub lists the Checks API among [what these
+  tokens do not
+  support](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations).
+  For the checks of a private repository, use a classic token or a token of a GitHub App.
+- GitHub does not document which permission each field of its GraphQL API needs. The rows for merge
+  queue events and settings name the permissions that cover this data by their name.
+- The permissions come from GitHub's documentation, read on 2026-12-27, and were not checked against
+  live GitHub.
+
+If GitHub refuses a part, `collect` and `inspect` explain each cause once and name the access of the
+parts it affects:
+
+- `authentication`: GitHub rejected the token, or the part needs a token and none is set. For merge
+  queue events and settings, GitHub can also answer this way if the token of a GitHub App [lacks a
+  permission](github-transport.md#graphql-queries).
+- `permission`: GitHub denied access. The token may lack a permission, or a policy of the
+  organization may block it. GitHub does not say which.
+- `unavailable`: GitHub returned nothing or answered "not found". It does so [for private data that a
+  token may not
+  see](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#404-not-found-for-an-existing-resource),
+  but also if there is no such data or it was deleted. The advice is left out if another answer shows
+  that the token has the access. CI checks need two permissions, so for them only a pull request with
+  a complete answer shows it.
+
+A rate limit, a server error or a broken connection has a [reason of its
+own](#when-a-collection-is-incomplete) and is never reported as missing access.
 
 A first extraction writes an incomplete manifest before enumerating PRs. Final
 replacement is transactional; an interruption before it preserves that partial marker or
@@ -133,11 +184,9 @@ code is 0, and a message says how many pull requests are affected and why:
 Only `complete` collections reach the [CI
 observations](feature-builder.md#ci-observations) of the feature builder.
 
-For a private repository, check runs need a token with read access to checks, or a classic
-token with the `repo` scope. Commit statuses need read access to commit statuses. A token
-can have one without the other, and a fine-grained personal token may not offer access to
-checks. To add checks later, use a token with the missing access and repeat the command
-with `--resume --ci-checks`.
+Check runs and commit statuses need [different access](#access), and a token can have one
+without the other. To add checks later, use a token with the missing access and repeat the
+command with `--resume --ci-checks`.
 
 What the stored checks can and cannot show:
 
@@ -177,9 +226,8 @@ uv run merge-carlo collect --repo OWNER/REPO \
 This needs a token, also for a public repository, because GitHub documents the history of queue
 events only in GraphQL, which requires one. It takes one request for the settings, one per pull
 request, and two per commit at which a pull request left the queue, or more for long lists. Each
-[repeated workflow run](#repeated-workflow-runs) of a merge group takes one more. For a private
-repository, the token needs read access to pull requests, merge queues, Actions and checks, or
-the classic `repo` scope. A fine-grained personal token may not offer access to checks.
+[repeated workflow run](#repeated-workflow-runs) of a merge group takes one more. A private
+repository also needs the [access of each part](#access).
 
 Like CI checks, this data is optional and comes last. A denied request leaves the rest of the
 dataset complete and the exit code at 0. `--resume` replaces the whole dataset, so repeat
@@ -241,9 +289,9 @@ stays unknown if
 - the check has no job, for example because a workflow created the check itself;
 - two jobs name the check, or its job has no valid attempt, belongs to another run or commit, or names
   a check run of another repository, which includes the new name of a renamed one; or
-- GitHub denied the list of jobs, or it broke off. The stored checks and their completeness stay as
-  they are, except that a list with your token in it makes the group checks `partial`, so that you
-  are told to revoke the token.
+- GitHub denied the list of jobs, or it broke off. `inspect` then says for how many merge-group
+  commits, and why. The stored checks and their completeness stay as they are, except that a list
+  with your token in it makes the group checks `partial`, so that you are told to revoke the token.
 
 `inspect` then measures the group from the first attempts of all its workflow runs. Later attempts
 and the pause before them never count. If one first attempt is not fully known, the group is not
@@ -315,10 +363,7 @@ pages can exceed the limit. Each deployment or update that was left out says `no
 the collection is never `complete`. An attempt before the interval is not stored, so no record
 says `not_requested` for it. If it is left out, the answer of its repeat is unknown.
 
-**Access.** For a private repository, a [fine-grained
-token](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
-needs read access to deployments, contents (for the updates of trunk) and Actions, and access to
-checks, which a fine-grained personal token may not offer. A classic token needs the `repo` scope.
+A private repository needs the [access of each part](#access).
 
 What is stored, each with its own completeness:
 
@@ -432,7 +477,9 @@ pull requests that the dataset already holds.
 | `credential_in_response` | An answer contained your token | Revoke the token, set a new one, then use `--resume` |
 | `invalid_record` | merge-carlo cannot read a record | A new attempt gets the same record. Report the kind and reason. |
 | `unsupported_encoding`, `unsafe_url`, `pagination_cycle` | merge-carlo refused the answer | A new attempt is unlikely to help. Report the kind and reason. |
-| `authentication`, `permission`, `unavailable` | The token is invalid, lacks access, or GitHub did not return the data | Correct the token or its access to pull requests and issues, then use `--resume` |
+| `authentication` | GitHub rejected the token | Set a valid token, then use `--resume` |
+| `permission` | GitHub denied access. The token may lack it, or an organization policy may block it. | Correct the [access](#access) to pull requests, then use `--resume` |
+| `unavailable` | GitHub did not return the data. It may be gone, or the token may lack access. | Check the [access](#access) to pull requests, then use `--resume` |
 | `page_limit`, `request_limit`, `record_limit`, `payload_limit` | Your limit was reached | Use `--resume` with a higher `--max-pages`, `--max-requests`, `--max-records` or `--max-payload-bytes` |
 | `invalid_payload` | An answer had an unexpected form, or an earlier version rejected a record | Use `--resume` once. If the reason returns, further attempts are unlikely to help. |
 | `wait_limit` | GitHub asked for a wait of more than an hour | Use `--resume` after that time |

@@ -34,7 +34,7 @@ from merge_carlo.calibration import (
     write_calibration,
 )
 from merge_carlo.cohort import SourceError, collect_cohort
-from merge_carlo.completeness import describe_unknown_dismissals, dismissal_counts
+from merge_carlo.completeness import describe_unknown_dismissals, dismissal_counts, stopped_by
 from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
 from merge_carlo.github import GitHubTransport, TransportLimits
@@ -477,7 +477,7 @@ def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) 
             "collection",
             RunnerInputError(
                 "source collection incomplete; calibration and simulation were not run. "
-                "inspection/report.md names what is missing and what to do"
+                f"{stopped_by(data)}inspection/report.md names what is missing and what to do"
             ),
             dataset=dataset_path,
             inspection=inspection_dir / "report.md",

@@ -14,6 +14,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from merge_carlo.completeness import (
     ci_summary,
     delivery_summary,
+    describe_access,
     describe_ci,
     describe_delivery,
     describe_incomplete,
@@ -21,6 +22,7 @@ from merge_carlo.completeness import (
     dismissal_counts,
     incomplete_collections,
     queue_summary,
+    refused_access,
 )
 from merge_carlo.quality import QualitySignals, quality_summary, render_quality
 from merge_carlo.store import (
@@ -186,6 +188,7 @@ class _StoredCI(_StoredModel):
     scope: CIScope | None = None
     attempt: Identifier | None = None
     first_attempt_complete: Annotated[bool, Field(strict=True)] | None = None
+    job_list_reason: Reason | None = None
     created_at: AwareDatetime | None = None
     observed_at: AwareDatetime | None = None
     check: _StoredCheck | None = None
@@ -619,6 +622,11 @@ def render_inspection(report: dict[str, object]) -> str:
     delivery_lines = describe_delivery(cast(dict[str, object], report["delivery"]))
     if delivery_lines:
         lines.extend(["", "## Delivery history", "", *(f"- {line}" for line in delivery_lines)])
+    access_lines = describe_access(
+        refused_access(*(cast(dict[str, object], report[name]) for name in ("ci_checks", "merge_queue", "delivery")))
+    )
+    if access_lines:
+        lines.extend(["", "## Access to optional data", "", *(f"- {line}" for line in access_lines)])
     dismissals = cast(dict[str, int], report["dismissals"])
     if dismissals["stored"]:
         lines.extend(

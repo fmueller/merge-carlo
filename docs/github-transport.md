@@ -63,6 +63,8 @@ differences:
 - An answer with the status 200 can hold `errors`. It is never `complete`: records that came
   with it are kept as `partial`. A denied field gives the reason `permission`, any other error
   `unavailable`. A rate-limit error is retried like a `429`.
+- GitHub [documents](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app#choosing-permissions-for-graphql-api-access)
+  a `401` for a GitHub App that lacks a permission. So `authentication` can also mean that here.
 - An unexpected form gives `invalid_payload`. A `null` queue is a complete answer without
   records.
 
@@ -85,8 +87,8 @@ identity`) to avoid decompression before the byte budget can be checked.
 Timeouts bound individual I/O operations, not total extraction wall time.
 
 Authentication (`401`), permission (`403` without rate-limit evidence), and
-inaccessibility (`404`) are not retried. `429`, rate-limited `403`, and
-500/502/503/504 are retried, as are connection-level transport failures: a
+inaccessibility (`404`) are not retried. `429`, rate-limited `403`, and every
+server error (`500` and above) are retried, as are connection-level transport failures: a
 connection that fails or times out before the answer, or while its body arrives.
 If they keep failing, the reason is `network_error`. Nothing of a body that broke
 off is parsed or stored. Its rate-limit headers still count, and a `403` that broke

@@ -728,6 +728,39 @@ def test_the_history_before_the_cutoff_keeps_its_collection_status(
         assert observe_pipeline(later, end + timedelta(seconds=1)).deployment_status == "partial"
 
 
+@pytest.mark.parametrize(
+    ("status", "reason", "expected"),
+    [
+        ("unavailable", "permission", "permission"),
+        ("partial", "authentication", "authentication"),
+        ("unavailable", "unavailable", "unavailable"),
+        # GitHub deletes old statuses, for example, so access is not missing.
+        ("partial", "unavailable", None),
+        ("unavailable", "network_error", None),
+        ("complete", None, None),
+    ],
+)
+def test_only_refused_or_unexplained_history_counts_as_possibly_missing_access(
+    status: str, reason: str | None, expected: str | None
+) -> None:
+    def refusals(kind: str, scope: str | None = None) -> tuple[str | None, ...]:
+        data = delivery()
+        rows = [row for row in cast(list[dict[str, object]], data["collection_status"]) if row["kind"] != kind]
+        affected = {"kind": kind, "pr_id": None, "scope": scope, "status": status, "reason": reason}
+        data["collection_status"] = [*rows, affected]
+        created = {"created_at": "2026-01-06T00:00:00Z", "observed_at": CUTOFF.isoformat()}
+        data["trunk_updates"] = [{"update": "push", "sha": "a", "checks": "partial", **created}]
+        history = observe_pipeline(data, CUTOFF)
+        return history.deployment_refusal, history.status_refusal, history.check_refusal
+
+    assert refusals("deployments") == (expected, None, None)
+    assert refusals("trunk_updates") == (None, None, expected)
+    # The deployments need the same access and were returned. Trunk without a workflow run has no check either.
+    stated = None if expected == "unavailable" else expected
+    assert refusals("deployment_statuses") == (None, stated, None)
+    assert refusals("ci_observations", "trunk") == (None, None, stated)
+
+
 def test_trunk_checks_are_told_apart_by_code_and_never_join_the_deployments() -> None:
     assert observe_pipeline(fixture(), CUTOFF).check_status == "not_requested"
     data = delivery()
@@ -791,6 +824,20 @@ def test_trunk_checks_are_told_apart_by_code_and_never_join_the_deployments() ->
     ]
     assert (history.unfinished_checks, history.unmeasured_checks) == (2, 6)
     assert history.elapsed == () and history.deployment_status == "unavailable"
+    # The token can expire after the checks of the first commits.
+    refused = {
+        "kind": "ci_observations",
+        "pr_id": None,
+        "scope": "trunk",
+        "status": "partial",
+        "reason": "authentication",
+    }
+    refused_later = {**data, "collection_status": [*cast(list[object], data["collection_status"]), refused]}
+    # Only the checks of an update after the cutoff are missing.
+    assert observe_pipeline(refused_later, CUTOFF).check_refusal is None
+    updates[0]["checks"] = "partial"
+    assert observe_pipeline(refused_later, CUTOFF).check_refusal == "authentication"
+    updates[0]["checks"] = "complete"
     assert history.check_status == "complete"
     updates[0]["checks"] = "unavailable"
     assert observe_pipeline(data, CUTOFF).check_status == "partial"

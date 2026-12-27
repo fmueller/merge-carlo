@@ -1,7 +1,7 @@
 """Say what a collected dataset is missing, and what its user can do about it."""
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from statistics import median
 from typing import Literal, cast
@@ -54,11 +54,11 @@ _ADVICE: dict[Reason, str] = {
     "invalid_validator": _REFUSED,
     "authentication": "GitHub rejected your GITHUB_TOKEN. Set a valid one, then repeat the collection with --resume.",
     "permission": (
-        "Your GITHUB_TOKEN may not read this. Give it read access to pull requests and issues, "
-        "then repeat the collection with --resume."
+        "GitHub denied access. Your GITHUB_TOKEN may lack read access to pull requests, or an organization policy may "
+        "block it. Correct this, then repeat the collection with --resume."
     ),
     "unavailable": (
-        "GitHub did not return this. Check that your GITHUB_TOKEN can read pull requests and issues, "
+        "GitHub did not return this. Check that your GITHUB_TOKEN can read pull requests, "
         "then repeat the collection with --resume. A pull request deleted meanwhile is then left out."
     ),
     "page_limit": _raise_limit("There are more pages", "--max-pages"),
@@ -78,6 +78,97 @@ _ADVICE: dict[Reason, str] = {
     "not_stated": "GitHub does not state this, so a new attempt does not help.",
 }
 _RANK = {reason: rank for rank, reason in enumerate(_ADVICE)}
+
+# Why the first request failed. Nothing was collected, so there is nothing to resume.
+_REPOSITORY_FAILURES: dict[str, str] = {
+    "authentication": (
+        "GitHub rejected your GITHUB_TOKEN. It may be mistyped, expired or revoked. Set a valid one, then repeat the "
+        "command"
+    ),
+    "permission": (
+        "GitHub denied access to the repository. GITHUB_TOKEN may be missing or lack access to it, or an organization "
+        "policy may block it. Correct this, then repeat the command"
+    ),
+    "unavailable": (
+        "GitHub did not return the repository. Check its name, and --api-version if you set it. It may not exist, or "
+        "it may be private and not visible to you. A private one needs a GITHUB_TOKEN with access to it"
+    ),
+    "credential_in_response": (
+        "a response contained your GITHUB_TOKEN and was discarded. Revoke the token, set a new one, then repeat the "
+        "command"
+    ),
+    "wait_limit": (
+        "GitHub asked for a wait of more than an hour because of a rate limit. Repeat the command after that time"
+    ),
+    "retry_limit": (
+        "GitHub kept refusing because of a rate limit or a server error. Wait a few minutes, then repeat the command"
+    ),
+    "network_error": "the connection to GitHub failed. Check it, then repeat the command",
+}
+# Why a command stops that needs complete core collections. GitHub does not explain the last one.
+_REFUSED_CORE = {
+    "authentication": "GitHub rejected the GITHUB_TOKEN of that collection",
+    "permission": "GitHub denied access to some of this data, which needs read access to pull requests",
+    "unavailable": (
+        "GitHub did not return some of this data, possibly because the GITHUB_TOKEN lacked read access to pull requests"
+    ),
+}
+# The repository permissions that each optional part needs, as GitHub names them for fine-grained tokens.
+_ACCESS = {
+    "CI checks": ("Checks", "Commit statuses"),
+    "merge queue events": ("Merge queues", "Pull requests"),
+    "merge queue settings": ("Merge queues",),
+    "merge-group checks": ("Actions", "Checks"),
+    "job lists of merge groups": ("Actions",),
+    "deployments": ("Deployments",),
+    "deployment statuses": ("Deployments",),
+    "trunk updates": ("Contents",),
+    "trunk checks": ("Actions", "Checks"),
+}
+_REFUSED_OPTIONAL = {
+    "authentication": "GITHUB_TOKEN is not set, or GitHub rejected it. Set a valid token if you want this data.",
+    "permission": (
+        "GitHub denied access. Your GITHUB_TOKEN may lack a permission, or an organization policy may block it."
+    ),
+    "unavailable": (
+        "GitHub returned nothing or did not find it. That can be normal, for example if there is no such data or "
+        "GitHub deleted it. If you expect data, your GITHUB_TOKEN may lack access."
+    ),
+}
+
+
+def describe_repository_failure(reason: str | None) -> str:
+    """Say why the repository itself could not be read. Only a refusal is blamed on the token."""
+    return _REPOSITORY_FAILURES.get(
+        reason or "", f"merge-carlo could not read GitHub's answer about the repository ({reason or _NO_REASON})"
+    )
+
+
+def stopped_by(data: Mapping[str, object], *kinds: Kind) -> str:
+    """Name each refusal of the core collections, or of those of `kinds`, as a prefix, or nothing without one."""
+    found = {row["reason"] for row in _rows(data, "collection_status") if row["kind"] in (kinds or _KINDS)}
+    return "".join(f"{text}; " for reason, text in _REFUSED_CORE.items() if reason in found)
+
+
+def describe_access(refused: Mapping[str, Collection[str]]) -> list[str]:
+    """Explain each refusal once and name the access that its parts need. `refused` holds the parts by reason."""
+    lines = []
+    listed: set[str] = set()
+    for reason, text in _REFUSED_OPTIONAL.items():
+        parts = [part for part in _ACCESS if part in refused.get(reason, ())]
+        if parts:
+            listed.update(parts)
+            named = ", ".join(f"{part} ({', '.join(_ACCESS[part])})" for part in parts)
+            lines.append(f"{reason}: {text} Read access needed for a private repository: {named}.")
+    if lines:
+        tokens = "A fine-grained token needs the permissions in brackets, a classic token the repo scope."
+        if any("Checks" in _ACCESS[part] for part in listed):
+            tokens += (
+                " A fine-grained personal token cannot have Checks, so use a classic token or a GitHub App token for "
+                "them."
+            )
+        lines.append(tokens)
+    return lines
 
 
 def reason_to_keep(reasons: list[Reason]) -> Reason | None:
@@ -217,6 +308,16 @@ def _group_seconds(data: Mapping[str, object], complete: set[object]) -> dict[st
     }
 
 
+def _unread_job_lists(data: Mapping[str, object]) -> dict[str, object]:
+    """Count the merge-group commits with a repeated workflow run whose list of jobs did not fully arrive."""
+    reasons: dict[object, list[Reason]] = {}
+    for row in _rows(data, "ci_observations"):
+        if row.get("job_list_reason"):
+            reasons.setdefault(row["head_sha"], []).append(cast(Reason, row["job_list_reason"]))
+    counts = Counter(cast(str, reason_to_keep(found)) for found in reasons.values())
+    return {"incomplete": counts.total(), "incomplete_reasons": dict(sorted(counts.items()))}
+
+
 def queue_summary(data: Mapping[str, object]) -> dict[str, object]:
     """Describe the stored merge queue history. Without any event it is unavailable, never "no queue"."""
     events = cast(list[dict[str, object]], data.get("merge_queue_events", []))
@@ -235,6 +336,7 @@ def queue_summary(data: Mapping[str, object]) -> dict[str, object]:
         "settings": {**settings, "snapshot": configurations[0] if configurations else None},
         "group_checks": checks,
         "group_verification": _group_seconds(data, {row["pr_id"] for row in groups if row["status"] == "complete"}),
+        "job_lists": _unread_job_lists(data),
     }
 
 
@@ -275,6 +377,14 @@ def describe_queue(summary: Mapping[str, object]) -> list[str]:
                 f"Optional {name} could not be fully read for {counts['incomplete']} of {counts['requested']} pull "
                 f"requests: {named}. This does not affect the other collections."
             )
+    jobs = cast(dict[str, object], summary["job_lists"])
+    if jobs["incomplete"]:
+        reasons = cast(dict[str, int], jobs["incomplete_reasons"])
+        named = ", ".join(f"{reason} ({count})" for reason, count in reasons.items())
+        lines.append(
+            f"The list of jobs of a repeated workflow run could not be read for {jobs['incomplete']} of "
+            f"{groups['commits']} merge-group commits: {named}. Their verification time is not measured."
+        )
     if any(
         "credential_in_response" in cast(dict[str, int], part["incomplete_reasons"])
         for part in (history, settings, checks)
@@ -356,7 +466,12 @@ def describe_delivery(summary: Mapping[str, object]) -> list[str]:
         return []
     deployments, direct = (cast(dict[str, object], summary[name]) for name in ("deployments", "direct_mainline"))
     lines = []
-    if deployments["status"] == "unavailable":
+    if collections["deployments"]["status"] == "unavailable":
+        lines.append(
+            "Production deployment history: unavailable. GitHub returned no deployment "
+            f"({collections['deployments']['reason'] or _NO_REASON}). This does not show that there is no pipeline."
+        )
+    elif deployments["status"] == "unavailable":
         lines.append(
             f"Production deployment history: unavailable. Deployments stored: {deployments['stored']}, none to an "
             "environment declared with --production-environment. This does not show that there is no pipeline."
@@ -381,6 +496,58 @@ def describe_delivery(summary: Mapping[str, object]) -> list[str]:
     if "credential_in_response" in incomplete.values():
         lines.append(_LEAKED)
     return lines
+
+
+def refused_access(
+    ci: Mapping[str, object], queue: Mapping[str, object], delivery: Mapping[str, object]
+) -> dict[str, set[str]]:
+    """Group the optional parts by the refusal that affects them, from the three summaries.
+
+    `unavailable` can also mean that there is no data. It is left out if another answer shows that
+    the token has the access. For CI checks, which need two permissions, only a complete one does.
+    """
+    refused: dict[str, set[str]] = {}
+
+    def add(part: str, reasons: Collection[object], answered: bool) -> None:
+        for reason in reasons:
+            if reason in _REFUSED_OPTIONAL and not (reason == "unavailable" and answered):
+                refused.setdefault(reason, set()).add(part)
+
+    history, settings, checks, groups, jobs = (
+        cast(dict[str, object], queue[name])
+        for name in ("history", "settings", "group_checks", "group_verification", "job_lists")
+    )
+    events_answered = history["status"] != "unavailable" or history["incomplete"] != history["requested"]
+    # Only the removal of an entry names a commit whose checks are requested.
+    no_group = events_answered and not queue["merged"] and not queue["ejected"]
+    for part, counts, answered in (
+        ("CI checks", ci, ci["incomplete"] != ci["requested"]),
+        ("merge queue events", history, events_answered),
+        ("merge queue settings", settings, settings["snapshot"] is not None),
+        ("merge-group checks", checks, bool(groups["commits"]) or no_group),
+        # The list of runs, which needs the same access, was read before.
+        ("job lists of merge groups", jobs, True),
+    ):
+        add(part, cast(dict[str, int], counts["incomplete_reasons"]), answered)
+    collections = cast(dict[str, dict[str, object] | None], delivery["collections"])
+    updates = collections["trunk_updates"]
+    # Likewise, only an update that leaves a commit has checks to request.
+    no_commit = (
+        updates is not None
+        and updates["status"] != "unavailable"
+        and not set(cast(dict[str, int], delivery["trunk_updates"])) - {"branch_deletion"}
+    )
+    # The deployments need the same access as their statuses.
+    deployments_read = (collections["deployments"] or {}).get("status") != "unavailable"
+    for name, row in collections.items():
+        if row:
+            answered = (
+                row["status"] != "unavailable"
+                or (name == "trunk_checks" and no_commit)
+                or (name == "deployment_statuses" and deployments_read)
+            )
+            add(name.replace("_", " "), [row["reason"]], answered)
+    return refused
 
 
 def describe_ci(summary: Mapping[str, object]) -> list[str]:

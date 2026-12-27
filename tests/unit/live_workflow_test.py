@@ -289,7 +289,10 @@ def test_resume_after_an_incomplete_collection_replaces_its_inspection(
 
     assert workflow.main(arguments) == 3
     assert unknown in capsys.readouterr().out
-    assert "inspection/report.md names what is missing and what to do" in (output / "summary.md").read_text()
+    blocked = (output / "summary.md").read_text()
+    assert (
+        "possibly because the GITHUB_TOKEN lacked read access to pull requests; inspection/report.md names" in blocked
+    )
     inspection = output / "example__repo/inspection/report.md"
     assert "reviews of pull request 1001 (number 11): unavailable" in inspection.read_text()
 
@@ -454,6 +457,7 @@ def test_resume_that_cannot_collect_keeps_the_earlier_run_and_says_so(finished: 
     code, repository = finished.resume()
 
     assert (code, repository["stage"]) == (3, "collection")
+    assert repository["error"].startswith("GitHub did not return the repository. ")
     assert "The dataset was not replaced" in repository["error"]
     kept = {name: content for name, content in finished.earlier.items() if "/" in name}
     assert kept.items() <= finished.files().items()

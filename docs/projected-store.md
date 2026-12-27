@@ -97,6 +97,7 @@ A CI record is one check run or one commit status, never a summary of a commit:
 | `head_sha` | The commit the check belongs to |
 | `attempt` | A positive number, or null for unknown. `collect` stores 1 for a check of a merge group or of trunk whose workflow run was never repeated. For a repeated run of a merge group it stores [the attempt of the job](cohort-collection.md#repeated-workflow-runs). Any other attempt is null. |
 | `first_attempt_complete` | Only on checks of a merge group whose workflow run was repeated, or states no attempt: true if [the jobs of the run show](cohort-collection.md#repeated-workflow-runs) that every check of its first attempt is stored, else false. Any other record lacks the field, so older datasets keep their content hash. |
+| `job_list_reason` | Only on checks of a merge group whose workflow run was repeated and whose list of jobs did not fully arrive: the reason. The status of the collection does not change, except for a list with your token in it. Any other record lacks the field, so older datasets keep their content hash. |
 | `status`, `conclusion` | As GitHub states them for a check run. For a status, `pending` has no conclusion; `success`, `failure` and `error` are the conclusion of a `completed` one. |
 | `started_at`, `completed_at` | Check runs only |
 | `created_at` | Commit statuses only: when the status was reported |
@@ -120,8 +121,8 @@ Batch("ci_observations", trunk_checks, scope="trunk")
 The exported status then has a `scope`. A batch without one covers head checks, and its
 status is exported without the field, as before.
 
-The field `first_attempt_complete` does not raise the schema version, which counts changes of the
-tables. Earlier development versions cannot read a dataset with it.
+The fields `first_attempt_complete` and `job_list_reason` do not raise the schema version, which counts
+changes of the tables. Earlier development versions cannot read a dataset with them.
 
 A record without `source` has the shape of earlier versions. It still needs a `pr_id`, is
 stored without the new fields, and keeps its content hash. A record with a `source` but

@@ -53,6 +53,7 @@ dependencies:
     - T-131-honor-rate-limit-after-last-retry
     - T-132-refuse-stale-default-scenarios
     - T-133-say-which-permission-is-missing
+    - T-134-say-when-the-token-is-malformed
 updated_at: "2026-12-23T20:29:44Z"
 ---
 

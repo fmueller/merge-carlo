@@ -58,7 +58,9 @@ Each repository directory contains:
 
 `summary.md` and `summary.json` link these artifacts. Partial or unavailable
 pull-request, review, or lifecycle collections stop that repository before
-feature construction and calibration; no successful report is fabricated.
+feature construction and calibration; no successful report is fabricated. The error in both files
+says if GitHub rejected the token, denied [access](cohort-collection.md#access) or did not return the
+data. The script does not request CI checks, merge queue history or delivery history.
 `inspection/report.md` then names what is missing and [what you can
 do](cohort-collection.md#when-a-collection-is-incomplete). Where that is a new attempt,
 repeat the script with [`--resume`](#what---resume-replaces). The script prints how many

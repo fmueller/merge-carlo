@@ -28,7 +28,7 @@ def _respond(request: httpx.Request) -> httpx.Response:
     """One ready PR a day, reviewed after a day and merged after two, forever."""
     path = request.url.path
     if path == "/repos/example/repo":
-        return httpx.Response(200, json={"id": 91})
+        return httpx.Response(200, json={"id": 91, "default_branch": "main"})
     if path.endswith("/pulls"):
         if request.url.params["state"] == "open":
             return httpx.Response(200, json=[])
@@ -51,6 +51,8 @@ def _respond(request: httpx.Request) -> httpx.Response:
                 }
             )
         return httpx.Response(200, json=rows)
+    if path.endswith(("/deployments", "/activity")):
+        return httpx.Response(403)
     number = int(path.split("/")[-2])
     created = START + timedelta(days=number - 1, hours=9)
     if path.endswith("/reviews"):
@@ -112,6 +114,7 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
     code, output = run(
         "collect", "--repo", "example/repo", "--start", START.isoformat(), "--end", END.isoformat(),
         "--out", tmp_path / "data", "--workspace", key, "--attribution-config", tmp_path / "attribution.yaml",
+        "--delivery-history",
     )  # fmt: skip
     assert code == 0, output
     (tmp_path / "reviewers.json").write_text(
@@ -128,6 +131,8 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
     assert "56 held-out arrivals; 0 excluded for unknown readiness" in output
     assert "Dismissals with an unknown original state or review ID: 1." in output
     assert "Declared human reviewers" not in output
+    # The prepared model can be simulated too, so its missing pipeline values are explained.
+    assert "permission: GitHub denied access." in output and "deployments (Deployments)" in output
     # 49 of the 56 fitted pull requests have seven-day follow-up, and the decision of one is unknown.
     assert json.loads((prepared / "model/calibration.json").read_text())["substantive_decisions"] == 48
     assert b"PRIVATE" not in (tmp_path / "data/dataset.sqlite").read_bytes()

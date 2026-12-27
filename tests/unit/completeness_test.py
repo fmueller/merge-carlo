@@ -8,16 +8,20 @@ import pytest
 from merge_carlo.completeness import (
     ci_summary,
     delivery_summary,
+    describe_access,
     describe_ci,
     describe_delivery,
     describe_incomplete,
     describe_missing_reviewers,
     describe_queue,
+    describe_repository_failure,
     describe_unknown_dismissals,
     dismissal_counts,
     incomplete_collections,
     queue_summary,
     reason_to_keep,
+    refused_access,
+    stopped_by,
 )
 from merge_carlo.store import Reason
 
@@ -68,6 +72,85 @@ def test_resume_is_advised_only_where_a_new_attempt_can_help() -> None:
         options = {word.strip(".,") for word in advice.split() if word.startswith("--")} - {"--resume"}
         assert options == ({change} if change and change.startswith("--") else set())
         assert ("GITHUB_TOKEN" in advice) == (change == "GITHUB_TOKEN")
+
+
+def test_only_a_refusal_of_the_repository_is_blamed_on_the_token() -> None:
+    for reason in get_args(Reason):
+        message = describe_repository_failure(reason)
+        refused = reason in {"authentication", "permission", "unavailable", "credential_in_response"}
+        assert ("GITHUB_TOKEN" in message) == refused, message
+        # Nothing was collected that could be resumed, and the live script keeps 500 characters.
+        assert "--resume" not in message and len(message) < 350
+    assert "rate limit" in describe_repository_failure("retry_limit")
+    assert "connection" in describe_repository_failure("network_error")
+
+
+def test_a_command_that_stops_names_a_refusal_only_of_what_it_needs() -> None:
+    data = dataset(
+        ("reviews", 1001, "permission"), ("reviews", 1002, "permission"), ("pull_requests", None, "page_limit")
+    )
+    assert stopped_by(data, "pull_requests") == ""
+    assert stopped_by(data) == "GitHub denied access to some of this data, which needs read access to pull requests; "
+    assert "rejected the GITHUB_TOKEN" in stopped_by(dataset(("reviews", 1001, "authentication")))
+    # Not certain, because GitHub does not say why.
+    assert "possibly because" in stopped_by(dataset(("reviews", 1001, "unavailable")))
+    assert stopped_by(dataset(("ci_observations", 1001, "permission"))) == ""
+
+
+def test_an_unexplained_gap_mentions_access_only_if_nothing_shows_that_the_token_has_it() -> None:
+    def advice(
+        *statuses: tuple[str, str | None, str, str | None],
+        checks: int = 0,
+        events: int = 0,
+        updates: int = 0,
+        deletions: int = 0,
+    ) -> list[str]:
+        data = dataset()
+        data["collection_status"] = [
+            {"kind": kind, "pr_id": number, "scope": scope, "status": status, "reason": reason}
+            for number, (kind, scope, status, reason) in enumerate(statuses, 1001)
+        ]
+        data["ci_observations"] = [group_check(number, "a", 1, 2) for number in range(checks)]
+        data["merge_queue_events"] = [{"event": "added_to_merge_queue", "reason": None}] * events
+        data["trunk_updates"] = [{"update": "pr_merge"}] * updates + [{"update": "branch_deletion"}] * deletions
+        return describe_access(refused_access(ci_summary(data), queue_summary(data), delivery_summary(data)))
+
+    for kind in ("ci_observations", "merge_queue_events", "trunk_updates"):
+        (cause, _) = advice((kind, None, "unavailable", "unavailable"))
+        assert cause.startswith("unavailable: ") and "can be normal" in cause
+    # GitHub answered with some of this data. It deletes old statuses, for example.
+    for kind in ("deployment_statuses", "trunk_updates"):
+        assert advice((kind, None, "partial", "unavailable")) == []
+        assert advice((kind, None, "partial", "permission"))[0].startswith("permission: ")
+    assert (
+        advice(("ci_observations", None, "unavailable", "unavailable"), ("ci_observations", None, "complete", None))
+        == []
+    )
+    group = ("ci_observations", "merge_group", "partial", "unavailable")
+    assert "merge-group checks (Actions, Checks)" in advice(group)[0]
+    assert advice(group, checks=1) == []
+    events = ("merge_queue_events", None, "partial", "unavailable")
+    assert advice(events, events=1) == []
+    # Nothing left the queue, so no check of a group was requested.
+    assert advice(events, group, events=1) == []
+    assert advice(("merge_queue_events", None, "complete", None), (*events[:2], "unavailable", "unavailable")) == []
+    # Without an update in the interval no check of trunk was requested.
+    trunk = (
+        ("trunk_updates", None, "partial", "unavailable"),
+        ("ci_observations", "trunk", "unavailable", "unavailable"),
+    )
+    assert advice(*trunk) == []
+    assert advice(*trunk, deletions=1) == []
+    assert "(Contents)" not in advice(*trunk, updates=1)[0] and "trunk checks" in advice(*trunk, updates=1)[0]
+    # The list of deployments needs the same access as their statuses.
+    statuses = ("deployment_statuses", None, "unavailable", "unavailable")
+    assert advice(("deployments", None, "complete", None), statuses) == []
+    assert "deployment statuses" in advice(("deployments", None, "unavailable", "unavailable"), statuses)[0]
+    # Neither is a refusal, nor is a gap that GitHub never fills.
+    for reason in ("retry_limit", "network_error", "wait_limit", "not_stated"):
+        assert (
+            advice(("ci_observations", None, "unavailable", reason), ("deployments", None, "unavailable", reason)) == []
+        )
 
 
 def test_a_collection_keeps_the_reason_that_matters_most() -> None:
@@ -275,6 +358,17 @@ def test_group_time_comes_only_from_complete_first_attempts_on_the_group_commit(
         "Merge-group commits with checks: 1. Verification time measured: 1.",
     ]
     assert len(lines) == 5
+    # One commit counts once, with the reason that is hardest to fix.
+    data["ci_observations"] = [
+        group_check(1, "a", 5, 20, first_attempt_complete=False, job_list_reason="network_error"),
+        group_check(2, "a", 5, 20, first_attempt_complete=False, job_list_reason="unavailable"),
+        group_check(3, "b", 5, 20),
+        group_check(4, "c", 5, 20, first_attempt_complete=False, job_list_reason="unavailable"),
+    ]
+    queue = queue_summary(data)
+    assert queue["job_lists"] == {"incomplete": 2, "incomplete_reasons": {"unavailable": 2}}
+    # The list of runs needs the same access and was read, so a missing list of jobs is no missing access.
+    assert "unavailable" not in refused_access(ci_summary(data), queue, delivery_summary(data))
     cast(list[dict[str, object]], data["collection_status"])[-1].update(status="partial", reason="permission")
     assert "are stored, but incomplete (permission). They may" in describe_queue(queue_summary(data))[1]
 

@@ -16,6 +16,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, V
 
 from merge_carlo import __version__
 from merge_carlo.artifacts import MODEL_VERSION, publish_directory
+from merge_carlo.completeness import describe_access
 from merge_carlo.features import LIFECYCLE_EXCLUSIONS, AttributionCounts, FeatureSet, PipelineHistory
 from merge_carlo.simulation.arrivals import WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
@@ -43,6 +44,8 @@ _NOT_ESTABLISHED = {
     "fix_forward_seconds": "delay_includes_other_waiting",
     "max_deployment_attempts": "safety_limit_of_the_model",
 }
+# Follows the name of the affected history in a reason. `not_returned` can also mean that there is no deployment.
+_REFUSALS = {"authentication": "token_rejected", "permission": "access_denied", "unavailable": "not_returned"}
 
 
 class _InputModel(BaseModel):
@@ -352,16 +355,23 @@ def _parameters(features: FeatureSet, assumptions: CalibrationAssumptions) -> tu
 
 
 def _missing_duration(history: PipelineHistory, minimum: int) -> str | None:
+    refusal = history.deployment_refusal
     if history.deployment_status == "not_requested":
         return "delivery_history_not_requested"
     if history.deployment_status == "unavailable":
-        return "no_production_deployment"
+        return f"deployment_history_{_REFUSALS[refusal]}" if refusal else "no_production_deployment"
     # Each can have its own speed, and the model has one pipeline.
     if history.environments > 1:
         return "several_production_environments"
     if history.tasks > 1:
         return "several_deployment_tasks"
-    return "too_few_measured_attempts" if len(history.elapsed) < minimum else None
+    measured = len(history.elapsed)
+    if measured >= minimum:
+        return None
+    # Refused statuses are the cause only if they could have been enough.
+    if measured + history.attempts["incomplete_statuses"] >= minimum:
+        refusal = refusal or history.status_refusal
+    return f"deployment_history_{_REFUSALS[refusal]}" if refusal else "too_few_measured_attempts"
 
 
 def _calibrate_pipeline(history: PipelineHistory, minimum: int) -> tuple[tuple[Parameter, ...], PipelineCalibration]:
@@ -425,6 +435,8 @@ def _calibrate_pipeline(history: PipelineHistory, minimum: int) -> tuple[tuple[P
         )
     elif history.check_status == "not_requested":
         unavailable[_TRUNK_CHECKS] = "delivery_history_not_requested"
+    elif history.check_refusal:
+        unavailable[_TRUNK_CHECKS] = f"trunk_checks_{_REFUSALS[history.check_refusal]}"
     else:
         unavailable[_TRUNK_CHECKS] = "too_few_measured_runs" if history.checks else "no_measured_trunk_check"
     return tuple(parameters), PipelineCalibration(
@@ -573,6 +585,20 @@ def calibrate_model(
     return CalibrationResult(model, record, coverage, unsupported)
 
 
+def describe_pipeline_access(pipeline: PipelineCalibration | None) -> list[str]:
+    """Name the access that a missing value may need, or nothing if no refusal explains it."""
+    found = {value.reason for value in pipeline.unavailable.values()} if pipeline else set()
+    return describe_access(
+        {
+            reason: [
+                *(("deployments", "deployment statuses") if f"deployment_history_{refusal}" in found else ()),
+                *(("trunk updates", "trunk checks") if f"trunk_checks_{refusal}" in found else ()),
+            ]
+            for reason, refusal in _REFUSALS.items()
+        }
+    )
+
+
 def describe_pipeline(model: CalibratedModel) -> list[str]:
     """Say whether the model has pipeline durations, or nothing if no delivery history was requested."""
     pipeline = model.pipeline
@@ -583,7 +609,8 @@ def describe_pipeline(model: CalibratedModel) -> list[str]:
     result = f"from {measured} successful attempts" if missing is None else f"unavailable ({missing.reason})"
     return [
         f"Pipeline duration: {result}. Deployment history before the cutoff: {pipeline.deployment_status}. Attempts "
-        f"without a result, left out: {pipeline.attempts['unfinished']}. Other pipeline values must be declared."
+        f"without a result, left out: {pipeline.attempts['unfinished']}. Other pipeline values must be declared.",
+        *describe_pipeline_access(pipeline),
     ]
 
 
@@ -671,6 +698,7 @@ def render_model_card(result: CalibrationResult) -> str:
                 f"- Trunk checks known before the cutoff: `{pipeline.trunk_check_status}`",
                 f"- Deployment attempts by result, and repeats: `{json.dumps(pipeline.attempts, sort_keys=True)}`",
                 *(f"- `{name}`: `null` (reason: `{value.reason}`)" for name, value in pipeline.unavailable.items()),
+                *(f"- {line}" for line in describe_pipeline_access(pipeline)),
                 "",
                 "Observed pipeline duration is elapsed time, never active effort. A failed deployment status is an "
                 "observation of the pipeline, not a defect, and can also mean that the deployment was rejected or "

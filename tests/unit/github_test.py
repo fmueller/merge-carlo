@@ -193,7 +193,8 @@ def test_invalid_version(version: str) -> None:
         GitHubTransport(api_version=version)
 
 
-@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+# A server error is never taken for a refusal, whatever its number.
+@pytest.mark.parametrize("status", [429, 500, 501, 502, 503, 504, 520])
 def test_retry_exhaustion(status: int) -> None:
     calls = 0
     waits: list[float] = []

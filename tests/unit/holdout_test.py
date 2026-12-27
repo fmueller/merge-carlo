@@ -654,8 +654,10 @@ def test_incomplete_or_missing_source_collections_fail_closed(tmp_path: Path, ki
     if missing:
         statuses.remove(row)
     else:
-        row["status"] = "partial"
-    with pytest.raises(IncompleteCollectionError):
+        row |= {"status": "partial", "reason": "permission"}
+    with pytest.raises(
+        IncompleteCollectionError, match="complete; .merge-carlo" if missing else "GitHub denied access"
+    ):
         value.prepare(tmp_path / "out")
     assert list(tmp_path.iterdir()) == []
 

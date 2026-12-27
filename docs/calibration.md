@@ -261,12 +261,12 @@ for `calibrate`; the error lists their IDs. Each extraction has its own content 
 `prepare-validation` accepts only a dataset with one extraction. `--overwrite` replaces an
 existing bundle, but refuses a directory that holds anything other than its three files.
 
-The command prints the evidence status and one line per evidence flag. An
-`exploratory_only` or `synthetic_demonstration` model still exits `0`. Invalid input
-exits `2`; an unreadable dataset or key, or an incomplete pull-request collection,
-exits `3`. A failed calibration writes no bundle. If only deleting the replaced
-bundle fails, the command exits `2` with the new one in place. The command fits one
-model and does not validate it.
+The command prints the evidence status and one line per evidence flag. If GitHub refused
+reviews, lifecycle events or deployments, it says so. An `exploratory_only` or
+`synthetic_demonstration` model still exits `0`. Invalid input exits `2`; an unreadable
+dataset or key, or an incomplete pull-request collection, exits `3`. A failed calibration
+writes no bundle. If only deleting the replaced bundle fails, the command exits `2` with
+the new one in place. The command fits one model and does not validate it.
 
 ## Calibrate from Python
 
@@ -336,6 +336,7 @@ pipeline:
 The other values stay your declarations. `simulate` stops with exit code 2 if the model has no
 durations. It never fills in a default, and it never replaces a duration that you declared.
 `prepare-validation` ignores such a pipeline, like every intervention, so it does not warn about missing durations.
+It only says so if their cause may be missing [access](cohort-collection.md#access).
 
 | Value | From observations | Why not |
 | --- | --- | --- |
@@ -394,7 +395,10 @@ up to `model-card.json` of an experiment. It does not change the evidence status
 | Reason | What to do |
 | --- | --- |
 | `delivery_history_not_requested` | Collect with `--delivery-history` and `--production-environment` |
-| `no_production_deployment` | No deployment to a declared environment is known before the cutoff, or the data was collected before the first one. This does not show that there is no pipeline. `inspect` says if GitHub refused the list. |
+| `no_production_deployment` | No deployment to a declared environment is known before the cutoff, or the data was collected before the first one. This does not show that there is no pipeline. |
+| `deployment_history_token_rejected` | GitHub rejected the token when the deployments or their statuses were read, and without that there might be enough. Collect again with a valid one. |
+| `deployment_history_access_denied` | GitHub denied access to them. Correct the [access](cohort-collection.md#access) and collect again. |
+| `deployment_history_not_returned` | GitHub returned no deployment. There may be none, or the token may lack [access](cohort-collection.md#access). |
 | `several_production_environments` | Each can have its own speed, and the model has one pipeline, so they are never pooled. Collect again and declare only the environment you want to simulate. |
 | `several_deployment_tasks` | Deployments with different tasks, such as a migration, can also differ in speed. Declare the durations yourself. |
 | `too_few_measured_attempts` | Fewer than 20 were measured. Collect a longer interval or choose a later cutoff. Deployments that were more than 90 days old when you collected cannot be measured, because GitHub deletes their earlier statuses; they count as `incomplete_statuses`. If that is not enough, declare the durations yourself. |
@@ -414,7 +418,11 @@ two jobs with the same name, so failed runs give no failure rate. A check needs 
 runs, by the same threshold as the deployments. Checks of pull-request heads and merge groups are left out. A check
 without a start and an end is not counted at all, because nothing shows whether it was known before the cutoff. Only
 checks on commits that trunk had reached before the cutoff count. As for deployments, a gap in the list of trunk
-updates always makes this source `partial`.
+updates always makes this source `partial`. If GitHub refused the updates or the checks, the model gives the reason
+`trunk_checks_token_rejected` or `trunk_checks_access_denied` instead of a value. `trunk_checks_not_returned`
+means that GitHub returned no update of trunk, possibly because of missing [access](cohort-collection.md#access).
+With updates but no checks the reason stays `no_measured_trunk_check`, because trunk without a workflow run for its
+pushes looks the same.
 
 ## Inputs and evidence
 

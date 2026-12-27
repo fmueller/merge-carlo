@@ -175,8 +175,8 @@ backlog gate, that gate is not evaluated and the flag
 `insufficient_evidence`, unless another gate fails.
 
 The command writes nothing and exits 3 if any pull-request, review or lifecycle
-collection is incomplete; `merge-carlo inspect` [names what is missing and what to
-do](cohort-collection.md#when-a-collection-is-incomplete). It exits 2 if either interval has no arrival with
+collection is incomplete, and says so if GitHub refused it; `merge-carlo inspect` [names what is
+missing and what to do](cohort-collection.md#when-a-collection-is-incomplete). It exits 2 if either interval has no arrival with
 seven days of follow-up, or if any stored pull request has an `observed_at`
 before the validation interval ended. Choose an analysis end that is over before collection
 starts: GitHub pages are read over time, not as one snapshot.

@@ -14,6 +14,13 @@ from merge_carlo.cli import app
 from merge_carlo.store import Batch, ProjectedStore, WorkspaceKey
 from tests.unit.documentation_test import synthetic_calibration_inputs
 
+DENIED = (
+    "permission: GitHub denied access. Your GITHUB_TOKEN may lack a permission, or an organization policy may block "
+    "it. Read access needed for a private repository:"
+)
+CLASSIC_TOKEN = "A fine-grained token needs the permissions in brackets, a classic token the repo scope."
+NO_CHECKS = " A fine-grained personal token cannot have Checks, so use a classic token or a GitHub App token for them."
+
 
 @pytest.mark.unit
 def test_version_option_prints_the_package_version(runner: CliRunner) -> None:
@@ -292,6 +299,8 @@ def test_denied_ci_succeeds_without_advising_resume_and_core_failures_still_exit
         "Optional CI checks could not be fully read for 1 of 2 pull requests: permission (1). This does not "
         "affect the other collections. Estimates based on CI checks leave out these pull requests.",
         "Pull requests for which GitHub returned no CI check: 1. Their CI result is unknown, not successful.",
+        f"{DENIED} CI checks (Checks, Commit statuses).",
+        CLASSIC_TOKEN + NO_CHECKS,
     ]
     result = runner.invoke(app, args)
     assert (result.exit_code, result.stderr) == (0, "")
@@ -311,7 +320,7 @@ def test_denied_ci_succeeds_without_advising_resume_and_core_failures_still_exit
     result = runner.invoke(app, [*args, "--resume"])
     assert result.exit_code == 3
     assert result.stdout.splitlines()[0] == "Collection incomplete. Parts affected: 4."
-    assert result.stdout.splitlines()[-2:] == ci_lines
+    assert result.stdout.splitlines()[-4:] == ci_lines
 
 
 @pytest.mark.unit
@@ -363,6 +372,9 @@ def test_queue_history_is_never_reported_as_no_queue(
         "Merge-group commits with checks: 0. Verification time measured: 0.",
         f"Optional merge queue events could not be fully read for 1 of 1 {denied}",
         f"Optional merge-group checks could not be fully read for 1 of 1 {denied}",
+        f"{DENIED} merge queue events (Merge queues, Pull requests), merge queue settings (Merge queues), "
+        "merge-group checks (Actions, Checks).",
+        CLASSIC_TOKEN + NO_CHECKS,
     ]
     assert lines["unasked"] == ["Collection complete."]
 
@@ -413,12 +425,77 @@ def test_delivery_history_never_guesses_production_and_never_changes_the_exit_co
         "Direct commits to the default branch: unavailable. Pushes stored: 0.",
         f"Optional delivery history that is not complete: {trunk}, {unstated}. This does not affect the other "
         "collections.",
+        f"{DENIED} trunk updates (Contents), trunk checks (Actions, Checks).",
+        CLASSIC_TOKEN + NO_CHECKS,
     ]
     assert lines["declared"][1] == (
         "Production deployment history: partial. Deployments: 1. With a success: 0. With a failure or error: 0. "
         "Retries after a failure: 0. Redeployments: 0. Rollbacks: 0. Relation to earlier ones unknown: 0."
     )
-    assert "deployment statuses (permission), trunk updates" in lines["declared"][-1]
+    assert "deployment statuses (permission), trunk updates" in lines["declared"][-3]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "cause"),
+    [
+        (401, "authentication: GITHUB_TOKEN is not set, or GitHub rejected it. Set a valid token if you want this "
+        "data."),
+        (403, "permission: GitHub denied access. Your GITHUB_TOKEN may lack a permission, or an organization policy "
+        "may block it."),
+        (404, "unavailable: GitHub returned nothing or did not find it. That can be normal, for example if there is no "
+        "such data or GitHub deleted it. If you expect data, your GITHUB_TOKEN may lack access."),
+    ],
+)  # fmt: skip
+def test_one_cause_for_all_optional_data_is_explained_once_with_the_access_of_each_part(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, cause: str
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    created = "2026-01-05T00:00:00Z"
+    pulls = [
+        {"id": number, "number": number, "state": "open", "created_at": created, "updated_at": created}
+        | {"head": {"sha": f"{number:040x}"}}
+        for number in range(1, 26)
+    ]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91, "default_branch": "main"})
+        if path.endswith("/pulls"):
+            return httpx.Response(200, json=pulls)
+        if "/pulls/" in path or "/issues/" in path:
+            return httpx.Response(200, json=[])
+        return httpx.Response(status, json={"message": "MARKER https://github.example"})
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    out = tmp_path / "out"
+    args = ["collect", "--repo", "example/repo", "--out", str(out), "--workspace", str(tmp_path / "private")]
+    args += ["--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z", "--ci-checks", "--merge-queue"]
+    result = runner.invoke(app, [*args, "--delivery-history", "--production-environment", "MARKER"])
+    assert (result.exit_code, result.stderr) == (0, "")
+    lines = result.stdout.splitlines()
+    assert lines[-2:] == [
+        f"{cause} Read access needed for a private repository: CI checks (Checks, Commit statuses), merge queue events "
+        "(Merge queues, Pull requests), merge queue settings (Merge queues), merge-group checks (Actions, Checks), "
+        "deployments (Deployments), deployment statuses (Deployments), trunk updates (Contents), trunk checks "
+        "(Actions, Checks).",
+        CLASSIC_TOKEN + NO_CHECKS,
+    ]
+    # Refused deployments say nothing about the declared environments.
+    reason = cause.partition(":")[0]
+    assert (
+        f"Production deployment history: unavailable. GitHub returned no deployment ({reason}). This does not show "
+        "that there is no pipeline." in lines
+    )
+    assert sum("GITHUB_TOKEN" in line for line in lines) == 1
+    inspection = tmp_path / "inspection"
+    inspected = runner.invoke(app, ["inspect", "--dataset", str(out / "dataset.sqlite"), "--out", str(inspection)])
+    assert inspected.stdout.splitlines()[2:] == lines[1:]
+    markdown = (inspection / "report.md").read_text(encoding="utf-8")
+    assert "## Access to optional data\n\n" + "".join(f"- {line}\n" for line in lines[-2:]) in markdown
+    for text in (result.output, inspected.output, markdown):
+        assert not any(marker in text for marker in ("private-token", "MARKER", "https://"))
 
 
 @pytest.mark.unit
@@ -524,14 +601,31 @@ def test_collect_accepts_explicit_attribution_config(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("fail_identity", [True, False])
-def test_collect_source_failures_exit_three(
-    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_identity: bool
+@pytest.mark.parametrize(
+    ("status", "headers", "message"),
+    [
+        (401, {}, "GitHub rejected your GITHUB_TOKEN. "),
+        (403, {}, "GitHub denied access to the repository. GITHUB_TOKEN may "),
+        (404, {}, "GitHub did not return the repository. Check its name, and --api-version if you set it. It may not "),
+        (429, {"Retry-After": "7200"}, "GitHub asked for a wait of more than an hour because of a rate limit. "),
+        (403, {"Retry-After": "7200"}, "GitHub asked for a wait of more than an hour because of a rate limit. "),
+        (None, {}, ""),
+    ],
+)
+def test_collect_source_failures_exit_three_and_name_a_refusal(
+    runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int | None,
+    headers: dict[str, str],
+    message: str,
 ) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+
     def respond(request: httpx.Request) -> httpx.Response:
-        if not fail_identity and request.url.path == "/repos/example/repo":
+        if status is None and request.url.path == "/repos/example/repo":
             return httpx.Response(200, json={"id": 91})
-        return httpx.Response(403)
+        return httpx.Response(status or 403, headers=headers, json={"message": "MARKER https://github.example"})
 
     monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
     result = runner.invoke(
@@ -551,6 +645,22 @@ def test_collect_source_failures_exit_three(
         ],
     )
     assert result.exit_code == 3
+    if status is not None:
+        assert result.output.startswith(f"Cannot collect: {message}")
+    # A wait is no missing access.
+    assert ("GITHUB_TOKEN" in result.output) == (not headers)
+    assert not any(text in result.output for text in ("private-token", "MARKER", "https://", "example/repo"))
+
+
+@pytest.mark.unit
+def test_a_local_file_error_is_not_blamed_on_github(runner: CliRunner, tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("")
+    args = ["collect", "--repo", "example/repo", "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    result = runner.invoke(app, [*args, "--out", str(tmp_path / "file/out"), "--workspace", str(tmp_path / "private")])
+    assert (result.exit_code, result.output) == (
+        3,
+        "Cannot collect: a local file or directory could not be read or written.\n",
+    )
 
 
 @pytest.mark.unit
@@ -734,6 +844,33 @@ def test_calibrate_reports_a_stored_delivery_history_that_is_too_small(runner: C
 
 
 @pytest.mark.unit
+def test_calibrate_names_the_access_that_a_missing_pipeline_duration_needs(runner: CliRunner, tmp_path: Path) -> None:
+    refused = Batch("deployments", [], status="unavailable", reason="permission")
+    paths, dataset_hash = synthetic_calibration_inputs(tmp_path / "inputs", (refused,))
+    result = runner.invoke(app, _calibrate_args(paths, tmp_path / "model"))
+    assert result.exit_code == 0, result.output
+    messages = [json.loads(line)["message"] for line in result.stdout.splitlines()]
+    assert messages[-3].startswith("Pipeline duration: unavailable (deployment_history_access_denied). ")
+    assert messages[-2:] == [
+        f"{DENIED} deployments (Deployments), deployment statuses (Deployments).",
+        CLASSIC_TOKEN,
+    ]
+    card = (tmp_path / "model/model-card.md").read_text(encoding="utf-8")
+    assert all(f"- {line}\n" in card for line in messages[-2:])
+
+    # A model without the refused reviews is still written, and the command says why they are missing.
+    dataset = paths["data/cohort/dataset.sqlite"]
+    with sqlite3.connect(dataset) as database:
+        database.execute(
+            "UPDATE collection_status SET status = 'partial', reason = 'authentication' WHERE kind = 'reviews'"
+        )
+    _update_coverage_hash(paths, dataset_hash)
+    result = runner.invoke(app, _calibrate_args(paths, tmp_path / "second"))
+    assert result.exit_code == 0, result.output
+    assert "Reviews or lifecycle events are incomplete: GitHub rejected the GITHUB_TOKEN of that " in result.stdout
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("case", "exit_code", "message"),
     [
@@ -747,7 +884,13 @@ def test_calibrate_reports_a_stored_delivery_history_that_is_too_small(runner: C
         ("unknown timezone", 2, "invalid timezone"),
         ("zero horizon", 2, "--outcome-horizon-days"),
         ("only later pull requests", 2, "known readiness and author from before the training cutoff"),
+        ("refused events", 2, "incomplete_lifecycle 1); GitHub denied access to some of this data, which needs "),
+        # Without a whole week before the cutoff, the events would not help either.
+        ("refused events of a short period", 2, "incomplete_lifecycle 1)."),
+        # The only pull request was created exactly at the cutoff, so its events would not help.
+        ("refused later events", 2, "(created at or after it: 1)."),
         ("partial collection", 3, "collection required; `merge-carlo inspect` names what is missing and what to do"),
+        ("refused collection", 3, "required; GitHub denied access to some of this data, which needs read access to "),
         ("unreadable dataset", 3, "cannot read projected dataset"),
         ("crafted dataset", 3, "invalid dataset"),
         ("dataset without permission", 3, "cannot read projected dataset"),
@@ -792,9 +935,22 @@ def test_calibrate_failures_name_the_cause_and_write_nothing(
         case "only later pull requests":
             # The only pull request was created exactly then.
             extra = ["--cutoff", "2026-08-04T09:00:00Z"]
-        case "partial collection":
+        case "refused events" | "refused events of a short period" | "refused later events":
+            cutoffs = {"refused events": "2026-08-18T00:00:00Z", "refused later events": "2026-08-04T09:00:00Z"}
+            extra = ["--cutoff", cutoffs.get(case, "2026-08-11T00:00:00Z")]
             with sqlite3.connect(dataset) as database:
-                database.execute("UPDATE collection_status SET status = 'partial' WHERE kind = 'pull_requests'")
+                database.execute(
+                    "UPDATE collection_status SET status = 'unavailable', reason = 'permission' "
+                    "WHERE kind = 'lifecycle_events'"
+                )
+            _update_coverage_hash(paths, dataset_hash)
+        case "partial collection" | "refused collection":
+            reason = "permission" if case == "refused collection" else "page_limit"
+            with sqlite3.connect(dataset) as database:
+                database.execute(
+                    "UPDATE collection_status SET status = 'partial', reason = ? WHERE kind = 'pull_requests'",
+                    (reason,),
+                )
             _update_coverage_hash(paths, dataset_hash)
         case "unreadable dataset":
             dataset.write_bytes(b"private@example.com")

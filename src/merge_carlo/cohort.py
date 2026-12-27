@@ -15,7 +15,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from merge_carlo.attribution import AttributionConfig, resolve_attribution
-from merge_carlo.completeness import FAILED_STATES, in_production, reason_to_keep
+from merge_carlo.completeness import FAILED_STATES, describe_repository_failure, in_production, reason_to_keep
 from merge_carlo.github import Collection, GitHubTransport
 from merge_carlo.store import (
     DELIVERY_KINDS,
@@ -64,7 +64,7 @@ _EVENTS = {"ready_for_review", "converted_to_draft", "closed", "reopened", "merg
 
 
 class SourceError(StoreError):
-    """Source metadata is unavailable; no valid extraction can be identified."""
+    """Source metadata is unavailable; no valid extraction can be identified. The message says why and what to do."""
 
 
 def _batch(
@@ -141,7 +141,12 @@ def _linked_id(raw: dict[str, object], name: str) -> int | None:
 
 
 def _check_run(
-    raw: dict[str, object], sha: object, scope: CIScope, attempt: int | None = None, whole: bool | None = None
+    raw: dict[str, object],
+    sha: object,
+    scope: CIScope,
+    attempt: int | None = None,
+    whole: bool | None = None,
+    unread: str | None = None,
 ) -> dict[str, object]:
     return {
         "id": raw.get("id"),
@@ -151,6 +156,7 @@ def _check_run(
         "head_sha": sha if raw.get("head_sha") == sha else None,
         "attempt": attempt,
         "first_attempt_complete": whole,
+        "job_list_reason": unread,
         "status": raw.get("status"),
         "conclusion": raw.get("conclusion"),
         "started_at": raw.get("started_at"),
@@ -329,13 +335,13 @@ def _run_checks(
     rows = []
     for suite, attempt in attempts.items():
         own = [raw for raw, linked in zip(checks.records, suites, strict=True) if suite is not None and linked == suite]
-        numbers, whole = [attempt] * len(own), None
+        numbers, whole, unread = [attempt] * len(own), None, None
         if own and scope == "merge_group" and suite in repeated:
-            numbers, whole, reason = _job_attempts(transport, base, repeated[suite], own)
-            if reason == "credential_in_response":
-                # Unlike any other reason, this must be reported.
-                results.append(_gap(transport, "partial", reason))
-        rows += [_check_run(raw, sha, scope, number, whole) for raw, number in zip(own, numbers, strict=True)]
+            numbers, whole, unread = _job_attempts(transport, base, repeated[suite], own)
+            if unread == "credential_in_response":
+                # Any other reason leaves the checks complete and is only stored with them.
+                results.append(_gap(transport, "partial", unread))
+        rows += [_check_run(raw, sha, scope, number, whole, unread) for raw, number in zip(own, numbers, strict=True)]
     return [*results, replace(checks, records=rows, requested_at=checks.requested_at[: len(rows)])]
 
 
@@ -654,7 +660,7 @@ def collect_cohort(
     base = f"/repos/{repository}"
     metadata = transport.collect(base, single=True)
     if metadata.status != "complete" or len(metadata.records) != 1:
-        raise SourceError("repository identity unavailable")
+        raise SourceError(describe_repository_failure(metadata.reason))
     try:
         manifest = Manifest(
             id=uuid4(),
