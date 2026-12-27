@@ -56,5 +56,5 @@ The end-to-end check of T-098 found no lost or changed value in accepted files. 
 - Texts count by their length in the saved JSON toward the limit of 3,000,000 values: up to 100 characters as one value, and four further characters as one more.
 - Names have at most 1,000 characters, in the loader and the schema.
 - Two more forms that v0.1.1 accepted stay refused, because their meaning would depend on the order in which PyYAML builds blocks or because they hold themselves: a block that has a block around it as a value or merges it there, and an alias that repeats a block which merges a block around it. A merged `!!set` of numbers with `true` beside `1` is refused as well, depending on their order.
-- The limit on names and the additional refused forms were chosen while implementing this task. The maintainer has not confirmed them yet.
+- The limit on names and the additional refused forms were chosen while implementing this task. The maintainer accepted both on 2026-12-27.
 - 2026-12-27T12:04:13Z: verification pass
