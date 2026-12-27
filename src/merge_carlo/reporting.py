@@ -13,7 +13,12 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.metrics import Metric, MetricSummary, WorkUnit
 
-MAX_SUMMARY_BYTES = 16 * 1024 * 1024
+MAX_SUMMARY_BYTES = 96 * 1024 * 1024
+# The cost of reading JSON grows with its values more than with its bytes. A real summary has about one in 17 bytes.
+MAX_SUMMARY_VALUES = 6_000_000
+# Released versions wrote summaries up to this size without counting their values, so any number is accepted.
+_UNCOUNTED_SUMMARY_BYTES = 16 * 1024 * 1024
+_MAX_RESOLVED_BYTES = 16 * 1024 * 1024
 MODEL_EFFORT_REPLACED = "model_review_effort_replaced"
 ONLY_DECLARED_COMPARISONS = "only_declared_comparisons"
 TRUNK_BREAKAGE_NOT_MODELED = "trunk_breakage_not_modeled"
@@ -724,12 +729,25 @@ def _resolved_experiment(results: Path, summary: Summary) -> _ResolvedExperiment
         return _ResolvedExperiment(scenarios=[])
     try:
         with (results / "resolved-scenarios.json").open("rb") as source:
-            payload = source.read(MAX_SUMMARY_BYTES + 1)
+            payload = source.read(_MAX_RESOLVED_BYTES + 1)
     except FileNotFoundError:
         return _ResolvedExperiment(scenarios=[])
-    if len(payload) > MAX_SUMMARY_BYTES:
+    if len(payload) > _MAX_RESOLVED_BYTES:
         return _ResolvedExperiment(scenarios=[])
     return _Resolved.model_validate_json(payload).experiment
+
+
+def json_values(payload: bytes) -> int:
+    """Return a number that the values in a JSON text cannot exceed, without parsing it."""
+    return sum(map(payload.count, (b",", b"[", b"{"))) + 1
+
+
+def check_summary_size(size: int, values: int) -> None:
+    """Refuse a summary that takes too much time and memory to read."""
+    if size > MAX_SUMMARY_BYTES:
+        raise ValueError(f"summary exceeds {MAX_SUMMARY_BYTES // 2**20} MiB")
+    if size > _UNCOUNTED_SUMMARY_BYTES and values > MAX_SUMMARY_VALUES:
+        raise ValueError(f"summary exceeds {MAX_SUMMARY_VALUES} values")
 
 
 def markdown(value: str) -> str:
@@ -2385,8 +2403,7 @@ def render_report(
     """Read only saved artifacts. Never import a runner, fetch data or simulate."""
     with (results / "summary.json").open("rb") as source:
         payload = source.read(MAX_SUMMARY_BYTES + 1)
-    if len(payload) > MAX_SUMMARY_BYTES:
-        raise ValueError("summary exceeds 16 MiB")
+    check_summary_size(len(payload), json_values(payload))
     summary = Summary.model_validate_json(payload)
     if validation_status is not None:
         summary = summary.model_copy(

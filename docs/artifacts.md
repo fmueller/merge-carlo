@@ -254,19 +254,48 @@ JSON keeps original strings. Use only authorized, appropriately projected input:
 resolved configurations and opt-in traces can retain actor identifiers. Reports
 show aggregates, not individuals. The reader rejects unknown schema versions,
 unknown contract fields, invalid counts/probability bounds/quantiles, and summary
-files larger than 16 MiB. It does not authenticate who produced an artifact.
+files above the [size limit](#summary-size-limit). It does not authenticate who produced an artifact.
 
 ## Summary size limit
 
-`report` reads a `summary.json` of at most 16 MiB, so `simulate` refuses a run before
-it starts when its summary could be larger. With default comparisons and at most 1,000
-replications, 175 pairs of assumption set and scenario fit when all names have 10 ASCII
-characters, and 160 when they have 30, counting the baseline as a scenario. More
-replications, and scenarios with an integration policy, pipeline or friction curves, lower
-this by a few pairs. Longer names lower it further, to about 125 pairs with 100
-characters. The check assumes the longest possible numbers and reasons, so it also refuses
-some runs that would have fitted. Version 0.1.1 had no such check: it accepted 1,000
-scenarios, but could finish a run and then fail without saving anything.
+`report` reads a `summary.json` of at most 96 MiB. `simulate` therefore refuses a run before it starts when its
+summary could be larger. **A baseline and 1,000 scenarios fit** with one assumption set, 10-character names and 1,000
+replications. The limit does not cover the memory of `simulate` itself: **that run would need about 14 GB**, because
+`simulate` keeps every measure of every replication until it writes the summary. That took about 14 KB per replication
+of each scenario and the baseline. Building the summary and the report needs memory too: with 2 replications, a run of
+this size needed 1.2 GB.
+
+What counts for the size is the number of pairs of assumption set and scenario, with the baseline as a scenario. With
+default comparisons and up to 1,000 replications, every even split into sets and scenarios fits up to these totals:
+
+| Length of all names | Pairs that fit |
+| ---: | ---: |
+| 10 characters | 1,030 |
+| 30 characters | 950 |
+| 100 characters | 750 |
+
+The table assumes ASCII names without commas, brackets, quotation marks or backslashes. Quotation marks, backslashes
+and characters outside ASCII are escaped and count several times. The check assumes the longest possible numbers and reasons, so it also refuses some runs that
+would have fitted. Version 0.1.1 had no such check: it accepted 1,000 scenarios, but could finish a run and then fail
+without saving anything.
+
+A summary above 16 MiB may also hold at most 6,000,000 values, because values cost more memory than bytes do. The
+reader counts every comma and opening bracket, also those in names. A few of them in every name can lower the totals
+above: with 5 commas in each 10-character name, about 900 pairs fit. `simulate` checks this limit before it starts too.
+
+Reading grows in proportion to the size. Measured on a 2-CPU Linux machine with Python 3.13:
+
+| Summary | Size | Time to read and render | Peak memory |
+| --- | ---: | ---: | ---: |
+| 173 pairs, longest values, near the earlier limit of 16 MiB | 15.8 MiB | 0.8 s | 196 MiB |
+| 1,001 pairs from a run with 2 replications | 77.9 MiB | 4.8 s | 776 MiB |
+| 1,001 pairs, longest values | 91.2 MiB | 5.8 s | 859 MiB |
+
+If the medians of many sets point in different directions, the advice for each reversal compares these sets with each
+other. With 500 sets that added 6 to 14 seconds.
+
+A file that is valid JSON but not a summary can cost several gigabytes, because the reader collects an error of up to
+about 3 KB for every invalid value. Run `report` only on bundles that you trust.
 
 ## Reading older artifacts
 

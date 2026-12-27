@@ -84,8 +84,18 @@ def test_non_synthetic_report_and_contract_rejection(tmp_path: Path) -> None:
     path.write_text('{"schema_version":2}')
     with pytest.raises(ValidationError):
         render_report(tmp_path)
-    path.write_bytes(b" " * (16 * 1024 * 1024 + 1))
-    with pytest.raises(ValueError, match="exceeds 16 MiB"):
+    path.write_bytes(b" " * (96 * 1024 * 1024 + 1))
+    with pytest.raises(ValueError, match="exceeds 96 MiB"):
+        render_report(tmp_path)
+
+
+def test_limit_the_values_of_a_large_summary_but_not_of_one_a_released_version_wrote(tmp_path: Path) -> None:
+    path, dense = tmp_path / "summary.json", b",[{" * 2_000_000
+    path.write_bytes(dense.ljust(16 * 1024 * 1024 + 1))
+    with pytest.raises(ValueError, match="exceeds 6000000 values"):
+        render_report(tmp_path)
+    path.write_bytes(dense.ljust(16 * 1024 * 1024))
+    with pytest.raises(ValidationError):
         render_report(tmp_path)
 
 

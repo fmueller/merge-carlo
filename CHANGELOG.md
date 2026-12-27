@@ -174,10 +174,11 @@ Notable user-facing changes are recorded here using
 ### Changed
 
 - `simulate` refuses a run before it starts when its saved summary could become too
-  large to read. The limit is about 175 pairs of assumption set and scenario with
-  10-character names, down from 1,001. Each run and comparison now saves more measures,
-  and the check assumes the longest possible values, so it also refuses some runs that
-  would have fitted. See [summary size limit](docs/artifacts.md#summary-size-limit).
+  large to read. A baseline and 1,000 scenarios still fit with one assumption set,
+  10-character names and 1,000 replications, but `simulate` would need about 14 GB of
+  memory for them. Several sets or longer names lower the number of scenarios. `report`
+  now reads a `summary.json` of up to 96 MiB instead of 16 MiB, because each run and
+  comparison saves more measures. See [summary size limit](docs/artifacts.md#summary-size-limit).
 - The scenario `extended-duty` in `examples/scenarios.yaml` is now `short-duty`,
   because it shortens duty. Its results are the same. Your own copy keeps working. If you
   use the new file with a `comparisons` list that names `extended-duty`, change the name

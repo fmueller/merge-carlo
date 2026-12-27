@@ -60,9 +60,11 @@ also stop those attempts.
 Aliases such as `*effort` can repeat a block as often as you like, but the file may have **at most
 3,000,000 keys, values and entries** when each alias and merge is written out. A file without aliases
 stays below that because of the one-megabyte limit. A list of 10,000 values can serve 299 assumption
-sets, while a [saved summary](artifacts.md#summary-size-limit) usually holds about 175 pairs of set
-and scenario. Near the limit, files of 22 to 401 KB took 2 to 3 seconds and at most 391 MiB in total.
-A 776 KB file without aliases took 9 seconds and 328 MiB. Before the limit, a 422 KB file needed
+sets. A [saved summary](artifacts.md#summary-size-limit) holds about 1,000 pairs of set and scenario,
+so with four or more scenarios, counting the baseline, it is the tighter limit for such sets.
+
+Near the limit of 3,000,000 entries, files of 22 to 401 KB took 2 to 3 seconds and at most 391 MiB in
+total. A 776 KB file without aliases took 9 seconds and 328 MiB. Before the limit, a 422 KB file needed
 2.3 GiB. To stay below it, shorten the repeated list or split the sets over several files.
 
 YAML reads `1:30` as a base-60 number, here 90. Such a number can have at most 10,000 characters,

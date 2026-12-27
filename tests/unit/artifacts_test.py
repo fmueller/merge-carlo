@@ -13,13 +13,15 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from merge_carlo.artifacts import Evidence, spreadsheet, write_experiment
+from merge_carlo.artifacts import Evidence, _summary_bound, spreadsheet, write_experiment
 from merge_carlo.reporting import (
     BATCH_MEASURES,
     FRICTION_MEASURES,
     PIPELINE_MEASURES,
     Comparison,
     Summary,
+    check_summary_size,
+    json_values,
     render_report,
     wilson,
 )
@@ -62,6 +64,20 @@ pytestmark = pytest.mark.unit
 
 SINGLE = IntegrationWorkflow(
     "short_lived_pull_request", OneIncrementPerBatch(), "direct_verification", "blocking_review"
+)
+CURVE = ResponseCurve("intervening_integrations", (CurvePoint(1 / 3, 1 / 7), CurvePoint(1e300 / 3, 1 / 3)))
+FULL_WORKFLOW = replace(
+    SINGLE,
+    gate="merge_queue",
+    bypass=ReviewBypass(1 / 3, 1 / 7),
+    friction=Friction(
+        FlakyVerification(CURVE, 10**40, RetriesBasis("assumed", "assumed")),
+        Conflicts(CURVE, CURVE, ConflictsBasis("assumed", "assumed")),
+    ),
+    pipeline=PipelinePolicy(
+        "per_integration", (1 / 3,), 1 / 3, 1 / 7, 10**40, 1e300 / 7, PipelineBasis(*("assumed",) * 9)
+    ),
+    merge_queue=MergeQueuePolicy((700, 900), max_group_size=10**40),
 )
 
 
@@ -258,22 +274,10 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     sets = (AssumptionSet("\u00fc\U0001f600" * 20, 10, looping), AssumptionSet("slow", 10000))
     queued = Scenario("queue\U0001f600" * 20, merge_queue=MergeQueuePolicy((700, 900), max_group_size=10**40))
     basis = PackagingBasis("assumed", "assumed", "assumed", "assumed", "assumed")
-    curve = ResponseCurve("intervening_integrations", (CurvePoint(1 / 3, 1 / 7), CurvePoint(1e300 / 3, 1 / 3)))
-    friction = Friction(
-        FlakyVerification(curve, 10**40, RetriesBasis("assumed", "assumed")),
-        Conflicts(curve, curve, ConflictsBasis("assumed", "assumed")),
-    )
     limits = BoundedPackaging((1, 10**40), 10**41, (1 / 3, 1e300 / 3), 1e301 / 3, 10**40, basis)
     batched = Scenario(
         "batches\U0001f600" * 20,
-        integration=replace(
-            SINGLE,
-            packaging=limits,
-            gate="merge_queue",
-            bypass=ReviewBypass(1 / 3, 1 / 7),
-            friction=friction,
-            merge_queue=queued.merge_queue,
-        ),
+        integration=replace(FULL_WORKFLOW, packaging=limits, pipeline=None),
     )
     direct = replace(SINGLE, policy="direct_to_trunk", review="continuous_post_integration_review")
     calendar = WeeklySchedule("America/Argentina/Buenos_Aires", (WeeklyTime(0, time(0)),))
@@ -306,16 +310,123 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
         raise AssertionError("must refuse before simulating")
 
     monkeypatch.setattr("merge_carlo.artifacts.run_experiment", forbidden)
-    many = tuple(AssumptionSet(str(index), 10) for index in range(334))
-    with pytest.raises(ValueError, match="1002 runs and 668 comparisons could need more than"):
-        write_experiment(replace(experiment(), assumptions=many), evidence(), tmp_path / "new" / "out")
-    monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", size - 1)
-    with pytest.raises(ValueError, match="12 runs and 132 comparisons could need more than"):
+    # A long name of commas looks like many values to the reader, which counts them before it parses.
+    for number, suffix, limit in ((400, "", "96 MiB"), (100, "," * 1000, "6000000 values")):
+        many = tuple(AssumptionSet(f"{index}{suffix}", 10) for index in range(number))
+        refused = rf"{3 * number} runs and {2 * number} comparisons could .*exceeds {limit}"
+        with pytest.raises(ValueError, match=refused):
+            write_experiment(replace(experiment(), assumptions=many), evidence(), tmp_path / "new" / "out")
+    monkeypatch.setattr("merge_carlo.reporting.MAX_SUMMARY_BYTES", size - 1)
+    with pytest.raises(ValueError, match="12 runs and 132 comparisons could become too large"):
         write_experiment(config, evidence(), tmp_path / "new" / "out")
-    monkeypatch.setattr("merge_carlo.artifacts.MAX_SUMMARY_BYTES", truncated_size - 1)
-    with pytest.raises(ValueError, match="6 runs and 6 comparisons could need more than"):
+    monkeypatch.setattr("merge_carlo.reporting.MAX_SUMMARY_BYTES", truncated_size - 1)
+    with pytest.raises(ValueError, match="6 runs and 6 comparisons could become too large"):
         write_experiment(truncated, evidence(), tmp_path / "new" / "out")
     assert not (tmp_path / "new").exists()
+
+
+def longest(saved: dict[str, Any], count: int) -> dict[str, Any]:
+    """Give every value of a saved summary the longest text that its contract allows, in `count` replications."""
+    third, number = count // 3, 2.2250738585072014e-308
+    limited = third // 2
+    batched = {item["scenario"] for item in saved["integration_policies"]}
+
+    def stats(defined: int) -> dict[str, Any]:
+        metric = {"value": -number, "reason": None} if defined else {"value": None, "reason": "no_defined_replications"}
+        counts = {"total": count, "defined": defined, "excluded": count - defined}
+        return counts | dict.fromkeys(("low", "median", "high"), metric)
+
+    def measured(measure: str, *scenarios: str) -> dict[str, Any]:
+        batches, paired = batched.issuperset(scenarios), len(scenarios) == 2
+        # A run without a pipeline has no such measure. Counts of batches and pull requests, and queued batches of two
+        # runs, are never subtracted.
+        impossible = not batches and (paired or measure.startswith("pipeline."))
+        summary = stats(0 if impossible or (paired and measure.startswith("merge_queue.")) else third)
+        reasons = {"engine_truncated": limited}
+        if batches and measure.startswith("pipeline."):
+            reasons["deployment_limit_reached"] = limited
+        reasons["no_declared_review_capacity"] = summary["excluded"] - sum(reasons.values())
+        return {"summary": summary, "undefined_reasons": reasons}
+
+    probability = {
+        "schema_version": 1,
+        "successes": third // 3,
+        "trials": third,
+        "estimate": {"value": 0.33333333333333337, "reason": None},
+        "low": number,
+        "high": 0.33333333333333343,
+    }
+    counts = [
+        item
+        | {"requested": count, "usable": count - limited, "engine_truncated": limited}
+        | {"deployment_limit_reached": limited if item["scenario"] in batched else 0}
+        for item in saved["replication_counts"]
+    ]
+    rows = [
+        row | measured(row["metric"], row["scenario"]) | {"event_probability": row["event_probability"] and probability}
+        for row in saved["rows"]
+    ]
+    comparisons = []
+    for pair in saved["comparisons"]:
+        found = {
+            name: measured(name, pair["scenario"], pair["compared_with"]["scenario"])
+            for name in ("all_work.merges", *pair["other_measures"])
+        }
+        merges = found["all_work.merges"]["summary"]
+        reasons = {name: item["undefined_reasons"] for name, item in found.items()}
+        reasons["merges_per_added_arrival"] = {"engine_truncated": limited, "no_added_arrivals": limited}
+        reasons["merges_per_added_arrival"]["unmatched_runs"] = merges["excluded"] - 2 * limited
+        comparisons.append(
+            pair
+            | dict.fromkeys(("absolute", "relative", "merges_per_added_arrival"), merges)
+            | {"more_merges": probability if merges["defined"] else pair["more_merges"]}
+            | {"other_measures": {name: found[name]["summary"] for name in pair["other_measures"]}}
+            | {"undefined_reasons": reasons}
+        )
+    use = {"values": 10**18 * count, "extrapolated": 10**18 * count, "extrapolated_replications": third}
+    return saved | {
+        "requested_replications": count,
+        "comparison_incomplete": True,
+        "replication_counts": counts,
+        "rows": rows,
+        "comparisons": comparisons,
+        "curve_uses": [item | use for item in saved["curve_uses"]],
+    }
+
+
+def test_no_summary_outgrows_its_computed_bound(tmp_path: Path) -> None:
+    """Check what each further run and comparison adds, so that slack elsewhere cannot hide a part left out."""
+    one, two = Scenario("one", integration=FULL_WORKFLOW), Scenario("two", integration=FULL_WORKFLOW)
+    pairs = tuple(PairedRuns(RunName("fast", "one"), RunName("fast", other)) for other in ("baseline", "two"))
+    config = replace(experiment(), assumptions=(AssumptionSet("fast", 10),), scenarios=(one, two), comparisons=pairs)
+    write_experiment(config, evidence(), tmp_path / "out")
+    saved = json.loads((tmp_path / "out" / "summary.json").read_text())
+    # The contract has no largest count. A long one shows when the bound leaves out a single number.
+    count = 9 * 10**1000
+    full = longest(saved, count)
+    parts = []
+    for scenarios, comparisons in (((one,), pairs[:1]), ((one, two), pairs[:1]), ((one, two), pairs)):
+        part = replace(config, scenarios=scenarios, comparisons=comparisons)
+        object.__setattr__(part, "replications", count)
+        summary = full | {"comparisons": full["comparisons"][: len(comparisons)]}
+        names = {"baseline", *(scenario.name for scenario in scenarios)}
+        for key in ("replication_counts", "rows", "merge_queues", "integration_policies", "curve_uses"):
+            summary[key] = [item for item in summary[key] if item["scenario"] in names]
+        Summary.model_validate(summary)
+        parts.append((part, json.dumps(summary, separators=(",", ":")).encode()))
+    for measure in (len, json_values):
+        slack = [_summary_bound(part, evidence(), measure) - measure(payload) for part, payload in parts]
+        # Slack shrinks when a run or comparison adds more to the summary than to its bound.
+        assert 0 <= slack[0] <= slack[1] <= slack[2]
+
+
+def test_a_baseline_and_1000_scenarios_fit_into_a_summary() -> None:
+    config = replace(
+        experiment(1000),
+        assumptions=(AssumptionSet("a" * 10, 10),),
+        scenarios=tuple(Scenario(f"{index:010}", integration=FULL_WORKFLOW) for index in range(1000)),
+    )
+    check_summary_size(*(_summary_bound(config, evidence(), measure) for measure in (len, json_values)))
 
 
 WINDOW_HOUR = DutyCalendar("UTC", (WeeklyWindow("tue", 1, time(0), time(1)),))

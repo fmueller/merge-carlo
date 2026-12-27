@@ -1,7 +1,7 @@
 ---
 id: T-106-set-summary-size-cap
 title: Set the summary size cap for the final measures
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#capacity-and-throughput-comparisons
 dependencies:
@@ -12,7 +12,7 @@ dependencies:
     - T-091-integrate-batches-through-the-merge-queue-gate
     - T-093-handle-bisect-flaky-builds-and-abandonment-in-the
     - T-113-keep-integration-results-at-the-deployment-limit
-updated_at: "2026-12-24T14:15:28Z"
+updated_at: "2026-12-27T05:13:33Z"
 ---
 
 # T-106-set-summary-size-cap Set the summary size cap for the final measures
@@ -74,3 +74,21 @@ updated_at: "2026-12-24T14:15:28Z"
 - T-113 adds one count per pair of set and scenario, and a third reason, `deployment_limit_reached`, that only `pipeline.*`
   rows and deltas can have. The inflated summary of the acceptance test needs both. A summary of 26 pairs with every value at
   its longest took 2,416,659 bytes against a bound of 2,451,456. No committed test fails when the bound leaves out either one.
+- Final cap: 96 MiB. For one set with a merge queue, a pipeline and curves in every scenario, 10-character names and
+  1,000 replications, the bound of 1,001 pairs is 97,557,168 of 100,663,296 bytes. The largest totals that fit are 1,032 pairs
+  with 10 characters, 956 with 30 and 759 with 100, computed for 1 to 500 sets without simulating.
+- Reading and rendering a contract-valid summary of 95,614,484 bytes took 5.8 s and 859 MiB, against 0.8 s and 196 MiB for
+  16,515,644 bytes. A real run of 1,001 pairs with 2 replications of a one-day window saved 81,687,941 bytes. `simulate` peaked
+  at 1,170 MiB, and the `report` command took 5.8 s and 783 MiB.
+- The byte cap alone does not protect the reader. Dense JSON that is not a summary needs up to 3 KB per value for its error, so
+  16 MiB already exceeded 3.4 GB. Above 16 MiB, a summary may therefore hold at most 6,000,000 values. Real ones at the cap
+  hold about 5,200,000 at most. Below 16 MiB nothing changed, so that every released file stays readable.
+- `resolved-scenarios.json` keeps its own limit of 16 MiB. With 1,000 scenarios that have a pipeline and curves it had 2,248,124
+  bytes, and the report showed the limit and the curve directions of all of them.
+- Time grows in proportion to the pairs, except for the advice on reversals, which compares the sets with each other: 6 to 14 s
+  for 500 sets. This was left alone.
+- `simulate` keeps about 14 KB per replication of a pair, so 1,001 pairs at 1,000 replications would need about 14 GB. T-127
+  covers that.
+- Differential mutation run, changed functions only, stopped after 60 minutes. `reporting`: 35 of 43 killed (81.4%, above the
+  floor). `artifacts`: 122 of 152 killed, but 119 of 271 mutants never ran, all in `_summary_bound`, so it has no verdict.
+- 2026-12-27T05:13:33Z: verification pass

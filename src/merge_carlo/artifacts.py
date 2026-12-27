@@ -7,7 +7,7 @@ import platform
 import shutil
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, fields
 from importlib.metadata import version
 from itertools import groupby
@@ -22,7 +22,6 @@ from merge_carlo.reporting import (
     DEPLOYMENT_LIMIT_REACHED,
     DEPLOYMENT_LIMITS_NOT_MODELED,
     FRICTION_CURVE_EXTRAPOLATED,
-    MAX_SUMMARY_BYTES,
     MERGES_PER_ADDED_ARRIVAL,
     MODEL_EFFORT_REPLACED,
     ONLY_DECLARED_COMPARISONS,
@@ -43,6 +42,8 @@ from merge_carlo.reporting import (
     RunIdentity,
     Summary,
     SummaryRow,
+    check_summary_size,
+    json_values,
     render_report,
     wilson,
     write_report,
@@ -71,7 +72,7 @@ from merge_carlo.simulation.pipeline import PipelineMetrics, PipelinePolicy
 from merge_carlo.simulation.runner import Experiment, PairedRuns, RunCounts, RunName, Scenario, run_experiment
 
 # Reasons that hold for a whole run. They come before what the other run of a pair lacks, so a measure has at most
-# one reason besides the two limits, as _summary_size_bound assumes.
+# one reason besides the two limits, as _summary_bound assumes.
 _RUN_REASONS = (
     "engine_truncated",
     DEPLOYMENT_LIMIT_REACHED,
@@ -452,11 +453,11 @@ def _curve_uses(experiment: Experiment, values: Mapping[tuple[str, str, str], li
     return found
 
 
-def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
-    """Return a size that summary.json cannot exceed, whatever the runs measure."""
+def _summary_bound(experiment: Experiment, evidence: Evidence, measure: Callable[[bytes], int]) -> int:
+    """Return a size in bytes or values that summary.json cannot exceed, whatever the runs measure."""
 
     def size(value: object) -> int:
-        return len(_json(value))
+        return measure(_json(value).encode())
 
     def names(values: list[str]) -> int:
         return sum(size(value) - size("") for value in values)
@@ -512,9 +513,10 @@ def _summary_size_bound(experiment: Experiment, evidence: Evidence) -> int:
     sets = [assumption.name for assumption in experiment.assumptions]
     scenarios = ["baseline", *(scenario.name for scenario in experiment.scenarios)]
     curved = _curved(experiment)
-    # No run reads this many values.
+    # No replication reads this many values.
+    values = 10**18 * count
     curve_use = CurveUse(
-        assumption="", scenario="", values=10**18, extrapolated=10**18, extrapolated_replications=count
+        assumption="", scenario="", values=values, extrapolated=values, extrapolated_replications=count
     )
     pairs = _paired_runs(experiment)
     sides = [side for pair in pairs for side in (pair.run, pair.compared_with)]
@@ -940,13 +942,14 @@ def write_experiment(
         raise ValueError("output must be a directory, not a file or symlink")
     if out.exists() and any(out.iterdir()) and not overwrite:
         raise FileExistsError("nonempty output directory; explicitly request overwrite")
-    if _summary_size_bound(experiment, evidence) > MAX_SUMMARY_BYTES:
+    try:
+        check_summary_size(*(_summary_bound(experiment, evidence, measure) for measure in (len, json_values)))
+    except ValueError as exc:
         runs = len(experiment.assumptions) * (len(experiment.scenarios) + 1)
         raise ValueError(
-            f"the summary of {runs} runs and {len(_paired_runs(experiment))} comparisons could need more than the "
-            f"{MAX_SUMMARY_BYTES} bytes a saved summary can hold; use fewer or shorter-named assumption sets, "
-            "scenarios or comparisons"
-        )
+            f"the summary of {runs} runs and {len(_paired_runs(experiment))} comparisons could become too large to "
+            f"read ({exc}); use fewer or shorter-named assumption sets, scenarios or comparisons"
+        ) from None
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
     try:
