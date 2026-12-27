@@ -488,11 +488,12 @@ pull requests that the dataset already holds.
 | `page_limit`, `request_limit`, `record_limit`, `payload_limit` | Your limit was reached | Use `--resume` with a higher `--max-pages`, `--max-requests`, `--max-records` or `--max-payload-bytes` |
 | `invalid_payload` | An answer had an unexpected form, or an earlier version rejected a record | Use `--resume` once. If the reason returns, further attempts are unlikely to help. |
 | `wait_limit` | GitHub asked for a wait of more than an hour | Use `--resume` after that time |
-| `retry_limit` | GitHub kept refusing because of a rate limit or a server error | Use `--resume` after some minutes |
+| `retry_limit` | GitHub kept refusing because of a rate limit or a server error | Use `--resume` after at least a few minutes |
 | `conflicting_records` | Two different versions of one record arrived, usually because it changed meanwhile | Use `--resume` |
 | `invalid_response` | merge-carlo could not read an answer. Earlier versions also used this for an answer that broke off. | Use `--resume` |
 | `network_error` | The connection kept failing, before or during an answer | Use `--resume` |
 | `interrupted` | The first run stopped before it was saved | Use `--resume` |
+| `rate_limit_stop` | Left out, because GitHub [kept refusing](#when-github-keeps-refusing) earlier requests | Wait, for example for an hour, then use `--resume` |
 
 `not_stated` is used only in the optional [delivery history](#delivery-history).
 `not_modified` and `invalid_validator` exist for callers of the
@@ -500,7 +501,8 @@ pull requests that the dataset already holds.
 
 Each part keeps one reason: a token in an answer, or else the reason that is hardest to fix.
 Another one can therefore appear after you have fixed the first, but a reason that a new
-attempt fixes never hides one that needs more from you.
+attempt fixes never hides one that needs more from you. The exception is `rate_limit_stop`, which
+hides every reason but a token in an answer: such a part was not fully tried.
 
 `calibrate` still works if only reviews or lifecycle events are missing. It does not use
 the reviews of a pull request whose review list is incomplete, and does not fit a pull
@@ -509,6 +511,30 @@ script](live-workflow.md) need complete collections. For an `invalid_record` in 
 or lifecycle events of one pull request, you can also collect an interval that leaves out
 that pull request into a new directory. For the pull-request list this does not help,
 because `collect` always reads the whole list.
+
+### When GitHub keeps refusing
+
+**`collect` stops early after a rate limit has ended three parts in a row**, each after all its retries.
+It sends no further request, saves what it has, and says once how many parts it left out:
+
+```text
+Stopped early: GitHub kept refusing requests because of a rate limit. Parts left out: 197. Wait, for example for an hour, then repeat the collection with --resume. It collects everything again and replaces this dataset.
+```
+
+`inspect` prints the same line and saves it in `report.md`, with the two counts in `rate_limit_stop` of
+`inspection.json`. The parts that GitHub did refuse keep `retry_limit`. A part counts as left out if any
+of its requests was.
+
+- Core data comes first. If only optional data was left out, the line says so, and the stop does not change
+  the exit code. `calibrate` and `prepare-validation` then print the line too, because the calibrated
+  deployment time can be missing for this reason.
+- `--resume` does not fetch only the rest. It starts at the first page, and the new dataset replaces this
+  one, even if GitHub refuses again and the new one holds less. Copy the dataset first if you need it.
+- Any other answer in between, such as data or a missing permission, starts the count again. Server errors
+  and lost connections neither count nor stop the run. The [transport](github-transport.md#when-github-keeps-refusing)
+  lists every case.
+- `--merge-queue` reads the queue settings and events through GraphQL, which has its own limits. If GitHub
+  refuses only these, the parts that need them are left out and the other data still arrives.
 
 ## Observation times
 

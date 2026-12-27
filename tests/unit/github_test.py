@@ -3,7 +3,7 @@
 import inspect
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 
 import httpx
@@ -428,6 +428,121 @@ def test_the_last_answer_of_a_failed_collection_delays_the_next_one(
     else:
         resumed = 101 + expected_wait + (0.25 if expected_wait else 0)
         assert (following, sent) == ([None] * 2, [*failed, ("/b", resumed), ("/b", resumed + 2)])
+
+
+def lose_connection() -> httpx.Response:
+    raise httpx.ConnectError("")
+
+
+REFUSED = httpx.Response(429, headers={"Retry-After": "5"})
+# What one collection is answered. A callable raises or gives a body that can be read only once.
+ANSWERS: dict[str, list[httpx.Response | Callable[[], httpx.Response]]] = {
+    "refused": [REFUSED],
+    "secondary": [httpx.Response(403, text="You have exceeded a secondary rate limit.")],
+    "moved, refused": [httpx.Response(301, headers={"location": "/moved"}), REFUSED],
+    "page, refused": [httpx.Response(200, json=[], headers={"Link": '</next>; rel="next"'}), REFUSED],
+    "long": [httpx.Response(429, headers={"Retry-After": "4000"})],
+    "broken 403": [lambda: httpx.Response(403, stream=BreakingStream(httpx.ReadError("")))],
+    "broken limit": [
+        lambda: httpx.Response(403, headers={"Retry-After": "5"}, stream=BreakingStream(httpx.ReadError("")))
+    ],
+    "500": [httpx.Response(500)],
+    "503": [httpx.Response(503, headers={"Retry-After": "5"})],
+    "lost": [lose_connection],
+    "200": [httpx.Response(200, json=[])],
+    "401": [httpx.Response(401)],
+    "403": [httpx.Response(403)],
+    "404": [httpx.Response(404)],
+    # The only one with a retry.
+    "refused, lost": [REFUSED, lose_connection],
+}
+
+
+@pytest.mark.parametrize(
+    "parts,reason",
+    [
+        (["refused", "secondary"], None),
+        (["refused", "secondary", "broken limit"], "rate_limit_stop"),
+        # A renamed repository redirects every request, which does not show that the limit has ended.
+        (["moved, refused"] * 3, "rate_limit_stop"),
+        # Any answer to the request itself does, also one inside a collection that is then refused.
+        *((["refused", "refused", answer, "refused"], None) for answer in ("200", "401", "403", "404")),
+        (["refused", "refused", "page, refused"], None),
+        (["page, refused", "refused", "refused"], "rate_limit_stop"),
+        # These failures show neither, so they do not count and do not start the count again.
+        *(([failure] * 4, None) for failure in ("500", "503", "lost", "broken 403")),
+        *((["refused", "refused", failure, "refused"], "rate_limit_stop") for failure in ("500", "503", "lost")),
+        # The last answer decides.
+        (["refused, lost"] * 4, None),
+        (["long"] * 4, "wait_limit"),
+    ],
+)
+def test_three_collections_in_a_row_that_end_in_a_rate_limit_stop_all_later_ones(
+    parts: list[str], reason: str | None
+) -> None:
+    now = 100.0
+    answers = [answer for part in parts for answer in ANSWERS[part]]
+    paths: list[str] = []
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/last":
+            return httpx.Response(200, json=[])
+        answer = answers.pop(0)
+        return answer() if callable(answer) else answer
+
+    with GitHubTransport(
+        limits=TransportLimits(max_retries=int("refused, lost" in parts)),
+        transport=httpx.MockTransport(respond),
+        sleep=sleep,
+        clock=lambda: now,
+        jitter=lambda: 0,
+    ) as github:
+        for _ in parts:
+            assert github.collect("/part").reason != "rate_limit_stop"
+        last = github.collect("/last")
+    assert (last.reason, last.status == "complete") == (reason, reason is None)
+    assert ("/last" in paths) == (reason is None)
+
+
+@pytest.mark.parametrize("refused_api", ["graphql", "rest"])
+def test_refused_queries_stop_only_queries_and_refused_rest_requests_stop_both(
+    monkeypatch: pytest.MonkeyPatch, refused_api: str
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    refusing = True
+    sent = {"graphql": 0, "rest": 0}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        api = "graphql" if request.url.path == "/graphql" else "rest"
+        sent[api] += 1
+        if refusing and api == refused_api:
+            return httpx.Response(429)
+        if api == "rest":
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={"data": {"repository": {"mergeQueue": None}}})
+
+    with GitHubTransport(
+        limits=TransportLimits(max_retries=0),
+        transport=httpx.MockTransport(respond),
+        sleep=lambda _: None,
+        clock=lambda: 0,
+        jitter=lambda: 0,
+    ) as github:
+        # Each API has its own limits, so an answer from the other one does not start the count again.
+        for _ in range(3):
+            github.query("merge_queue_configuration", {})
+            github.collect("/a")
+        refusing = False
+        query, rest = github.query("merge_queue_configuration", {}), github.collect("/a")
+    stopped = ("unavailable", "rate_limit_stop")
+    assert (query.status, query.reason) == stopped
+    assert (rest.status, rest.reason) == (stopped if refused_api == "rest" else ("complete", None))
+    assert sent == {"graphql": 3, "rest": 3 if refused_api == "rest" else 4}
 
 
 @pytest.mark.parametrize(

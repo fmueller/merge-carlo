@@ -34,7 +34,13 @@ from merge_carlo.calibration import (
     write_calibration,
 )
 from merge_carlo.cohort import SourceError, collect_cohort
-from merge_carlo.completeness import describe_unknown_dismissals, dismissal_counts, stopped_by
+from merge_carlo.completeness import (
+    describe_stop,
+    describe_unknown_dismissals,
+    dismissal_counts,
+    stop_summary,
+    stopped_by,
+)
 from merge_carlo.configuration import ExecutionConfig, load_scenario_config
 from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
@@ -505,7 +511,7 @@ def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) 
             dataset_hash = store.content_hash(manifest.id)
     except (OSError, SourceError, StoreError, ValueError) as error:
         return _blocked(repository, slug, "collection", _with_kept_results(error, repo_dir), dataset=dataset_path)
-    for line in describe_unknown_dismissals(dismissal_counts(data)):
+    for line in [*describe_stop(stop_summary(data)), *describe_unknown_dismissals(dismissal_counts(data))]:
         print(f"{repository}: {line}")
 
     inspection_dir = repo_dir / "inspection"

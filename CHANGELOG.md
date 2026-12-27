@@ -285,9 +285,12 @@ Notable user-facing changes are recorded here using
   `invalid_response`. See [bounds and retries](docs/github-transport.md#bounds-and-retries).
 - `collect` now respects the wait that GitHub asks for with its last refusal. Before, it gave up
   on that part and sent the next request at once. After a rate limit that names no time, or a `403`
-  that breaks off, it waits one minute. If GitHub keeps refusing, a run with many pull requests takes
-  longer than before. A server error or a lost connection by itself adds no wait. See
+  that breaks off, it waits one minute. A server error or a lost connection by itself adds no wait. See
   [bounds and retries](docs/github-transport.md#bounds-and-retries).
+- `collect` now stops early if a rate limit ends three parts in a row, instead of trying every
+  remaining part for hours. It saves what it has. `collect`, `inspect` and the live workflow script say how
+  many parts were left out. Wait, then use `--resume`, which collects everything again. See
+  [when GitHub keeps refusing](docs/cohort-collection.md#when-github-keeps-refusing).
 - `collect` now records conversions to draft. GitHub's event name was not
   recognized, so they were dropped silently. Collect again to add them to an
   existing dataset.

@@ -51,6 +51,10 @@ _QUERIES: dict[QueryName, str] = {
 }
 
 
+# After so many collections in a row that end in a rate limit, a transport sends nothing more.
+_MAX_REFUSED = 3
+
+
 def _query_page(name: QueryName, data: object) -> tuple[list[object] | None, str | None]:
     """Return the records of one answer and the cursor of the next page, or None for an unexpected form."""
 
@@ -175,6 +179,8 @@ class GitHubTransport:
         self._sleep, self._clock, self._jitter = sleep, clock, jitter
         self._lock = threading.Lock()
         self._ready_at = 0.0
+        # Collections in a row that a rate limit ended. Most of GitHub's limits are separate for its two APIs.
+        self._refused = {"rest": 0, "graphql": 0}
         # All requests so far, with retries, redirects and pages, so a caller can bound several collections together.
         self.requests_sent = 0
 
@@ -263,6 +269,10 @@ class GitHubTransport:
         are returned only for a single-page complete response. `records_key` names
         the list in a response that wraps it in an object. `stamp` is the clock
         behind `Collection.requested_at`.
+
+        After three REST collections in a row that a rate limit ended, this transport sends nothing
+        more: every later collection and query is unavailable with `rate_limit_stop`. Three such
+        queries stop only later queries.
         """
         with self._lock, _private_diagnostics():
             return self._collect(path, etag, last_modified, single, records_key, stamp)
@@ -303,11 +313,16 @@ class GitHubTransport:
         pages = requests = retries = 0
         seen: set[str] = set()
         cursor: str | None = None
+        api = "graphql" if query else "rest"
+        # Whether the last answer was a refusal because of a rate limit.
+        limited = False
 
         def failed(reason: str, *, partial: bool = False) -> Collection:
             status: Literal["partial", "unavailable"] = "partial" if pages or partial else "unavailable"
             return Collection(self.api_version, status, reason, records, requested_at)
 
+        if max(self._refused["rest"], self._refused[api]) >= _MAX_REFUSED:
+            return failed("rate_limit_stop")
         try:
             url = self._target(self._origin, path)
             headers = {
@@ -335,6 +350,7 @@ class GitHubTransport:
                     self._sleep(wait)
                 requests += 1
                 self.requests_sent += 1
+                limited = False
                 body: dict[str, object] | None = None
                 if query:
                     after = {"after": cursor} if cursor else {}
@@ -375,6 +391,8 @@ class GitHubTransport:
                                 payload.extend(chunk)
                         except httpx.TransportError:
                             # The lost part of a 403 could have named a secondary rate limit, so wait as for one.
+                            # Only its headers prove one.
+                            limited = status == 403 and _names_limit(response.headers)
                             if not self._back_off(retries, response.headers, limited=status == 403):
                                 return failed("network_error")
                             retries += 1
@@ -391,7 +409,7 @@ class GitHubTransport:
                     ):
                         return failed("invalid_payload")
                     error_types = {str(item.get("type")) for item in errors or []}
-                    rate_limited = status == 429 or (
+                    limited = status == 429 or (
                         (status == 403 or bool(errors))
                         and (
                             _names_limit(response.headers)
@@ -399,11 +417,13 @@ class GitHubTransport:
                             or "RATE_LIMITED" in error_types
                         )
                     )
-                    if rate_limited or status >= 500:
-                        if not self._back_off(retries, response.headers, limited=rate_limited):
+                    if limited or status >= 500:
+                        if not self._back_off(retries, response.headers, limited=limited):
                             return failed("retry_limit")
                         retries += 1
                         continue
+                    # A redirect does not get here. GitHub can send one before it refuses the request itself.
+                    self._refused[api] = 0
                     if status != 200:
                         return failed(
                             {401: "authentication", 403: "permission", 304: "not_modified"}.get(status, "unavailable")
@@ -464,3 +484,5 @@ class GitHubTransport:
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, UnicodeError, RecursionError):
             # Never interpolate a URL, credential, response, or underlying error.
             return failed("invalid_response")
+        finally:
+            self._refused[api] += limited

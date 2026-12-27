@@ -19,10 +19,12 @@ from merge_carlo.completeness import (
     describe_delivery,
     describe_incomplete,
     describe_queue,
+    describe_stop,
     dismissal_counts,
     incomplete_collections,
     queue_summary,
     refused_access,
+    stop_summary,
 )
 from merge_carlo.quality import QualitySignals, quality_summary, render_quality
 from merge_carlo.store import (
@@ -543,6 +545,7 @@ def inspect_dataset(
         },
         "endpoint_coverage": endpoint_coverage,
         "incomplete_collections": incomplete,
+        "rate_limit_stop": stop_summary(data),
         "ci_checks": ci,
         "merge_queue": queue_summary(data),
         "delivery": delivery_summary(data),
@@ -606,6 +609,9 @@ def render_inspection(report: dict[str, object]) -> str:
     if incomplete:
         lines.extend(["", "## Incomplete collections", ""])
         lines.extend(line if line.startswith("- ") else f"- {line}" for line in incomplete)
+    stop = describe_stop(cast(dict[str, int], report["rate_limit_stop"]))
+    if stop:
+        lines.extend(["", "## Collection stopped early", "", *(f"- {line}" for line in stop)])
     ci = describe_ci(cast(dict[str, object], report["ci_checks"]))
     if ci:
         lines.extend(["", "## Optional CI checks", "", *(f"- {line}" for line in ci)])

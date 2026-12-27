@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sqlite3
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from typer.testing import CliRunner
 
 from merge_carlo import __version__
 from merge_carlo.cli import app
+from merge_carlo.github import GitHubTransport
 from merge_carlo.store import Batch, ProjectedStore, WorkspaceKey
 from tests.unit.documentation_test import synthetic_calibration_inputs
 
@@ -297,7 +299,8 @@ def test_denied_ci_succeeds_without_advising_resume_and_core_failures_still_exit
     args += ["--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z", "--ci-checks"]
     ci_lines = [
         "Optional CI checks could not be fully read for 1 of 2 pull requests: permission (1). This does not "
-        "affect the other collections. Estimates based on CI checks leave out these pull requests.",
+        "affect pull requests, reviews and lifecycle events. Estimates based on CI checks leave out these pull "
+        "requests.",
         "Pull requests for which GitHub returned no CI check: 1. Their CI result is unknown, not successful.",
         f"{DENIED} CI checks (Checks, Commit statuses).",
         CLASSIC_TOKEN + NO_CHECKS,
@@ -364,7 +367,7 @@ def test_queue_history_is_never_reported_as_no_queue(
         markdown = (inspection / "report.md").read_text(encoding="utf-8")
         assert ("## Merge queue" in markdown) == ("No simulation assumption" in markdown) == (name == "denied")
         assert ("Partial and unavailable endpoint collections" in markdown) == (name == "denied")
-    denied = "pull requests: permission (1). This does not affect the other collections."
+    denied = "pull requests: permission (1). This does not affect pull requests, reviews and lifecycle events."
     assert lines["denied"] == [
         "Collection complete.",
         "Merge queue history: unavailable. This does not show that the repository has no queue.",
@@ -423,8 +426,8 @@ def test_delivery_history_never_guesses_production_and_never_changes_the_exit_co
         "--production-environment. This does not show that there is no pipeline.",
         "Updates of the default branch: none stored. Checks on it: 0.",
         "Direct commits to the default branch: unavailable. Pushes stored: 0.",
-        f"Optional delivery history that is not complete: {trunk}, {unstated}. This does not affect the other "
-        "collections.",
+        f"Optional delivery history that is not complete: {trunk}, {unstated}. This does not affect pull "
+        "requests, reviews and lifecycle events.",
         f"{DENIED} trunk updates (Contents), trunk checks (Actions, Checks).",
         CLASSIC_TOKEN + NO_CHECKS,
     ]
@@ -496,6 +499,70 @@ def test_one_cause_for_all_optional_data_is_explained_once_with_the_access_of_ea
     assert "## Access to optional data\n\n" + "".join(f"- {line}\n" for line in lines[-2:]) in markdown
     for text in (result.output, inspected.output, markdown):
         assert not any(marker in text for marker in ("private-token", "MARKER", "https://"))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("answered", "requests", "left_out", "first"),
+    [
+        # Refused are the reviews and events of the second pull request and the reviews of the third.
+        (5, 5 + 3 * 4, "20", "Collection incomplete. Parts affected: 6."),
+        # Refused are both CI requests of the first pull request and one of the second.
+        (11, 11 + 3 * 4, "16, all of them optional", "Collection complete."),
+        # Refused are the queue settings and the events of two pull requests. Deployments and trunk still arrive.
+        (None, 11 + 8 + 3 * 4 + 2, "4, all of them optional", "Collection complete."),
+    ],
+    ids=["core", "optional", "graphql"],
+)
+def test_a_run_that_github_keeps_refusing_stops_and_says_so_once(
+    runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answered: int | None,
+    requests: int,
+    left_out: str,
+    first: str,
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    monkeypatch.setattr("merge_carlo.cli.GitHubTransport", partial(GitHubTransport, sleep=lambda _: None))
+    created = "2026-01-05T00:00:00Z"
+    pulls = [
+        {"id": number, "number": number, "state": "open", "created_at": created, "updated_at": created}
+        | {"head": {"sha": f"{number:040x}"}}
+        for number in range(1, 5)
+    ]
+    sent = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        path = request.url.path
+        if path == "/graphql" if answered is None else sent > answered:
+            return httpx.Response(403, text="You have exceeded a secondary rate limit.")
+        if path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91, "default_branch": "main"})
+        if path.endswith("/check-runs"):
+            return httpx.Response(200, json={"check_runs": []})
+        return httpx.Response(200, json=pulls if path.endswith("/pulls") else [])
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    out = tmp_path / "out"
+    args = ["collect", "--repo", "example/repo", "--out", str(out), "--workspace", str(tmp_path / "private")]
+    args += ["--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    result = runner.invoke(app, [*args, "--ci-checks", "--merge-queue", "--delivery-history"])
+    assert (result.exit_code, result.stderr) == (3 if answered == 5 else 0, "")
+    assert sent == requests
+    lines = result.stdout.splitlines()
+    stop = (
+        f"Stopped early: GitHub kept refusing requests because of a rate limit. Parts left out: {left_out}. Wait, for "
+        "example for an hour, then repeat the collection with --resume. It collects everything again and replaces "
+        "this dataset."
+    )
+    assert (lines[0], lines.count(stop)) == (first, 1)
+    inspection = tmp_path / "inspection"
+    inspected = runner.invoke(app, ["inspect", "--dataset", str(out / "dataset.sqlite"), "--out", str(inspection)])
+    assert inspected.stdout.splitlines()[2:] == [line for line in lines if line != "Collection complete."]
+    assert (inspection / "report.md").read_text(encoding="utf-8").count(f"- {stop}\n") == 1
 
 
 @pytest.mark.unit
@@ -907,6 +974,17 @@ def test_calibrate_names_the_access_that_a_missing_pipeline_duration_needs(runne
     result = runner.invoke(app, _calibrate_args(paths, tmp_path / "second"))
     assert result.exit_code == 0, result.output
     assert "Reviews or lifecycle events are incomplete: GitHub rejected the GITHUB_TOKEN of that " in result.stdout
+
+
+@pytest.mark.unit
+def test_calibrate_says_that_a_stop_left_out_the_deployments(runner: CliRunner, tmp_path: Path) -> None:
+    left_out = Batch("deployments", [], status="unavailable", reason="rate_limit_stop")
+    paths, _ = synthetic_calibration_inputs(tmp_path / "inputs", (left_out,))
+    result = runner.invoke(app, _calibrate_args(paths, tmp_path / "model"))
+    assert result.exit_code == 0, result.output
+    assert "Pipeline duration: unavailable (no_production_deployment)" in result.stdout
+    assert result.stdout.count("Stopped early: ") == 1
+    assert "Parts left out: 1, all of them optional." in result.stdout
 
 
 @pytest.mark.unit

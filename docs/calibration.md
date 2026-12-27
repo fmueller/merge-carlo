@@ -395,7 +395,7 @@ up to `model-card.json` of an experiment. It does not change the evidence status
 | Reason | What to do |
 | --- | --- |
 | `delivery_history_not_requested` | Collect with `--delivery-history` and `--production-environment` |
-| `no_production_deployment` | No deployment to a declared environment is known before the cutoff, or the data was collected before the first one. This does not show that there is no pipeline. |
+| `no_production_deployment` | No deployment to a declared environment is known before the cutoff, or the data was collected before the first one. This does not show that there is no pipeline. If the command also prints `Stopped early`, `collect` [left data out](cohort-collection.md#when-github-keeps-refusing), possibly the deployments: collect again later. |
 | `deployment_history_token_rejected` | GitHub rejected the token when the deployments or their statuses were read, and without that there might be enough. Collect again with a valid one. |
 | `deployment_history_access_denied` | GitHub denied access to them. Correct the [access](cohort-collection.md#access) and collect again. |
 | `deployment_history_not_returned` | GitHub returned no deployment. There may be none, or the token may lack [access](cohort-collection.md#access). |

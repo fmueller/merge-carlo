@@ -653,7 +653,7 @@ def collect_cohort(
     with `ci`, and merge queue history with the checks of its groups only with
     `merge_queue`. Deployments, updates of trunk and its checks are requested only with
     `delivery`; `production` declares the names of the production environments. A failed
-    request for any of them leaves the other collections unaffected.
+    request for any of them leaves the pull requests, reviews and lifecycle events unaffected.
     """
     if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository) or repository.split("/")[1] in {".", ".."}:
         raise StoreError("invalid repository")

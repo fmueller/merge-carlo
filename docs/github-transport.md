@@ -120,8 +120,36 @@ after a limit without a deadline. The other failures ask for nothing, and the ne
 collection has its own retries. A server error, or a `200` that broke off, with an
 unreadable `Retry-After` waits 1 second. If the wait is longer than `max_wait`, the
 following collections end with `wait_limit` and send nothing until it is short enough.
-While GitHub keeps refusing, each collection waits for its retries and then once more, so
-a run with many pull requests can take hours.
+
+### When GitHub keeps refusing
+
+After three collections in a row that a rate limit ended, the transport sends nothing more, because
+GitHub can [ban an integration that goes
+on](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#handle-rate-limit-errors-appropriately).
+Every later collection is `unavailable` with the reason `rate_limit_stop`. This lasts as long as the
+transport, so create a new one to try again. The number is fixed. The last answer that a collection
+gets decides whether it counts:
+
+| Last answer | Effect on the count |
+|---|---|
+| `429`, a `403` or a GraphQL error that names a rate limit, or a `403` that broke off after such headers | Counts |
+| Any other answer to the request itself, such as data, `401`, `403` for a missing permission, or `404` | Starts again at zero |
+| A server error, also with `Retry-After`; a lost connection; an answer that broke off without proof of a limit; an answer that merge-carlo refuses or cannot read, such as one that is too large, holds your token or is not valid JSON | None |
+| No request, for example after `wait_limit` or for a query without a token | None |
+
+A refusal that a retry overcomes therefore starts the count again. So does a page that arrives before the
+next one is refused, and that collection then counts as the first. A redirect does not, because GitHub
+redirects every request to a renamed repository, also during a limit.
+
+Most of GitHub's limits are [separate for REST and
+GraphQL](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api), so each
+has its own count, which an answer from the other leaves alone. Three refused queries stop only later queries.
+Three refused REST collections stop both: a run gets nearly all its data through REST, and some limits
+are shared.
+
+Without a stated deadline, the three collections take about 23 minutes. If GitHub names a wait each time,
+they take up to eleven such waits. The stop does not limit a run in which GitHub answers again in between.
+Server errors with a long `Retry-After` do not stop it either: each collection still waits for its retries.
 
 Injected clock, sleep, jitter and `httpx.MockTransport` support deterministic offline
 tests.

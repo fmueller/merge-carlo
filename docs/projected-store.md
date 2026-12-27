@@ -257,7 +257,9 @@ complete; unavailable/not-requested collections cannot contain observations.
 The [reasons](cohort-collection.md#when-a-collection-is-incomplete) `invalid_record` and
 `conflicting_records` were both stored as `invalid_payload` before. Without them, the
 file could not say whether a new attempt can help. An older dataset keeps its reason and
-its content hash. Versions that do not know the new reasons cannot read them.
+its content hash. `rate_limit_stop` marks a collection that was [left
+out](cohort-collection.md#when-github-keeps-refusing); earlier versions requested it and stored
+`retry_limit`. Versions that do not know the new reasons cannot read them.
 
 `save` replaces only the named extraction in one transaction, including its old
 children and statuses. A failure or interruption rolls back to the previous

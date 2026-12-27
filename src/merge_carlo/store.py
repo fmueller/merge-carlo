@@ -164,6 +164,7 @@ Reason = Literal[
     "unsafe_url",
     "invalid_response",
     "interrupted",
+    "rate_limit_stop",
     "not_stated",
 ]
 

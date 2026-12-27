@@ -7,6 +7,7 @@ import shlex
 import shutil
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Self, cast
 from uuid import uuid4
@@ -18,6 +19,7 @@ import yaml
 from merge_carlo.calibration import calibrate_model, load_assumptions, write_calibration
 from merge_carlo.configuration import load_scenario_config
 from merge_carlo.features import build_features
+from merge_carlo.github import GitHubTransport
 from merge_carlo.store import Manifest, ProjectedStore, WorkspaceKey
 from scripts import run_live_workflow as workflow
 from tests.unit.holdout_test import CUTOFF, END, OBSERVED, calibrate, dataset
@@ -306,6 +308,38 @@ def test_resume_after_an_incomplete_collection_replaces_its_inspection(
     (repository,) = json.loads((output / "summary.json").read_text())["repositories"]
     assert repository["stage"] == "calibration"
     assert "Incomplete collections" not in inspection.read_text()
+
+
+def test_a_repository_that_github_keeps_refusing_stops_and_the_next_one_still_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(workflow, "GitHubTransport", partial(GitHubTransport, sleep=lambda _: None))
+    monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
+    created = "2026-04-05T00:00:00Z"
+    pulls = [
+        {"id": number, "number": number, "state": "open", "created_at": created, "updated_at": created}
+        for number in (1, 2, 3)
+    ]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.startswith("/repos/first/repo/") and not path.endswith("/pulls"):
+            return httpx.Response(429)
+        if path.count("/") == 3:
+            return httpx.Response(200, json={"id": 91})
+        return httpx.Response(200, json=pulls if path.endswith("/pulls") else [])
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    output = tmp_path / "out"
+    arguments = ["--repo", "first/repo", "--repo", "second/repo", "--out", str(output)]
+    assert workflow.main([*arguments, "--workspace", str(tmp_path / "private")]) == 3
+    assert "first/repo: Stopped early: GitHub kept refusing requests because of a rate limit. Parts left out: 3. " in (
+        capsys.readouterr().out
+    )
+    first, second = json.loads((output / "summary.json").read_text())["repositories"]
+    assert "because of a rate limit, so the collection stopped early; inspection/report.md" in first["error"]
+    # The pull requests of the second repository arrived, but none has a known readiness.
+    assert (first["stage"], second["stage"]) == ("collection", "calibration")
 
 
 class _FinishedRun:

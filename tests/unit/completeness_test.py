@@ -21,6 +21,7 @@ from merge_carlo.completeness import (
     queue_summary,
     reason_to_keep,
     refused_access,
+    stop_summary,
     stopped_by,
 )
 from merge_carlo.store import Reason
@@ -50,6 +51,7 @@ FIXES: dict[str, str | None] = {
     "retry_limit": "",
     "network_error": "",
     "interrupted": "",
+    "rate_limit_stop": "",
     "not_stated": None,
 }
 
@@ -81,7 +83,8 @@ def test_only_a_refusal_of_the_repository_is_blamed_on_the_token() -> None:
         assert ("GITHUB_TOKEN" in message) == refused, message
         # Nothing was collected that could be resumed, and the live script keeps 500 characters.
         assert "--resume" not in message and len(message) < 350
-    assert "rate limit" in describe_repository_failure("retry_limit")
+    for reason in ("retry_limit", "rate_limit_stop"):
+        assert "rate limit" in describe_repository_failure(reason)
     assert "connection" in describe_repository_failure("network_error")
 
 
@@ -94,6 +97,7 @@ def test_a_command_that_stops_names_a_refusal_only_of_what_it_needs() -> None:
     assert "rejected the GITHUB_TOKEN" in stopped_by(dataset(("reviews", 1001, "authentication")))
     # Not certain, because GitHub does not say why.
     assert "possibly because" in stopped_by(dataset(("reviews", 1001, "unavailable")))
+    assert "stopped early" in stopped_by(dataset(("reviews", 1001, "rate_limit_stop")))
     assert stopped_by(dataset(("ci_observations", 1001, "permission"))) == ""
 
 
@@ -147,7 +151,7 @@ def test_an_unexplained_gap_mentions_access_only_if_nothing_shows_that_the_token
     assert advice(("deployments", None, "complete", None), statuses) == []
     assert "deployment statuses" in advice(("deployments", None, "unavailable", "unavailable"), statuses)[0]
     # Neither is a refusal, nor is a gap that GitHub never fills.
-    for reason in ("retry_limit", "network_error", "wait_limit", "not_stated"):
+    for reason in ("retry_limit", "rate_limit_stop", "network_error", "wait_limit", "not_stated"):
         assert (
             advice(("ci_observations", None, "unavailable", reason), ("deployments", None, "unavailable", reason)) == []
         )
@@ -160,6 +164,9 @@ def test_a_collection_keeps_the_reason_that_matters_most() -> None:
     # A leaked token is urgent, even when something else cannot be fixed at all.
     assert reason_to_keep(["invalid_record", "credential_in_response"]) == "credential_in_response"
     assert reason_to_keep(["network_error", "wait_limit"]) == "wait_limit"
+    # Otherwise nobody would learn that something was left out.
+    assert reason_to_keep(["unavailable", "rate_limit_stop", "invalid_record"]) == "rate_limit_stop"
+    assert reason_to_keep(["rate_limit_stop", "credential_in_response"]) == "credential_in_response"
     assert reason_to_keep([]) is None
 
 
@@ -371,6 +378,11 @@ def test_group_time_comes_only_from_complete_first_attempts_on_the_group_commit(
     assert "unavailable" not in refused_access(ci_summary(data), queue, delivery_summary(data))
     cast(list[dict[str, object]], data["collection_status"])[-1].update(status="partial", reason="permission")
     assert "are stored, but incomplete (permission). They may" in describe_queue(queue_summary(data))[1]
+    # Such a list leaves the status of its collection complete, but a stop can leave out nothing else.
+    data["ci_observations"] = [
+        group_check(number, commit, 5, 20, job_list_reason="rate_limit_stop") for number, commit in ((1, "a"), (2, "b"))
+    ]
+    assert stop_summary(data) == {"core": 0, "optional": 2}
 
 
 def test_a_token_leaked_through_queue_or_delivery_history_is_still_urgent() -> None:

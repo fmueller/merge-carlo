@@ -24,11 +24,13 @@ from merge_carlo.completeness import (
     describe_incomplete,
     describe_missing_reviewers,
     describe_queue,
+    describe_stop,
     describe_unknown_dismissals,
     dismissal_counts,
     incomplete_collections,
     queue_summary,
     refused_access,
+    stop_summary,
     stopped_by,
 )
 from merge_carlo.configuration import export_schemas, load_quality_signals, load_scenario_config
@@ -295,6 +297,7 @@ def collect(
     ci, queue, delivery = ci_summary(data), queue_summary(data), delivery_summary(data)
     for line in [
         *(incomplete or ["Collection complete."]),
+        *describe_stop(stop_summary(data)),
         *describe_ci(ci),
         *describe_queue(queue),
         *describe_delivery(delivery),
@@ -341,6 +344,7 @@ def inspect(
     )
     for line in [
         *incomplete,
+        *describe_stop(cast(dict[str, int], inspected["rate_limit_stop"])),
         *describe_ci(ci),
         *describe_queue(queue),
         *describe_delivery(delivery),
@@ -418,8 +422,11 @@ def calibrate(
         _emit(ctx, f"Evidence flag: {flag}")
     if refused := stopped_by(data, "reviews", "lifecycle_events"):
         _emit(ctx, f"Reviews or lifecycle events are incomplete: {refused}{INCOMPLETE_HINT}.")
+    stop = stop_summary(data)
     for line in [
         *describe_pipeline(result.model),
+        # The deployments may be among the parts left out. The line above covers reviews and lifecycle events.
+        *(describe_stop(stop) if stop["optional"] else []),
         *describe_unknown_dismissals(dismissal_counts(data)),
         *describe_missing_reviewers(data, reviewers),
     ]:
@@ -471,6 +478,7 @@ def prepare_validation(
     )
     for line in [
         *describe_pipeline_access(load_model(out / "model" / "model.json").model.pipeline),
+        *describe_stop(stop_summary(data)),
         *describe_unknown_dismissals(dismissal_counts(data)),
         *describe_missing_reviewers(data, reviewers),
     ]:

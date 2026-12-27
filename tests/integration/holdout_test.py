@@ -117,6 +117,8 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
         "--delivery-history",
     )  # fmt: skip
     assert code == 0, output
+    with sqlite3.connect(tmp_path / "data/dataset.sqlite") as database:
+        database.execute("UPDATE collection_status SET reason = 'rate_limit_stop' WHERE kind = 'trunk_updates'")
     (tmp_path / "reviewers.json").write_text(
         json.dumps([WorkspaceKey(key).actor(account) for account in (7, LATE_REVIEWER)]), encoding="utf-8"
     )
@@ -133,6 +135,7 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
     assert "Declared human reviewers" not in output
     # The prepared model can be simulated too, so its missing pipeline values are explained.
     assert "permission: GitHub denied access." in output and "deployments (Deployments)" in output
+    assert "Parts left out: 1, all of them optional." in output
     # 49 of the 56 fitted pull requests have seven-day follow-up, and the decision of one is unknown.
     assert json.loads((prepared / "model/calibration.json").read_text())["substantive_decisions"] == 48
     assert b"PRIVATE" not in (tmp_path / "data/dataset.sqlite").read_bytes()

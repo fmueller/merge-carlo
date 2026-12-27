@@ -36,7 +36,7 @@ def _raise_limit(subject: str, option: str) -> str:
 
 # A leaked token comes first, then the reasons from the hardest to fix to the easiest. The order decides which
 # reason a collection keeps and which entries are listed first, so a reason that a plain new attempt fixes
-# never hides one that needs more.
+# never hides one that needs more. Only `reason_to_keep` treats a stop differently.
 _ADVICE: dict[Reason, str] = {
     "credential_in_response": (
         "A response contained your GITHUB_TOKEN and was discarded. Revoke the token, set a new one, "
@@ -70,11 +70,14 @@ _ADVICE: dict[Reason, str] = {
         "collection with --resume once. If this reason returns, further attempts are unlikely to help."
     ),
     "wait_limit": "GitHub asked for a wait of more than an hour. Repeat the collection with --resume after it.",
-    "retry_limit": f"GitHub kept refusing because of a rate limit or a server error. Wait a few minutes. {_AGAIN}",
+    "retry_limit": (
+        f"GitHub kept refusing because of a rate limit or a server error. Wait at least a few minutes. {_AGAIN}"
+    ),
     "conflicting_records": f"GitHub sent two different versions of one record. {_AGAIN}",
     "invalid_response": f"A response broke off or could not be read. {_AGAIN}",
     "network_error": f"The connection to GitHub failed. {_AGAIN}",
     "interrupted": f"The collection stopped before it was saved. {_AGAIN}",
+    "rate_limit_stop": f"Left out, because the collection stopped early. Wait, for example for an hour. {_AGAIN}",
     "not_stated": "GitHub does not state this, so a new attempt does not help.",
 }
 _RANK = {reason: rank for rank, reason in enumerate(_ADVICE)}
@@ -103,12 +106,17 @@ _REPOSITORY_FAILURES: dict[str, str] = {
     "retry_limit": (
         "GitHub kept refusing because of a rate limit or a server error. Wait a few minutes, then repeat the command"
     ),
+    "rate_limit_stop": (
+        "GitHub kept refusing earlier requests because of a rate limit, so the repository was not requested. Wait, "
+        "then repeat the command"
+    ),
     "network_error": "the connection to GitHub failed. Check it, then repeat the command",
 }
 # Why a command stops that needs complete core collections. GitHub does not explain the last one.
 _REFUSED_CORE = {
     "authentication": "GitHub rejected the GITHUB_TOKEN of that collection",
     "permission": "GitHub denied access to some of this data, which needs read access to pull requests",
+    "rate_limit_stop": "GitHub kept refusing requests because of a rate limit, so the collection stopped early",
     "unavailable": (
         "GitHub did not return some of this data, possibly because the GITHUB_TOKEN lacked read access to pull requests"
     ),
@@ -172,7 +180,13 @@ def describe_access(refused: Mapping[str, Collection[str]]) -> list[str]:
 
 
 def reason_to_keep(reasons: list[Reason]) -> Reason | None:
-    """Choose the one reason a collection keeps when several apply."""
+    """Choose the one reason a collection keeps when several apply.
+
+    A stop hides every reason but a leaked token. The collection was not fully tried, and the
+    user could otherwise take data that was left out for data that GitHub does not have.
+    """
+    if "rate_limit_stop" in reasons and "credential_in_response" not in reasons:
+        return "rate_limit_stop"
     return min(reasons, key=_RANK.__getitem__, default=None)
 
 
@@ -227,6 +241,27 @@ def describe_incomplete(report: Mapping[str, object]) -> list[str]:
         lines.append(f"- Not listed: {total - len(listed)}. At most {LISTED_COLLECTIONS} are.")
     lines.extend(f"{row['reason'] or _NO_REASON} ({row['count']}): {row['advice']}" for row in _rows(report, "reasons"))
     return lines
+
+
+def stop_summary(data: Mapping[str, object]) -> dict[str, int]:
+    """Count the parts that were left out because GitHub kept refusing, separately for core and optional data."""
+    kinds = [row["kind"] for row in _rows(data, "collection_status") if row["reason"] == "rate_limit_stop"]
+    core = sum(kind in _KINDS for kind in kinds)
+    jobs = cast(dict[str, int], _unread_job_lists(data)["incomplete_reasons"]).get("rate_limit_stop", 0)
+    return {"core": core, "optional": len(kinds) - core + jobs}
+
+
+def describe_stop(summary: Mapping[str, int]) -> list[str]:
+    """Render `stop_summary` as a message line, or none if nothing was left out."""
+    total = summary["core"] + summary["optional"]
+    if not total:
+        return []
+    optional = "" if summary["core"] else ", all of them optional"
+    return [
+        "Stopped early: GitHub kept refusing requests because of a rate limit. Parts left out: "
+        f"{total}{optional}. Wait, for example for an hour, then repeat the collection with --resume. It collects "
+        "everything again and replaces this dataset."
+    ]
 
 
 def _requested(
@@ -375,7 +410,7 @@ def describe_queue(summary: Mapping[str, object]) -> list[str]:
             named = ", ".join(f"{reason} ({count})" for reason, count in reasons.items())
             lines.append(
                 f"Optional {name} could not be fully read for {counts['incomplete']} of {counts['requested']} pull "
-                f"requests: {named}. This does not affect the other collections."
+                f"requests: {named}. This does not affect pull requests, reviews and lifecycle events."
             )
     jobs = cast(dict[str, object], summary["job_lists"])
     if jobs["incomplete"]:
@@ -491,7 +526,8 @@ def describe_delivery(summary: Mapping[str, object]) -> list[str]:
     }
     named = ", ".join(f"{name.replace('_', ' ')} ({reason or _NO_REASON})" for name, reason in incomplete.items())
     lines.append(
-        f"Optional delivery history that is not complete: {named}. This does not affect the other collections."
+        f"Optional delivery history that is not complete: {named}. This does not affect pull requests, reviews and "
+        "lifecycle events."
     )
     if "credential_in_response" in incomplete.values():
         lines.append(_LEAKED)
@@ -558,8 +594,8 @@ def describe_ci(summary: Mapping[str, object]) -> list[str]:
         named = ", ".join(f"{reason} ({count})" for reason, count in reasons.items())
         lines.append(
             f"Optional CI checks could not be fully read for {summary['incomplete']} of {summary['requested']} pull "
-            f"requests: {named}. This does not affect the other collections. Estimates based on CI checks leave out "
-            "these pull requests."
+            f"requests: {named}. This does not affect pull requests, reviews and lifecycle events. "
+            "Estimates based on CI checks leave out these pull requests."
         )
     if "credential_in_response" in reasons:
         lines.append(_LEAKED)
