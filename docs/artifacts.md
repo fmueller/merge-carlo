@@ -260,13 +260,22 @@ files above the [size limit](#summary-size-limit). It does not authenticate who 
 
 `report` reads a `summary.json` of at most 96 MiB. `simulate` therefore refuses a run before it starts when its
 summary could be larger. **A baseline and 1,000 scenarios fit** with one assumption set, 10-character names and 1,000
-replications. The limit does not cover the memory of `simulate` itself: **that run would need about 14 GB**, because
-`simulate` keeps every measure of every replication until it writes the summary. That took about 14 KB per replication
-of each scenario and the baseline. Building the summary and the report needs memory too: with 2 replications, a run of
-this size needed 1.2 GB.
+replications.
+
+Two other things can stop such a run first:
+
+- **Simulation work.** `simulate` refuses more than 10,000,000 estimated arrivals. The estimate multiplies the arrivals
+  of the busiest template week, plus added demand, by the weeks of warm-up and measurement, rounded up, plus one. It
+  sums this over the scenarios and the baseline and multiplies it by sets and replications. With 1,001 pairs, 20 arrivals
+  a week and four weeks in total, that allows 99 replications. 1,000 replications need fewer than five arrivals in the
+  busiest week, even if the run lasts only one week.
+- **Memory.** `simulate` keeps every measure of every replication until it writes the summary, about 14 KB per
+  replication of each pair. The 99 replications above would need about 1.4 GB for that, and 1,000 about 14 GB. Building
+  the summary and the report needs memory too: with 2 replications, a run of 1,001 pairs needed 1.2 GB.
 
 What counts for the size is the number of pairs of assumption set and scenario, with the baseline as a scenario. With
-default comparisons and up to 1,000 replications, every even split into sets and scenarios fits up to these totals:
+default comparisons and up to 1,000 replications, every even split into sets and scenarios fits up to these totals. A
+file can declare at most 1,000 scenarios, so one set has at most 1,001 pairs.
 
 | Length of all names | Pairs that fit |
 | ---: | ---: |
@@ -275,9 +284,9 @@ default comparisons and up to 1,000 replications, every even split into sets and
 | 100 characters | 750 |
 
 The table assumes ASCII names without commas, brackets, quotation marks or backslashes. Quotation marks, backslashes
-and characters outside ASCII are escaped and count several times. The check assumes the longest possible numbers and reasons, so it also refuses some runs that
-would have fitted. Version 0.1.1 had no such check: it accepted 1,000 scenarios, but could finish a run and then fail
-without saving anything.
+and characters outside ASCII are escaped and count several times. The check assumes the longest possible numbers and
+reasons, so it also refuses some runs that would have fitted. Version 0.1.1 had no such check: it accepted 1,000
+scenarios, but could finish a run and then fail without saving anything.
 
 A summary above 16 MiB may also hold at most 6,000,000 values, because values cost more memory than bytes do. The
 reader counts every comma and opening bracket, also those in names. A few of them in every name can lower the totals

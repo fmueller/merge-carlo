@@ -15,6 +15,8 @@ updated_at: "2026-12-27T03:52:50Z"
 
 `simulate` keeps every measure of every replication as a Python object until it writes `summary.json`, because medians and intervals need all values. With the measures of v0.2.0 this took about 14 KB per replication of each pair of assumption set and scenario. T-106 raised the summary limit, so a baseline and 1,000 scenarios are accepted at 1,000 replications again. Such a run would need about 14 GB. On a smaller machine it would fail after hours of simulation and save nothing.
 
+Few models can reach that size. `simulate` also refuses more than 10,000,000 estimated arrivals, so 1,001 pairs at 1,000 replications need fewer than five arrivals in the busiest week. With 20 arrivals a week and 28 days in total, that limit allows 99 replications, which need about 1.4 GB. The task helps quiet repositories with many scenarios most.
+
 The estimate comes from 51 pairs, one set with a baseline and 50 equal scenarios with 10-character names, on the experiment of `tests/unit/simulation/runner_test.py`: peak memory grew from 114 to 220 MiB between 50 and 200 replications for plain scenarios, and from 112 to 208 MiB with an integration policy that has a merge queue, a review bypass, friction curves and a pipeline.
 
 ## Acceptance
