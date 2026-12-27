@@ -193,16 +193,21 @@ Notable user-facing changes are recorded here using
   numbers, as the exported schema already required: quoted numbers, `yes`
   (a YAML boolean) and `1e3` (which YAML reads as text) are rejected, and the message
   shows how to write `1e3` or a quoted number. So are effort that overflows with its
-  multiplier and more than 100,000 empirical values.
+  multiplier and more than 100,000 empirical values. `calibrate` refuses those too, because
+  `simulate` could not read the model.
 - Scenario and assumption files that would lose a value or never finish are now refused.
   If yours is, change it as the message says. See
   [how a file is checked](docs/configuration.md#how-a-file-is-checked).
   - A key set twice in the same block: join both or delete one. Before, the last one won.
-  - Several blocks after `<<` that set the same key, unless they give it the same single
-    value: set that key beside `<<`. Two `<<` in one block: write one list.
+  - Two `<<` in one block: write one list, as in `<<: [*first, *second]`. If several blocks in
+    it set the same key, the first one wins with every supported PyYAML version.
   - `max_review_visits` or `max_verification_attempts` above 10,000: write `10000`.
   - Aliases that expand a file to more than 3,000,000 keys and values: shorten the repeated
-    list or split the file.
+    list or text, or split the file. A text of more than 100 characters counts as several values.
+  - A name of more than 1,000 characters: write a shorter one.
+  - A whole number of more than 4,300 digits, such as a `root_seed`: write a shorter one.
+  - Some rare YAML forms, listed in
+    [when a file version changes](docs/configuration.md#when-a-file-version-changes).
   - `start` or `end` of an absence given as a number: write a date and time.
   - A duty time with a comma, such as `"10:00:00,5"`: write a point.
   - A base-60 number, such as `1:30`, of more than 10,000 characters: write the plain number.

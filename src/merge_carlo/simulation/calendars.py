@@ -15,7 +15,7 @@ def _zone(name: str) -> ZoneInfo:
     try:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise ValueError(f"unknown timezone: {name}") from exc
+        raise ValueError(f"unknown timezone: {name[:80]}") from exc
 
 
 def _local_to_utc(local: datetime, zone: ZoneInfo) -> datetime:

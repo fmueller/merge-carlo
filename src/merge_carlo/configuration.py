@@ -10,7 +10,7 @@ from contextlib import suppress
 from dataclasses import fields
 from datetime import datetime, time, timezone
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self, TypeVar
+from typing import Annotated, Any, Literal, Self, TypeVar, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
@@ -70,6 +70,11 @@ _MAX_ATTEMPTS = 10_000
 _MAX_EXPANDED_VALUES = 3_000_000
 # Far more than any block can use, so that unknown keys, which are errors, stay few however often aliases repeat them.
 _MAX_BLOCK_KEYS = 100
+# A text counts as one value up to the first length, and as one more for each step beyond it. So what is beyond the
+# first length stays below 12 MB in all texts of a file, with aliases written out.
+_FREE_CHARACTERS = 100
+_CHARACTERS_PER_VALUE = 4
+_MAX_DIGITS = 4_300  # Python writes no longer whole number, so a run could not be saved.
 _EFFORT_COMPOSITION = (
     "Effective service is ceil(sampled active-service seconds × effort_multiplier × effort_factor of the origin), "
     "with a minimum of one second. "
@@ -85,6 +90,10 @@ class _ConfigModel(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+# Every replication saves names again, so aliases alone do not bound what a long one adds.
+_Name = Annotated[str, Field(min_length=1, max_length=1_000)]
 
 
 class RevisionLoopsConfig(_ConfigModel):
@@ -147,7 +156,7 @@ class OriginOverrideConfig(_ConfigModel):
 
 
 class AssumptionSetConfig(_ConfigModel):
-    name: str = Field(min_length=1)
+    name: _Name
     active_service: DurationDistribution = Field(description="Active human-review effort before sensitivity scaling.")
     effort_multiplier: float = Field(default=1, strict=True, gt=0, allow_inf_nan=False, description=_EFFORT_COMPOSITION)
     loops: RevisionLoopsConfig = RevisionLoopsConfig()
@@ -226,7 +235,7 @@ def _local_time(decimals: str, limit: str = "") -> tuple[object, ...]:
 
 
 class WeeklyWindowConfig(_ConfigModel):
-    name: str = Field(min_length=1)
+    name: _Name
     weekday: int = Field(strict=True, ge=0, le=6, description="Monday is 0 and Sunday is 6.")
     # Version 1 has always accepted, and dropped, digits beyond microseconds here.
     start: Annotated[time, *_local_time("+")]
@@ -269,8 +278,8 @@ class AbsenceConfig(_ConfigModel):
 
 
 class CalendarConfig(_ConfigModel):
-    name: str = Field(min_length=1)
-    timezone: str = Field(min_length=1)
+    name: _Name
+    timezone: _Name
     windows: tuple[WeeklyWindowConfig, ...] = Field(fail_fast=True, max_length=1_000)
     absences: tuple[AbsenceConfig, ...] = Field(fail_fast=True, default=(), max_length=100_000)
 
@@ -287,13 +296,13 @@ class CalendarConfig(_ConfigModel):
 
 
 class ReviewerAbsencesConfig(_ConfigModel):
-    reviewer: str = Field(min_length=1)
+    reviewer: _Name
     absences: tuple[AbsenceConfig, ...] = Field(fail_fast=True, min_length=1)
 
 
 class ReviewerConfig(_ConfigModel):
-    name: str = Field(min_length=1)
-    calendar: str = Field(min_length=1)
+    name: _Name
+    calendar: _Name
 
 
 class ExecutionConfig(_ConfigModel):
@@ -515,7 +524,7 @@ class WeeklyTimeConfig(_ConfigModel):
 
 
 class PipelineCalendarConfig(_ConfigModel):
-    timezone: str = Field(min_length=1)
+    timezone: _Name
     times: tuple[WeeklyTimeConfig, ...] = Field(fail_fast=True, min_length=1, max_length=1_000)
 
 
@@ -764,7 +773,7 @@ class FrictionConfig(_ConfigModel):
 
 
 class ScenarioEntryConfig(_ConfigModel):
-    name: str = Field(min_length=1)
+    name: _Name
     demand: DemandConfig | None = None
     calendars: tuple[CalendarConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_CALENDARS)
     absences: tuple[ReviewerAbsencesConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_REVIEWERS)
@@ -846,8 +855,8 @@ class ScenarioEntryConfig(_ConfigModel):
 
 
 class RunNameConfig(_ConfigModel):
-    assumption: str = Field(min_length=1, description="Assumption set name; `base` without an assumptions file.")
-    scenario: str = Field(min_length=1, description="Scenario name or `baseline`.")
+    assumption: _Name = Field(description="Assumption set name; `base` without an assumptions file.")
+    scenario: _Name = Field(description="Scenario name or `baseline`.")
 
 
 class ComparisonConfig(_ConfigModel):
@@ -876,10 +885,13 @@ class ScenarioConfig(_ConfigModel):
 
 
 _NUMBER_TAGS = ("tag:yaml.org,2002:int", "tag:yaml.org,2002:float")
+_EMPTY_KEY = "a key is empty; write its name or remove it"
 _MERGE = object()  # equal to no key in a file, not even to a quoted "<<"
 
 
 type _Pair = tuple[yaml.Node, yaml.Node]
+# Blocks whose `<<` is being resolved, with the keys beside it.
+type _Merging = dict[yaml.Node, dict[Hashable, _Pair]]
 
 
 class _FileError(yaml.YAMLError):
@@ -898,48 +910,77 @@ class _Loader(yaml.SafeLoader):
 
     _sizes: dict[yaml.Node, int]
     _merged: int
+    _partial: set[yaml.Node]  # blocks that merge a block around them, which was not complete then
 
     def construct_document(self, node: yaml.Node) -> Any:
         self._sizes = {}
         self._merged = 0
+        self._partial = set()
         self._expand(node)
         return super().construct_document(node)
 
-    def construct_scalar(self, node: yaml.ScalarNode | yaml.MappingNode) -> Any:
-        value = super().construct_scalar(node)
-        if node.tag in _NUMBER_TAGS and ":" in value and len(value) > 10_000:
-            # PyYAML reads 1:30 as base 60, in time that grows with the square of the length.
-            raise _FileError(f"line {_line(node)}: the number is too long; write it without colons")
-        return value
-
-    def _expand(self, node: yaml.Node) -> int:
+    def _expand(self, node: yaml.Node, owner: yaml.Node | None = None, merging: _Merging | None = None) -> int:
         """Resolve merges and return how many keys, values and entries the node has with every alias written out.
 
-        An alias comes after its anchor, so in document order its size is known unless it is inside that anchor.
+        A long text counts as several. `owner` is the key that the node belongs to, for messages.
         """
         if node in self._sizes:
             if not self._sizes[node]:
                 raise _FileError(f"the block on line {_line(node)} contains an alias of itself")
+            if node in self._partial:
+                # What it holds would depend on the order in which PyYAML builds the blocks.
+                raise _FileError(
+                    f"the block on line {_line(node)} merges a block around it, so no alias can repeat it; "
+                    "write its keys out"
+                )
             return self._sizes[node]
         self._sizes[node] = 0
         size = 1
-        if isinstance(node, yaml.SequenceNode):
-            size += sum(self._expand(item) for item in node.value)
+        if isinstance(node, yaml.ScalarNode) and len(node.value) > _FREE_CHARACTERS // 12:
+            # The saved run repeats the text as JSON, where a character can take 12.
+            length = len(json.dumps(node.value)) - 2
+            if node.tag == "tag:yaml.org,2002:binary":
+                length *= 5  # four characters can stand for three control characters, each of which takes six
+            size += max(0, length - _FREE_CHARACTERS) // _CHARACTERS_PER_VALUE
+        elif isinstance(node, yaml.SequenceNode):
+            size += sum(self._expand(item, owner) for item in node.value)
         elif isinstance(node, yaml.MappingNode):
-            for pair in node.value:
-                for part in pair:
-                    self._expand(part)
-            self._merge(node)
-            size += sum(self._sizes[part] for pair in node.value for part in pair)
+            self._merge(node, owner, merging or {})
+            size += sum(self._expand(pair[0], owner) + self._expand(pair[1], pair[0]) for pair in node.value)
+        if node.tag in _NUMBER_TAGS:
+            self._check_number(node, owner)
         self._limit(size)
         self._sizes[node] = size
         return size
 
-    def _merge(self, node: yaml.MappingNode) -> None:
+    def _check_number(self, node: yaml.Node, owner: yaml.Node | None) -> None:
+        text = str(self.construct_scalar(cast(yaml.ScalarNode, node)))
+        if len(text) <= _MAX_DIGITS // 2:  # also in base 16, no character stands for two digits
+            return
+        if ":" in text and len(text) > 10_000:
+            # PyYAML reads 1:30 as base 60, in time that grows with the square of the length.
+            problem = "is too long; write it without colons"
+        else:
+            try:
+                number = self.construct_object(node)
+                if not isinstance(number, int) or abs(number) < 10**_MAX_DIGITS:
+                    return
+            except ValueError:
+                if sum(char.isdigit() for char in text) <= _MAX_DIGITS:
+                    raise
+            problem = f"has more than {_MAX_DIGITS} digits; write a shorter one"
+        name = "" if owner is None else f" for {_name(owner)}"
+        raise _FileError(f"line {_line(node)}: the number{name} {problem}", f"line {_line(node)}: the number {problem}")
+
+    def _merge(self, node: yaml.MappingNode, owner: yaml.Node | None, merging: _Merging) -> None:
         is_set = node.tag == "tag:yaml.org,2002:set"
         own: dict[Hashable, _Pair] = {}
         for pair in node.value:
             is_merge = pair[0].tag == "tag:yaml.org,2002:merge"
+            self._expand(pair[0], owner)
+            if not is_merge and _MERGE not in own:
+                # In document order, so that a long chain of aliases does not nest. Later values follow the merge.
+                self._expand(pair[1], pair[0])
             key = _MERGE if is_merge else self._key(pair[0])
             if key in own:
                 lines = f"line {_line(own[key][0])} and again on line {_line(pair[0])}"
@@ -947,6 +988,8 @@ class _Loader(yaml.SafeLoader):
                 raise _FileError(
                     f"the key {_name(pair[0])} is set on {lines}; {fix}", f"a key is set on {lines}; {fix}"
                 )
+            if key is None and not pair[0].value and not is_set:
+                raise _FileError(f"line {_line(pair[0])}: {_EMPTY_KEY}")
             if not is_merge and not is_set and not isinstance(key, str):
                 raise _FileError(
                     f"line {_line(pair[0])}: the key {_name(pair[0])} is not text, and every known key is; remove it",
@@ -955,30 +998,34 @@ class _Loader(yaml.SafeLoader):
             own[key] = pair
         merge = own.pop(_MERGE, None)
         if merge is not None:
-            node.value = list((self._copied(merge, own) | own).values())
+            node.value = list((self._copied(merge, {**merging, node: own}) | own).values())
         if len(node.value) > _MAX_BLOCK_KEYS and not is_set:
             raise _FileError(f"the block on line {_line(node)} has more than {_MAX_BLOCK_KEYS} keys")
 
-    def _copied(self, merge: _Pair, own: dict[Hashable, _Pair]) -> dict[Hashable, _Pair]:
-        """Return what `<<` copies, also what a key beside it then replaces, so that the order stays PyYAML's."""
-        copied: dict[Hashable, _Pair] = {}
+    def _copied(self, merge: _Pair, merging: _Merging) -> dict[Hashable, _Pair]:
+        """Return what `<<` copies, in the order of PyYAML 6.0.3, also what a key beside it then replaces.
+
+        A block that merges itself, also through other merges, adds only the keys beside its own `<<`.
+        """
+        blocks: list[list[_Pair]] = []
+        around: set[yaml.Node] = set()
         for source in merge[1].value if isinstance(merge[1], yaml.SequenceNode) else [merge[1]]:
             if not isinstance(source, yaml.MappingNode):
                 raise _FileError(f"line {_line(merge[0])}: << needs a mapping or a list of mappings")
-            self._merged += len(source.value)
+            if source in merging:
+                around.add(source)
+                pairs = list(merging[source].values())
+            else:
+                self._expand(source, merging=merging)
+                pairs = source.value
+            self._merged += 1 + len(pairs)
             self._limit(self._merged)
-            for pair in source.value:
-                key = self._key(pair[0])
-                old, new = copied.get(key, pair)[1], pair[1]
-                same = old is new or (isinstance(new, yaml.ScalarNode) and (old.tag, old.value) == (new.tag, new.value))
-                if key not in own and not same:
-                    raise _FileError(
-                        f"line {_line(merge[0])}: more than one mapping after << sets the key "
-                        f"{_name(pair[0])}; set it beside << to choose its value",
-                        f"line {_line(merge[0])}: more than one mapping after << sets the same key; set it beside <<",
-                    )
-                copied[key] = pair
-        return copied
+            blocks.append(pairs)
+        if around:
+            chain = list(merging)
+            self._partial.update(chain[min(map(chain.index, around)) + 1 :])
+        # Backwards, so that the first block wins.
+        return {self._key(pair[0]): pair for pairs in reversed(blocks) for pair in pairs}
 
     def _key(self, node: yaml.Node) -> Hashable:
         if node.tag == "tag:yaml.org,2002:value":  # a plain =, which PyYAML reads as text only later
@@ -993,7 +1040,7 @@ class _Loader(yaml.SafeLoader):
         if size > _MAX_EXPANDED_VALUES:
             raise _FileError(
                 f"aliases expand the file to more than {_MAX_EXPANDED_VALUES} keys and values; "
-                "repeat shorter blocks, or split the file"
+                "repeat shorter blocks or texts, or split the file"
             )
 
 
@@ -1003,7 +1050,11 @@ def _line(node: yaml.Node) -> int:
 
 def _name(key: yaml.Node) -> str:
     """Return a key as written, but leave room for the advice after a long one."""
-    return str(key.value)[:80] if isinstance(key, yaml.ScalarNode) else "in a block"
+    return str(key.value)[:80] or "''" if isinstance(key, yaml.ScalarNode) else "in a block"
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= 80 else f"{text[:80]}…"
 
 
 # Errors inside these fields name the chosen kind after the field, such as `packaging.bounded`. It is no key.
@@ -1072,15 +1123,17 @@ def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT], *, quote:
     except ValidationError as exc:
         first = exc.errors(include_url=False, include_context=False)[0]
         location, cause = _location(first["type"], first["loc"]), first["msg"]
-        if not quote:
-            if first["type"] == "extra_forbidden":
-                # The last part of the location is the unknown key itself.
-                location = _location(first["type"], first["loc"][:-1])
-                cause = "unknown key; merge-carlo schema exports the known ones"
-            raise invalid(f"{location}: {cause}" if location else cause) from None
-        number = _number_as_text(first["type"], first["input"])
+        cut, end = len("Input tag '") + 80, cause.rfind("' found using ")
+        if first["type"] == "union_tag_invalid" and end > cut:
+            cause = f"{cause[:cut]}…{cause[end:]}"
+        is_empty_key = first["loc"][-1:] == ("",)
+        if first["type"] == "extra_forbidden" and (is_empty_key or not quote):
+            # The last part of the location is the unknown key itself.
+            location = _location(first["type"], first["loc"][:-1])
+            cause = _EMPTY_KEY if is_empty_key else "unknown key; merge-carlo schema exports the known ones"
+        number = _number_as_text(first["type"], first["input"]) if quote else None
         if number is not None:
-            cause = f"write {number} without quotes; YAML reads {first['input']} as text"
+            cause = f"write {_short(number)} without quotes; YAML reads {_short(first['input'].strip())} as text"
         raise invalid(f"{location}: {cause}" if location else cause) from None
     except RecursionError:
         raise invalid("nested too deeply") from None

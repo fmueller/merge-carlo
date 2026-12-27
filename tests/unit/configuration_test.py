@@ -58,9 +58,9 @@ def test_export_is_deterministic_and_documents_effort_composition(tmp_path: Path
 
     assert (first / "assumptions.schema.json").read_bytes() == (second / "assumptions.schema.json").read_bytes()
     assert {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in first.iterdir()} == {
-        "assumptions.schema.json": "4f3e00cd4332dc32a9004914529d866f4394198187f05c494a90406dbd494337",
+        "assumptions.schema.json": "c7293c6d7d6a6f59eb26757f2a3f9d8c0f5f201e03890a63b71488492622c903",
         "quality-signals.schema.json": "709810457010d30f0111fe3e9e35f74fe4db91ae8886705f47a67ad926040a60",
-        "scenarios.schema.json": "fa205bca99f83b8c39ff52ce14ed6707a7e6ffccf211f8b257360e316499095a",
+        "scenarios.schema.json": "eab7bc0bf6064d2e5235a831a7a37e1960b782b74c1abef416452e59a22ffab2",
     }
     scenarios = json.loads((first / "scenarios.schema.json").read_text(encoding="utf-8"))
     assert "default" not in scenarios["properties"]["comparisons"]  # an empty list is rejected
@@ -74,6 +74,7 @@ def test_export_is_deterministic_and_documents_effort_composition(tmp_path: Path
 def test_exported_schema_rejects_nonpositive_empirical_service(tmp_path: Path) -> None:
     export_schemas(tmp_path)
     schema = json.loads((tmp_path / "assumptions.schema.json").read_text(encoding="utf-8"))
+    assert schema["$defs"]["EmpiricalDuration"]["properties"]["seconds"]["maxItems"] == 100_000  # as in the loader
     document = yaml.safe_load(Path("examples/assumptions.yaml").read_text(encoding="utf-8"))
     document["assumptions"][0]["active_service"] = {"kind": "empirical", "seconds": [10, 0]}
 
@@ -97,7 +98,7 @@ def test_configuration_rejects_unknown_keys_and_unsafe_yaml(loader: object, tmp_
     assert not marker.exists()
 
 
-def test_merges_keep_every_value_and_reject_unclear_ones(tmp_path: Path) -> None:
+def test_merges_take_the_first_value_and_reject_unclear_keys(tmp_path: Path) -> None:
     path = tmp_path / "scenarios.yaml"
 
     def queue(text: str) -> MergeQueueConfig | None:
@@ -105,32 +106,74 @@ def test_merges_keep_every_value_and_reject_unclear_ones(tmp_path: Path) -> None
             "schema_version: 1\nscenarios:\n"
             "  - {name: a, merge_queue: &a {build_seconds: [1], max_builds: 5}}\n"
             "  - {name: b, merge_queue: &b {<<: *a, max_group_size: 2}}\n"
-            f"  - {{name: c, merge_queue: {{{text}}}}}\n",
+            f"  - {{name: c, merge_queue: &c {{{text}}}}}\n",
             encoding="utf-8",
         )
         return load_scenario_config(path).scenarios[2].merge_queue
 
     assert queue("<<: *b, max_builds: 7") == MergeQueueConfig(build_seconds=(1,), max_builds=7, max_group_size=2)
-    # Both mappings hold the same entries of a, so there is nothing to choose between.
     assert queue("<<: [*a, *b]") == MergeQueueConfig(build_seconds=(1,), max_builds=5, max_group_size=2)
-    assert queue("<<: [*a, {max_builds: 5}]") == MergeQueueConfig(build_seconds=(1,), max_builds=5)
     assert queue("max_builds: 7, <<: [*a, {max_builds: 6}]") == MergeQueueConfig(build_seconds=(1,), max_builds=7)
+    # The first block wins, as in version 0.1.1, also over a value that only looks the same.
+    five = MergeQueueConfig(build_seconds=(1,), max_builds=5)
+    for text in (
+        "<<: [*a, {max_builds: 6, build_seconds: [2]}]",
+        "<<: [{max_builds: 5}, {max_builds: '5'}, *a]",
+        "<<: [{<<: [{max_builds: 5}, {max_builds: 6}]}, {max_builds: 7}, *a]",
+        "<<: *c, max_builds: 5, build_seconds: [1]",
+        "<<: {<<: *c, max_builds: 6}, max_builds: 5, build_seconds: [1]",
+    ):
+        assert queue(text) == five
+    longest = queue(f"build_seconds: [1], max_group_size: {'9' * 4300}")
+    assert longest == MergeQueueConfig(build_seconds=(1,), max_group_size=10**4300 - 1)
     for text, message in (
-        ("<<: [*a, {max_builds: 6}]", "line 5: more than one mapping after << sets the key max_builds"),
+        ("<<: [{max_builds: '5'}, *a]", "scenarios.2.merge_queue.max_builds: write 5 without quotes"),
+        ("build_seconds: &s [{<<: *c}]", "the block on line 5 contains an alias of itself"),
+        ("<<: [&d {<<: *c}, *d]", "the block on line 5 merges a block around it, so no alias can repeat it"),
         ("<<: 3", "line 5: << needs a mapping or a list of mappings"),
         ("<<: [*a, 3]", "line 5: << needs a mapping or a list of mappings"),
         ("? [1] : 2", "line 5: a key must be a single value"),
+        ("build_seconds: [1], '': 1", "scenarios.2.merge_queue: a key is empty; write its name or remove it"),
+        (
+            f"build_seconds: [1]}}, demand: {{kind: '{'k ' * 300}'",
+            "k k …' found using 'kind' does not match any of the",
+        ),
+        (
+            f"build_seconds: [1]}}, calendars: [{{name: {'n' * 1_001}, timezone: UTC, windows: []}}], bypass: {{",
+            "scenarios.2.calendars.0.name: String should have at most 1000 characters",
+        ),
+        ("? : 1", "line 5: a key is empty; write its name or remove it"),
         ("on: 1", "line 5: the key on is not text, and every known key is; remove it"),
         ("build_seconds: [1], '[key]': 1", "scenarios.2.merge_queue.[key]: Extra inputs"),
         ("build_seconds: [1], basis: {'[key]': proxy}", "scenarios.2.merge_queue.basis.[key]: Input should be"),
         ("build_seconds: [1], =: 1", "scenarios.2.merge_queue.=: Extra inputs"),
         (f"{'k' * 600}: 1, {'k' * 600}: 2", "is set on line 5 and again on line 5; join them or delete one"),
         (", ".join(f"k{i}: 1" for i in range(101)), "the block on line 5 has more than 100 keys"),
-        ("max_builds: " + ":".join(["1"] * 6_000), "line 5: the number is too long; write it without colons"),
+        ("max_builds: " + ":".join(["1"] * 6_000), "line 5: the number for max_builds is too long; write it without"),
+        (f"build_seconds: [1{'0' * 400}.{'0' * 2_000}]", "build_seconds.0: Input should be a finite number"),
+        # The largest number that Python writes has 4300 digits, and this one has one more.
+        (f"max_builds: {hex(10**4300)}", "line 5: the number for max_builds has more than 4300 digits"),
+        (f"build_seconds: [1{'0' * 4300}]", "line 5: the number for build_seconds has more than 4300 digits"),
+        (
+            f"build_seconds: [1], max_builds: '{'9' * 4000}'",
+            f"write {'9' * 80}… without quotes; YAML reads {'9' * 80}… as text",
+        ),
         ("<<: *a, basis: &self {max_builds: *self}", "the block on line 5 contains an alias of itself"),
     ):
         with pytest.raises(ValueError, match=re.escape(message)):
             queue(text)
+
+
+def test_a_long_chain_of_merges_loads_like_a_flat_list(tmp_path: Path) -> None:
+    path = tmp_path / "assumptions.yaml"
+    chain = "&s0 {name: s0, active_service: {kind: constant, seconds: 1}}"
+    chain += "".join(f", &s{index} {{<<: *s{index - 1}, name: s{index}}}" for index in range(1, 400))
+    for text in (
+        f"<<: {{assumptions: [{chain}]}}\nassumptions: [*s399]\n",
+        f"assumptions: [{chain}]\n<<: {{assumptions: [*s399]}}\n",
+    ):
+        path.write_text(f"schema_version: 1\n{text}", encoding="utf-8")
+        assert load_assumption_config(path).assumptions[-1].name == "s399"
 
 
 def test_a_set_of_many_numbers_still_loads(tmp_path: Path) -> None:
@@ -164,7 +207,42 @@ def test_aliases_cannot_multiply_a_small_file(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 34)
     load_scenario_config(path)
     monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 33)
-    with pytest.raises(ValueError, match="more than 33 keys and values; repeat shorter blocks, or split the file"):
+    with pytest.raises(ValueError, match="more than 33 keys and values; repeat shorter blocks or texts, or split"):
+        load_scenario_config(path)
+
+    # Merges count what they copy, even if a later block replaces all of it or there is nothing to copy.
+    path.write_text(
+        "schema_version: 1\nq: &q {a: 1}\nr: {<<: [" + "*q, " * 10 + "]}\ns: {<<: [&e {}" + ", *e" * 9 + "]}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 30)
+    with pytest.raises(ValueError, match="scenarios: Field required"):
+        load_scenario_config(path)
+    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 29)
+    with pytest.raises(ValueError, match="more than 29 keys and values"):
+        load_scenario_config(path)
+
+
+@pytest.mark.parametrize(
+    ("name", "characters"), [("w" * 100, 100), ("é" * 50, 300), ("w" * 1_000, 1_000), ("!!binary " + "d3d3" * 10, 200)]
+)
+def test_aliases_cannot_multiply_a_long_text(
+    name: str, characters: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "scenarios.yaml"
+    path.write_text(
+        "schema_version: 1\nexecution:\n  calendars:\n"
+        f"    - {{name: a, timezone: UTC, windows: &w [{{name: {name}, weekday: 0, start: '09:00', end: '10:00'}}]}}\n"
+        "    - {name: b, timezone: UTC, windows: *w}\nscenarios: []\n",
+        encoding="utf-8",
+    )
+    # 9 + 2 × 16 without long names; every 4 characters after the first 100 count once more, as JSON writes them.
+    # Base64 can hold control characters, which JSON writes in up to five times its length.
+    values = 41 + 2 * ((characters - 100) // 4)
+    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", values)
+    load_scenario_config(path)
+    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", values - 1)
+    with pytest.raises(ValueError, match="repeat shorter blocks or texts, or split the file"):
         load_scenario_config(path)
 
 
@@ -242,6 +320,9 @@ scenarios:
         path.write_text(text.replace("2026-01-01T09:00:00+02:00", number), encoding="utf-8")
         with pytest.raises(ValueError, match=r"absences\.0\.start: Value error, must be a date and time, such as 2026"):
             load_scenario_config(path)
+    path.write_text(text.replace("2026-01-01T10:00:00+02:00", "1900000000"), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"absences\.0\.end: Value error, must be a date and time, such as 2026"):
+        load_scenario_config(path)
     path.write_text(text.replace("T09:00:00+02:00", "").replace("T10:00:00+02:00", "T10:00:00"), encoding="utf-8")
     assert load_scenario_config(path).scenarios[0].absences[0].absences[0].start == datetime(2026, 1, 1)
 

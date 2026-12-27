@@ -3160,6 +3160,12 @@ CURVE = "{input: branch_age_seconds, points: [{at: 1000, value: 1}, {at: 1001, v
             "duty calendar 'duty': ambiguous local boundary 2026-10-25T02:30:00 in Europe/Berlin; a time change",
         ),
         (
+            "2026-09-08",
+            "    absences: [{reviewer: reviewer, "
+            "absences: [{start: 2026-11-01T01:30:00, end: 2026-11-02T00:00:00}]}]\n",
+            "scenario 'deployed': duty calendar 'duty' of reviewer 'reviewer': ambiguous local boundary 2026-11-01",
+        ),
+        (
             "2026-03-30",  # the time falls in the warm-up
             f"    integration:{SINGLE}    pipeline: {{<<: {{{DEPLOY}}}, trigger: scheduled, "
             'calendar: {timezone: Europe/Berlin, times: [{weekday: 6, at: "02:30:00"}]}}\n',
@@ -3172,7 +3178,9 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
 ) -> None:
     args = batch_args(tmp_path, tmp_path / "new" / "out", f"  - name: deployed\n{scenario}")
     path = tmp_path / "scenarios.yaml"
-    path.write_text(path.read_text().replace("2026-09-08", start))
+    path.write_text(
+        path.read_text().replace("2026-09-08", start).replace("timezone: UTC", "timezone: America/New_York")
+    )
     monkeypatch.setattr("merge_carlo.simulation.runner.run_fifo", lambda *args, **kwargs: pytest.fail("simulated"))
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 2, result.output
@@ -3218,11 +3226,6 @@ def test_a_scenario_that_cannot_run_is_rejected_before_anything_runs(
             "the key build_seconds is set",
         ),
         ("<<: {gate: merge_queue}", "", "the key << is set on line 22 and again on line 22; write one list"),
-        (
-            "packaging: {<<: [{rule: bounded}, {rule: one_increment_per_batch}]}",
-            "",
-            "line 22: more than one mapping after << sets the key rule; set it beside << to choose its value",
-        ),
         (
             "packaging: {rule: bounded, batch_sizes: 3, max_batch_size: 3, batch_age_seconds: [1], "
             "max_batch_age_seconds: 1}",

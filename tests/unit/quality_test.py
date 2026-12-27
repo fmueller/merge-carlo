@@ -410,7 +410,7 @@ def test_invalid_signals_exit_2_and_write_nothing(
     [
         ("PRIVATE: 1\nPRIVATE: 2", "a key is set on line 1 and again on line 2; join them or delete one"),
         ("2026-01-01: PRIVATE", "line 1: a key is not text"),
-        ("a: {<<: [{PRIVATE: 1}, {PRIVATE: 2}]}", "line 1: more than one mapping after << sets the same key"),
+        (f"PRIVATE: 1{'0' * 4300}", "line 1: the number has more than 4300 digits; write a shorter one"),
         ("!!python/name:PRIVATE", "not valid YAML"),
     ],
 )

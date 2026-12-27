@@ -30,9 +30,8 @@ file, the key or line, and what to write instead. These rules catch mistakes tha
 - **Write each key once.** YAML would keep only the last value, so a second `assumptions:` block
   would drop every set of the first. This applies at every level.
 - **A key beside `<<` replaces the merged value.** To merge several blocks, write one list, as in
-  `<<: [*first, *second]`. If two of them set the same key,
-  set it beside `<<` too, because YAML parsers disagree about which one wins. You do not need to if both
-  come from the same alias or give the same single value, such as `max_builds: 5`.
+  `<<: [*first, *second]`. If several of them set the same key, the first one wins, as YAML defines.
+  Some other YAML tools let the last one win. A key beside `<<` avoids the question.
 - **Leave a section out if you do not use it.** An empty `merge_queue:`, `integration:`, `pipeline:`
   or `friction:` is rejected, and so is an empty `retries:` or `conflicts:` in `friction`.
 - **Write an exponent with a point and a sign**, as in `1.0e+2`. YAML reads `1e2` as text.
@@ -58,17 +57,37 @@ one pull request needed 24 seconds for its review visits. At that pace, 1,000,00
 also stop those attempts.
 
 Aliases such as `*effort` can repeat a block as often as you like, but the file may have **at most
-3,000,000 keys, values and entries** when each alias and merge is written out. A file without aliases
-stays below that because of the one-megabyte limit. A list of 10,000 values can serve 299 assumption
-sets. A [saved summary](artifacts.md#summary-size-limit) holds about 1,000 pairs of set and scenario,
-so with four or more scenarios, counting the baseline, it is the tighter limit for such sets.
+3,000,000 keys, values and entries** when each alias and merge is written out. A text of up to 100
+characters counts as one, and in a longer text every four further characters count as one more. A
+character outside ASCII counts as 6 or 12, which is its length in the saved JSON. Each character of a
+`!!binary` text counts as 5. A valid file without aliases stays below the limit because it has at most
+one megabyte. A list of 10,000 values can serve 299 assumption sets. A [saved
+summary](artifacts.md#summary-size-limit) holds about 1,000 pairs of set and scenario, so with four or
+more scenarios, counting the baseline, it is the tighter limit for such sets.
 
 Near the limit of 3,000,000 entries, files of 22 to 401 KB took 2 to 3 seconds and at most 391 MiB in
-total. A 776 KB file without aliases took 9 seconds and 328 MiB. Before the limit, a 422 KB file needed
-2.3 GiB. To stay below it, shorten the repeated list or split the sets over several files.
+total. With names of 100 characters, one needed 465 MiB and saved a `resolved-scenarios.json` of 53 MB.
+Before the limit, a 422 KB file needed 2.3 GiB, and one name of 500,000 characters that 990 calendars shared
+made that saved file 495 MB. To stay below the limit, shorten the repeated list or text, or split the sets
+over several files.
 
-YAML reads `1:30` as a base-60 number, here 90. Such a number can have at most 10,000 characters,
-because reading it takes time that grows with the square of its length: 400 KB took 11 seconds.
+**A name can have at most 1,000 characters.** `paired-deltas.jsonl` and other saved files repeat names for
+each replication, so before the limit a 285 KB file with long names wrote 2.7 GB.
+
+**The times and sizes in this section are examples, not upper bounds.** Files of almost one megabyte without
+aliases took 11 to 19 seconds and up to 636 MiB. Twenty pull requests that reached 10,000 review
+visits took 53 seconds.
+
+The exported schemas hold the limits of single keys and lists, such as 100,000 values in
+`active_service.seconds`. The schemas do not hold these limits:
+
+- A file has at most one megabyte.
+- A block has at most 100 keys, more than any block can use.
+- A whole number has at most 4,300 digits. Python writes no longer one, so a run with a longer `root_seed`
+  could not be saved.
+- A base-60 number has at most 10,000 characters. YAML reads `1:30` as such a number, here 90. The time
+  to read one grows with the square of its length: 400 KB took 11 seconds.
+- Blocks and lists inside each other can be some hundred levels deep.
 
 ## Durations and effort sensitivity
 
@@ -1024,6 +1043,16 @@ are independent.
    memory or file size and stay far above normal use, like the
    [summary size limit](artifacts.md#summary-size-limit). It may not restrict what a
    file can express. Name the change in `CHANGELOG.md`.
+
+   Rare forms that version 0.1.1 accepted are an exception and stay refused:
+
+   - a duty time written as `!!binary`
+   - extra keys in a text written as `!!str {=: ...}`, if they break a rule for blocks, such as a key that is
+     repeated or not text, or more than 100 keys, or if they hold a list or block tagged as a number
+   - a merged block, or a block or list inside it, that breaks such a rule, even if other keys replace it
+   - a merged `!!set` of numbers that has `true` beside `1`, depending on their order
+   - a block that has a block around it as a value or merges it there, even if other keys replace that value.
+     A block may merge itself, also through the blocks after its `<<`, but no alias can then repeat those blocks.
 5. The three files have separate versions. Changing one does not change the others.
 
 Older versions of merge-carlo reject a key they do not know, so a file with new keys

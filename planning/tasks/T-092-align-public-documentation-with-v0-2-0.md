@@ -49,6 +49,7 @@ dependencies:
     - T-127-keep-replication-values-in-less-memory
     - T-128-keep-review-utilization-at-or-below-one
     - T-129-stop-hung-build
+    - T-130-readable-errors-for-odd-names-and-tags
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
