@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from merge_carlo.github import GitHubTransport, QueryName, TransportLimits
+from merge_carlo.github import CredentialError, GitHubTransport, QueryName, TransportLimits
 
 pytestmark = pytest.mark.unit
 
@@ -604,9 +604,9 @@ def test_invalid_validators_never_send(validator: str) -> None:
 
 
 @pytest.mark.parametrize("token", ["bad token", "bad\nheader", "é", "\x7f"])
-def test_invalid_credential_error_is_static(token: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_invalid_credential_is_refused(token: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITHUB_TOKEN", token)
-    with pytest.raises(ValueError, match="^invalid GitHub credential$"):
+    with pytest.raises(CredentialError):
         GitHubTransport()
 
 

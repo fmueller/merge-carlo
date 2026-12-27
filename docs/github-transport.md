@@ -5,7 +5,9 @@ and two fixed GraphQL queries. It does not collect a cohort, persist raw payload
 provide an ingestion CLI yet.
 Only use it with a repository you are authorized to read. It reads
 `GITHUB_TOKEN` from the environment; never put a token in a URL or command line.
-An absent token permits unauthenticated public reads.
+An absent or empty token permits unauthenticated public reads. Creating the transport with a
+token that holds a space, a line break, another control character or a character outside ASCII
+raises `CredentialError`, a `ValueError`. Nothing is removed from the token, not even at its ends.
 
 ```python
 from merge_carlo.github import GitHubTransport, TransportLimits

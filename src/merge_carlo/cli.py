@@ -37,7 +37,7 @@ from merge_carlo.experiment import load_model
 from merge_carlo.experiment import report as render_saved_report
 from merge_carlo.experiment import simulate as run_simulation
 from merge_carlo.features import INCOMPLETE_HINT, IncompleteCollectionError, build_features
-from merge_carlo.github import GitHubTransport, TransportLimits
+from merge_carlo.github import CredentialError, GitHubTransport, TransportLimits
 from merge_carlo.holdout import prepare_holdout, read_assumptions, read_coverage, read_human_reviewers
 from merge_carlo.inspection import ExtractionError, InspectionError, SignalsError, read_dataset, write_inspection
 from merge_carlo.quality import describe_quality
@@ -278,7 +278,7 @@ def collect(
             # A committed incomplete marker or any resumed extraction survives.
             if discard_empty:
                 (out / "dataset.sqlite").unlink()
-    except DatasetVersionError as exc:
+    except (CredentialError, DatasetVersionError) as exc:
         _emit(ctx, f"Cannot collect: {exc}.", 2)
         raise typer.Exit(code=2) from None
     except SourceError as exc:

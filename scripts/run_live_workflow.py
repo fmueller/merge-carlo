@@ -38,7 +38,7 @@ from merge_carlo.completeness import describe_unknown_dismissals, dismissal_coun
 from merge_carlo.configuration import ExecutionConfig, load_scenario_config
 from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
-from merge_carlo.github import GitHubTransport, TransportLimits
+from merge_carlo.github import CredentialError, GitHubTransport, TransportLimits, github_token
 from merge_carlo.inspection import write_inspection
 from merge_carlo.simulation.messages import quoted
 from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey
@@ -154,6 +154,9 @@ def _repo_slug(repository: str) -> str:
 
 def _safe_error(error: BaseException) -> str:
     """Keep exception diagnostics useful without allowing credential leakage."""
+    if isinstance(error, CredentialError):
+        # Fixed text. A token of one space would replace every space in it.
+        return str(error)
     text = str(error).strip() or type(error).__name__
     token = os.environ.get("GITHUB_TOKEN")
     if token:
@@ -753,9 +756,9 @@ def _write_summary(root: Path, options: RunnerOptions, results: list[RepositoryR
 def main(argv: list[str] | None = None) -> int:
     namespace = _parser().parse_args(argv)
     try:
-        options = _options(namespace)
-        if not os.environ.get("GITHUB_TOKEN"):
+        if not github_token():
             raise RunnerInputError("GITHUB_TOKEN is not set; export it in the local shell")
+        options = _options(namespace)
         _assert_safe_path(options.output)
         if options.workspace.resolve(strict=False).is_relative_to(options.output.resolve(strict=False)):
             raise RunnerInputError("private workspace must be outside the output directory")

@@ -17,6 +17,9 @@ uv run python scripts/run_live_workflow.py \
   --out out/live
 ```
 
+If `GITHUB_TOKEN` is not set or [holds a character that is not
+allowed](cohort-collection.md#access), the script says so, exits 2 and creates nothing.
+
 With no `--repo`, those five repositories are the defaults. The default window
 is `[2026-04-01T00:00:00Z, 2026-09-01T00:00:00Z)` and the training cutoff is
 the interval midpoint. Override dates, limits, timezone, and the scenario YAML

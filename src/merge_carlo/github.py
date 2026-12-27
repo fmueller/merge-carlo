@@ -131,6 +131,22 @@ class Collection:
     last_modified: str | None = None
 
 
+class CredentialError(ValueError):
+    """GITHUB_TOKEN cannot be a token. The message is fixed text that says what to do and reveals nothing about it."""
+
+
+def github_token() -> str:
+    """Return GITHUB_TOKEN, or an empty text for no token. Blanks around it are refused, not removed."""
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not token.isascii() or any(ord(c) < 33 or ord(c) == 127 for c in token):
+        raise CredentialError(
+            "GITHUB_TOKEN holds a space, a line break or another character that is not allowed. Set it to the token "
+            "alone. If you copied it, copy it again without the text around it. If it comes from a file or a CI "
+            "variable, remove everything else there, such as spaces, line breaks and Windows line ends"
+        )
+    return token
+
+
 class GitHubTransport:
     """Owns a connection pool; use as a context manager. Reads GITHUB_TOKEN.
 
@@ -149,12 +165,10 @@ class GitHubTransport:
         clock: Callable[[], float] = time.time,
         jitter: Callable[[], float] = random.random,
     ) -> None:
-        self._token = os.environ.get("GITHUB_TOKEN", "")
+        self._token = github_token()
         self._origin = httpx.URL("https://api.github.com")
         if not api_version or not api_version.isascii() or any(c not in "0123456789-" for c in api_version):
             raise ValueError("invalid API version")
-        if self._token and (not self._token.isascii() or any(ord(c) < 33 or ord(c) == 127 for c in self._token)):
-            raise ValueError("invalid GitHub credential")
         self.api_version = api_version
         self.limits = limits or TransportLimits()
         self._transport = transport if transport is not None else httpx.HTTPTransport(trust_env=False)

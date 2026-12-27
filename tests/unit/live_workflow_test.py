@@ -518,17 +518,48 @@ def test_resume_refuses_what_it_cannot_replace_before_it_collects(
     assert kept.items() <= finished.files().items()
 
 
+@pytest.fixture
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(**kwargs: object) -> httpx.HTTPTransport:
+        raise AssertionError("a run without a usable token must not send a request")
+
+    monkeypatch.setattr(httpx, "HTTPTransport", refuse)
+
+
+@pytest.mark.usefixtures("no_network")
 def test_runner_requires_a_token_and_redacts_it_from_diagnostics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-
-    assert workflow.main(["--repo", "example/repo", "--out", str(tmp_path / "out")]) == 2
-    assert not (tmp_path / "out").exists()
+    arguments = ["--repo", "example/repo", "--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
+    monkeypatch.setenv("GITHUB_TOKEN", "")
+    assert workflow.main(arguments) == 2
+    monkeypatch.delenv("GITHUB_TOKEN")
+    assert workflow.main(arguments) == 2
+    assert not list(tmp_path.iterdir())
 
     token = "sensitive-token"
     monkeypatch.setenv("GITHUB_TOKEN", token)
     assert token not in workflow._safe_error(ValueError(f"transport failed with {token}"))
+
+
+@pytest.mark.usefixtures("no_network")
+@pytest.mark.parametrize(("token", "more"), [("Zq7Xw9Kv\r", []), ("\n", []), (" ", ["--timezone", "Bad/Zone"])])
+def test_runner_refuses_a_malformed_token_before_it_creates_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], token: str, more: list[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", token)
+
+    out, private = tmp_path / "out", tmp_path / "private"
+    arguments = ["--repo", "example/repo", "--out", str(out), "--workspace", str(private), *more]
+    assert workflow.main(arguments) == 2
+
+    # Redaction would replace each space of an error for the last token, also of one about an option.
+    assert capsys.readouterr().err == (
+        "ERROR: GITHUB_TOKEN holds a space, a line break or another character that is not allowed. "
+        "Set it to the token alone. If you copied it, copy it again without the text around it. If it comes from a "
+        "file or a CI variable, remove everything else there, such as spaces, line breaks and Windows line ends\n"
+    )
+    assert not list(tmp_path.iterdir())
 
 
 def test_runner_rejects_more_than_five_repositories() -> None:

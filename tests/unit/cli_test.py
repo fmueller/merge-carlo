@@ -653,6 +653,45 @@ def test_collect_source_failures_exit_three_and_name_a_refusal(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("malformed", "corrected"), [("Zq7Xw9Kv\r", "Zq7Xw9Kv"), ("Zq7Xw9\u200bKv", "Zq7Xw9Kv"), ("\n", ""), ("  ", None)]
+)
+def test_collect_says_when_the_token_is_malformed_and_can_be_repeated(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, malformed: str, corrected: str | None
+) -> None:
+    sent: list[str | None] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json={"id": 91} if request.url.path == "/repos/example/repo" else [])
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    args = ["collect", "--repo", "example/repo", "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    args += ["--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
+    # The whole text is fixed, so it cannot depend on the token.
+    message = (
+        "Cannot collect: GITHUB_TOKEN holds a space, a line break or another character that is not allowed. "
+        "Set it to the token alone. If you copied it, copy it again without the text around it. If it comes from a "
+        "file or a CI variable, remove everything else there, such as spaces, line breaks and Windows line ends."
+    )
+
+    monkeypatch.setenv("GITHUB_TOKEN", malformed)
+    refused = runner.invoke(app, args)
+    as_json = runner.invoke(app, ["--json", *args])
+
+    assert (refused.exit_code, refused.output) == (2, f"{message}\n")
+    assert as_json.exit_code == 2
+    assert json.loads(as_json.output) == {"exit_code": 2, "message": message, "status": "error"}
+    assert not sent
+    if corrected is None:
+        monkeypatch.delenv("GITHUB_TOKEN")
+    else:
+        monkeypatch.setenv("GITHUB_TOKEN", corrected)
+    assert runner.invoke(app, args).exit_code == 0
+    assert set(sent) == {f"Bearer {corrected}" if corrected else None}
+
+
+@pytest.mark.unit
 def test_a_local_file_error_is_not_blamed_on_github(runner: CliRunner, tmp_path: Path) -> None:
     (tmp_path / "file").write_text("")
     args = ["collect", "--repo", "example/repo", "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]

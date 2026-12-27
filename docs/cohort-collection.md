@@ -113,6 +113,11 @@ A classic token needs the `repo` scope for all of them.
 - The permissions come from GitHub's documentation, read on 2026-12-27, and were not checked against
   live GitHub.
 
+`GITHUB_TOKEN` must hold the token alone. If it holds a space, a line break or another character
+that is not allowed, `collect` exits 2 before any request and says so. A value of only spaces is
+refused too; only an unset or empty variable means "no token". A line break is easy to get from a
+file with Windows line ends or from a CI variable. Correct the value and repeat the command.
+
 If GitHub refuses a part, `collect` and `inspect` explain each cause once and name the access of the
 parts it affects:
 

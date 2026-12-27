@@ -308,6 +308,9 @@ Notable user-facing changes are recorded here using
   bypass changes nothing**, set `eligible_fraction` and simulate again. A report that `report`
   writes for results you saved earlier has the message too. See
   [choose when work is reviewed](docs/configuration.md#choose-when-work-is-reviewed).
+- `collect` and `scripts/run_live_workflow.py` now say when `GITHUB_TOKEN` holds a space, a line break or
+  another character that is not allowed, and how to correct it. The script now exits 2 instead of 3 for such a
+  token and creates nothing, so you can repeat the same command. See [access](docs/cohort-collection.md#access).
 
 ## [0.1.1] - 2026-10-31
 
