@@ -51,6 +51,7 @@ dependencies:
     - T-129-stop-hung-build
     - T-130-readable-errors-for-odd-names-and-tags
     - T-131-honor-rate-limit-after-last-retry
+    - T-132-refuse-stale-default-scenarios
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
