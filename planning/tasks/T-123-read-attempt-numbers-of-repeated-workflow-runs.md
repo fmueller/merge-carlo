@@ -43,4 +43,5 @@ The codes of T-122 show which check runs belong to one check, but not whether Gi
 - Trunk checks do not get attempts. No result uses them, and each repeated run would cost a request.
 - A denied list of jobs changes neither the stored checks nor their completeness. Only a leaked token makes them `partial`, because the user must hear of it.
 - Two gaps are documented in `docs/cohort-collection.md`: a first job of which GitHub returns neither job nor check, and three or more attempts with two jobs of one name.
+- On 2026-12-27 the maintainer accepted both gaps. T-133 makes a denied list of jobs visible.
 - 2026-12-27T14:51:35Z: verification pass
