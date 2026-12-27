@@ -201,9 +201,7 @@ def queue_length(stays: Iterable[tuple[float, float | None]], window: MetricWind
     )
 
 
-def review_service(
-    duty: Fraction, demanded: float, consumed: float | Fraction, repeat_visits: float | Fraction
-) -> ReviewService:
+def review_service(duty: Fraction, demanded: float, consumed: Fraction, repeat_visits: Fraction) -> ReviewService:
     return ReviewService(
         float(duty),
         Metric(float(demanded)) if demanded <= MAX_DEMANDED_SECONDS else Metric(None, "exceeds_number_range"),
@@ -293,14 +291,31 @@ class Measurement:
         self.window = window
         self.queue_area = [0.0, 0.0]
         self.queue_peak = [0, 0]
-        self.service = [0.0, 0.0]
-        self.repeat_service = 0.0
+        # Exact, so that rounding cannot push the service above the duty.
+        self.service = [Fraction(0), Fraction(0)]
+        self.repeat_service = Fraction(0)
         self.demanded = 0.0
         self.changes = [0, 0]
         self.first_completed: dict[str, float] = {}
 
-    def advance(self, states: Mapping[str, PullRequest], previous: float, now: float, active: set[str]) -> None:
-        duration = max(0.0, min(now, self.window.end) - max(previous, self.window.start))
+    def advance(
+        self, states: Mapping[str, PullRequest], previous: Fraction, now: Fraction, served: Mapping[str, Fraction]
+    ) -> None:
+        """Add one interval between events, none of which is after the end of the window.
+
+        `served` has the seconds of each review, counted from the start of the interval.
+        """
+        before_window = max(Fraction(0), Fraction(self.window.start) - previous)
+        for pr_id, seconds in served.items():
+            if seconds <= before_window:
+                continue
+            inside = seconds - before_window
+            self.service[0] += inside
+            if states[pr_id].ready_at >= self.window.start:
+                self.service[1] += inside
+            if states[pr_id].review_visit_count > 1:
+                self.repeat_service += inside
+        duration = max(0.0, min(float(now), self.window.end) - max(float(previous), self.window.start))
         if not duration:
             return
         for level in (0, 1):
@@ -308,8 +323,6 @@ class Measurement:
             queued = sum(p.state is State.QUEUED_FOR_REVIEW for p in selected)
             self.queue_area[level] += queued * duration
             self.queue_peak[level] = max(self.queue_peak[level], queued)
-            self.service[level] += sum(p.pr_id in active for p in selected) * duration
-        self.repeat_service += sum(states[pr_id].review_visit_count > 1 for pr_id in active) * duration
 
     def queued_visit(self, at: float, service_seconds: float) -> None:
         if self.window.start <= at < self.window.end:
@@ -411,7 +424,7 @@ class Measurement:
                 share(True),
                 share(False),
                 Metric(unresolved / len(selected)) if selected else Metric(None, "no_eligible_cohort"),
-                Metric(self.service[level] / service.duty_seconds)
+                Metric(float(self.service[level]) / service.duty_seconds)
                 if service.duty_seconds
                 else Metric(None, "no_declared_review_capacity"),
                 self.changes[level],

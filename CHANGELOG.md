@@ -285,6 +285,9 @@ Notable user-facing changes are recorded here using
 - A simulation no longer stops with `review service must be finite and nonnegative`
   when two events during a review are almost at the same time. This was rare, and no
   saved result changes.
+- Review utilization of pull requests can no longer be one rounding step above 1. If you simulate
+  again, its last digits, and those of summaries and differences based on it, can differ from
+  results you saved before. The simulated histories stay the same.
 - A scenario with `bypass` but no `eligible_fraction` bypasses nothing, so every review takes
   place as without a bypass. `simulate` and the report now say this and name the scenarios. The
   file stays valid and its results do not change. **If you concluded from such a run that a

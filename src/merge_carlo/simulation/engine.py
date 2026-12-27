@@ -461,7 +461,7 @@ def run_fifo(
             continue
         served = capacity.serve(previous, now)
         if meter is not None:
-            meter.advance(states, float(previous), float(now), set(served))
+            meter.advance(states, previous, now, served)
         for pr_id, seconds in served.items():
             assert seconds >= 0
             total_service[pr_id] += seconds

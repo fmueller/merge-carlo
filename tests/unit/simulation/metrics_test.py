@@ -5,7 +5,7 @@ import statistics
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from merge_carlo.simulation.calendars import UTCInterval
@@ -474,3 +474,30 @@ def test_conservation(arrivals: list[int], start: int, service: int, abandon: bo
     assert result.metrics.all_work.wip_end == result.boundaries[-1].unresolved
     seen = [next((wip for at, wip in reversed(ledger) if at < t), 0) for t in arrivals if start <= t < 20]
     assert result.metrics.all_work.arrival_wip_median.value == (statistics.median(seen) if seen else None)
+
+
+@pytest.mark.property
+@example([12716, 20672, 17346, 25817, 22165, 13543], 18748, 9)
+@given(st.lists(st.integers(0, 40_000), min_size=1, max_size=15), st.integers(0, 30_000), st.integers(1, 10))
+def test_service_never_exceeds_duty_at_fractional_times(arrivals: list[int], start: int, service: int) -> None:
+    span = UTCInterval(START, START + timedelta(seconds=60))
+    whole_run, window = (
+        run_fifo(
+            tuple(PullRequest(str(i), "a", WorkOrigin.HUMAN, t / 1000) for i, t in enumerate(arrivals)),
+            (Reviewer("r", (span,)),),
+            span=span,
+            service_seconds=service,
+            loops=RevisionLoops(author_response_seconds=1.3, first_change_probability=0.5),
+            measurement=MetricWindow(since, 60, 3, 2),
+        )
+        for since in (0, start / 1000)
+    )
+    for result in (whole_run, window):
+        assert result.metrics is not None
+        measured = result.metrics.review_service
+        assert 0 <= measured.repeat_visit_seconds <= measured.consumed_seconds <= measured.duty_seconds
+        new, every = result.metrics.new_ready.review_utilization.value, result.metrics.all_work.review_utilization.value
+        assert new is not None and every is not None and 0 <= new <= every <= 1
+    # The reviewer's own account shows that the bound does not come from cutting off service.
+    assert whole_run.metrics is not None
+    assert whole_run.metrics.review_service.consumed_seconds == whole_run.reviewers[0].active_seconds
