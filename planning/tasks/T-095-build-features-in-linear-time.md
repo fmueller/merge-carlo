@@ -1,11 +1,11 @@
 ---
 id: T-095-build-features-in-linear-time
 title: Build calibration features in linear time
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#calibration-command
 dependencies: []
-updated_at: "2026-12-23T22:24:10Z"
+updated_at: "2026-12-27T01:03:10Z"
 ---
 
 # T-095-build-features-in-linear-time Build calibration features in linear time
@@ -29,3 +29,5 @@ updated_at: "2026-12-23T22:24:10Z"
 `_status` and `build_features` in `src/merge_carlo/features.py`.
 
 ## Implementation Notes
+
+- 2026-12-27T01:03:10Z: verification pass

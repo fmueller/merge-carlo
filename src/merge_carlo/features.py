@@ -184,12 +184,12 @@ def _actor(row: dict[str, object]) -> str | None:
     return identifier if isinstance(identifier, str) and identifier else None
 
 
-def _status(data: dict[str, object], kind: str, pr_id: int | None) -> str | None:
+def _first_statuses(data: dict[str, object]) -> dict[tuple[object, object], object]:
+    """Index collection statuses by kind and pull request. The first of several rows counts."""
+    first: dict[tuple[object, object], object] = {}
     for row in _rows(data, "collection_status"):
-        if row.get("kind") == kind and row.get("pr_id") == pr_id:
-            value = row.get("status")
-            return value if isinstance(value, str) else None
-    return None
+        first.setdefault((row.get("kind"), row.get("pr_id")), row.get("status"))
+    return first
 
 
 def is_before(value: object, instant: datetime) -> bool:
@@ -591,7 +591,7 @@ def build_features(
     analysis_end = _timestamp(manifest.get("analysis_end"))
     if analysis_start >= analysis_end:
         raise ValueError("invalid projected feature input")
-    if _status(data, "pull_requests", None) != "complete":
+    if _first_statuses(data).get(("pull_requests", None)) != "complete":
         raise IncompleteCollectionError(f"complete pull-request collection required; {INCOMPLETE_HINT}")
 
     readiness_policies = {row.get("readiness_policy") for row in _rows(data, "derived_features")}
@@ -629,6 +629,7 @@ def build_features(
         if submitted_at is not None and submitted_at <= cutoff and _known_snapshot(row, cutoff):
             reviews_by_pr.setdefault(cast(int, row["pr_id"]), []).append(row)
 
+    collected = _first_statuses(data)
     built: list[PullRequestFeatures] = []
     for pr_id, pull in sorted(pulls.items()):
         feature = features.get(pr_id)
@@ -639,12 +640,12 @@ def build_features(
             events_by_pr.get(pr_id, []),
             feature,
             cutoff,
-            _status(data, "lifecycle_events", pr_id) == "complete",
+            collected.get(("lifecycle_events", pr_id)) == "complete",
         )
         author = _actor(pull)
         if ready_at is None or ready_at > cutoff or author is None:
             continue
-        reviews_complete = _status(data, "reviews", pr_id) == "complete"
+        reviews_complete = collected.get(("reviews", pr_id)) == "complete"
         reviews = sorted(
             reviews_by_pr.get(pr_id, []) if reviews_complete else [],
             key=lambda row: (_timestamp(row["submitted_at"]), row["id"]),

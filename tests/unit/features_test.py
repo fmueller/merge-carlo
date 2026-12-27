@@ -461,6 +461,8 @@ def test_incomplete_collections_cannot_certify_empty_weeks_or_first_reviews() ->
     statuses = data["collection_status"]
     assert isinstance(statuses, list)
     statuses[0]["status"] = "partial"
+    # Of several rows for one collection, the first counts.
+    statuses.append({**statuses[0], "status": "complete"})
     with pytest.raises(ValueError, match="complete pull-request collection"):
         build(data)
 
@@ -468,6 +470,7 @@ def test_incomplete_collections_cannot_certify_empty_weeks_or_first_reviews() ->
     statuses = data["collection_status"]
     assert isinstance(statuses, list)
     statuses[1]["status"] = "partial"
+    statuses.append({**statuses[1], "status": "complete"})
     result = build(data)
     first = result.pull_requests[0]
     assert first.first_substantive_review_elapsed is None
@@ -479,6 +482,10 @@ def test_incomplete_collections_cannot_certify_empty_weeks_or_first_reviews() ->
         None,
     )
     assert result.requested_change_prevalence.denominator == 0
+    # A collection without a row is as unknown as a partial one, for the reviews of PR 1 and the lifecycle of PR 2.
+    unstated = (("reviews", 1), ("lifecycle_events", 2))
+    data["collection_status"] = [row for row in statuses if (row["kind"], row["pr_id"]) not in unstated]
+    assert build(data).pull_requests == (first,)
 
 
 @pytest.mark.parametrize(
