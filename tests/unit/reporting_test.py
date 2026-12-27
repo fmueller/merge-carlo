@@ -1419,7 +1419,7 @@ def test_friction_table_shows_the_direction_of_a_curve(tmp_path: Path, values: t
     resolved.write_bytes(b" " * (16 * 1024 * 1024 + 1))
     assert "| 0 to 0.7654321, curve over" in render_report(tmp_path)
     resolved.write_text(json.dumps({"schema_version": 2, "experiment": {"scenarios": scenarios}}))
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match=r"^invalid resolved-scenarios\.json$"):
         render_report(tmp_path)
 
 

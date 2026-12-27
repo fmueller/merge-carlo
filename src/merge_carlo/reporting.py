@@ -8,7 +8,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.metrics import Metric, MetricSummary, WorkUnit
@@ -650,6 +650,8 @@ class _ResolvedIntegration(BaseModel):
 
 class _ResolvedScenario(BaseModel):
     name: str
+    # The bypass of a pull-request run. A batch run has it in its integration policy, also in summary.json.
+    bypass: ReviewBypassSettings | None = None
     integration: _ResolvedIntegration | None = None
 
 
@@ -722,11 +724,8 @@ class _Resolved(BaseModel):
     experiment: _ResolvedExperiment
 
 
-def _resolved_experiment(results: Path, summary: Summary) -> _ResolvedExperiment:
-    """Read the declared settings that summary.json lacks; empty if none are shown or the file is missing or large."""
-    several = len({count.assumption for count in summary.replication_counts}) > 1
-    if not (summary.curve_uses or _deploying(summary) or (several and summary.comparisons)):
-        return _ResolvedExperiment(scenarios=[])
+def _resolved_experiment(results: Path) -> _ResolvedExperiment:
+    """Read the declared settings that summary.json lacks; empty if the file is missing or large."""
     try:
         with (results / "resolved-scenarios.json").open("rb") as source:
             payload = source.read(_MAX_RESOLVED_BYTES + 1)
@@ -734,7 +733,10 @@ def _resolved_experiment(results: Path, summary: Summary) -> _ResolvedExperiment
         return _ResolvedExperiment(scenarios=[])
     if len(payload) > _MAX_RESOLVED_BYTES:
         return _ResolvedExperiment(scenarios=[])
-    return _Resolved.model_validate_json(payload).experiment
+    try:
+        return _Resolved.model_validate_json(payload).experiment
+    except ValidationError:
+        raise ValueError("invalid resolved-scenarios.json") from None
 
 
 def json_values(payload: bytes) -> int:
@@ -1218,6 +1220,26 @@ def _reviewed_before(summary: Summary) -> set[str]:
         if item.review == "blocking_review"
         and item.bypass != ReviewBypassSettings(eligible_fraction=1, audit_fraction=0)
     }
+
+
+def describe_unset_eligibility(names: Collection[str]) -> str:
+    """Say that these scenarios bypass nothing, because no arrival of an experiment has a label of its own."""
+    return (
+        f"No review is bypassed in {', '.join(names)}, because bypass is set without eligible_fraction. No work is "
+        "then eligible, and every review takes place as without a bypass. Results that match a run without the bypass "
+        "say nothing about bypassing review. To simulate a bypass, set eligible_fraction under bypass to the assumed "
+        "probability, from 0 to 1, that a pull request, or each increment of a batch, may skip review. Then simulate "
+        "again."
+    )
+
+
+def _unset_eligibility(summary: Summary, declared: _ResolvedExperiment) -> str:
+    bypasses = [
+        *((item.scenario, item.bypass) for item in summary.integration_policies),
+        *((item.name, item.bypass) for item in declared.scenarios),
+    ]
+    names = sorted(name for name, bypass in bypasses if bypass is not None and bypass.eligible_fraction is None)
+    return f"\n\n**Incomplete review bypass.** {describe_unset_eligibility([*map(markdown, names)])}" if names else ""
 
 
 def _bypassing(summary: Summary) -> set[str]:
@@ -2410,7 +2432,7 @@ def render_report(
             update={"evidence": summary.evidence.model_copy(update={"validation_status": validation_status})}
         )
     batched = _batched(summary)
-    declared = _resolved_experiment(results, summary)
+    declared = _resolved_experiment(results)
     resolved = declared.integrations
     clocked = {f"{name}_{quantile}" for _, name, _ in CLOCKS for quantile in ("median", "p95")}
     label = "SYNTHETIC" if summary.evidence.synthetic else "CONDITIONAL MODEL OUTPUT"
@@ -2426,7 +2448,8 @@ def render_report(
             "The validation status describes that model with its own effort, not these sets."
             if MODEL_EFFORT_REPLACED in summary.limitations
             else ""
-        ),
+        )
+        + _unset_eligibility(summary, declared),
         f"## Scenario comparison — {label}\n\n"
         + (_TRUNK_BREAKAGE if summary.merge_queues else "")
         + _trunk_breakage(summary)

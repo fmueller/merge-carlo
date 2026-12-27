@@ -1440,6 +1440,7 @@ def test_artifacts_written_by_v0_1_1_still_load(tmp_path: Path) -> None:
         (tmp_path / name).write_text(content, encoding="utf-8")
     simulated = CliRunner().invoke(app, args)
     assert simulated.exit_code == 0, simulated.output
+    assert simulated.stdout == f"Experiment: {tmp_path / 'out' / 'report.md'}\n"  # nothing to notice
     # The model version is unchanged, so every measurement v0.1.1 saved must come out the same.
     before, after = (
         {(row["scenario"], row["metric"]): row["summary"] for row in json.loads(text)["rows"]}
@@ -1461,7 +1462,7 @@ def test_artifacts_written_by_v0_1_1_still_load(tmp_path: Path) -> None:
     )
     assert reported.exit_code == 0, reported.output
     report = (tmp_path / "report.md").read_text().replace("&#95;", "_")
-    assert "| base | additive | 2 | 2 | 0 |" in report
+    assert "| base | additive | 2 | 2 | 0 |" in report and "No review is bypassed" not in report
     # v0.1.1 did not measure the first decision, so the report says so instead of showing a zero.
     assert "| base | additive | all_work | First reviews: ready to decision | null (not_recorded) |" in report
     start = next(
@@ -2245,6 +2246,60 @@ def test_review_after_integration_and_bypass_are_saved_and_reported(tmp_path: Pa
     assert "leave out whole reviews" in bypassed and "Remediation after" not in bypassed
     assert "| base | bypass | no value" in bypassed and "| base | stuck | no value" not in bypassed
     assert not re.search(r"deploys|deployed|released|(is|are) safe", report)
+
+
+UNSET = f"""  - name: batches*unset
+    bypass: &unset {{audit_fraction: 0}}
+    integration: &single{SINGLE}
+  - name: batches-queue*unset
+    bypass: *unset
+    integration: &queued {{<<: *single, gate: merge_queue}}
+    merge_queue: &queue {{build_seconds: [600]}}
+  - name: pulls*unset
+    bypass: {{eligible_fraction: null, audit_fraction: 1}}
+  - name: pulls-queue*unset
+    bypass: *unset
+    merge_queue: *queue
+  - name: plain
+    demand: null
+  - name: pulls-zero
+    bypass: &zero {{eligible_fraction: 0, audit_fraction: 0}}
+  - name: pulls-tiny
+    bypass: {{eligible_fraction: 1.0e-9, audit_fraction: 0}}
+  - name: batches-zero
+    bypass: *zero
+    integration: *single
+"""
+
+
+def test_a_bypass_without_eligible_work_is_named_in_the_output_and_every_report(tmp_path: Path) -> None:
+    out, again = tmp_path / "out", tmp_path / "again.md"
+    result = CliRunner().invoke(app, ["--json", *batch_args(tmp_path, out, UNSET)])
+    assert result.exit_code == 0, result.output
+    _, notice = map(json.loads, result.stdout.splitlines())
+    assert (notice["status"], notice["exit_code"]) == ("ok", 0)
+    names = "batches*unset", "batches-queue*unset", "pulls*unset", "pulls-queue*unset"
+    assert f"No review is bypassed in {', '.join(map(repr, names))}, because " in notice["message"]
+    advice = notice["message"].split(", because ")[1]
+    assert "without eligible_fraction" in advice and "set eligible_fraction" in advice
+
+    (tmp_path / "validation.json").write_text(validation("e" * 64).model_dump_json())
+    args = ["report", "--results", str(out), "--validation", str(tmp_path / "validation.json"), "--out", str(again)]
+
+    def shown() -> str:
+        result = CliRunner().invoke(app, [*args, "--overwrite"])
+        assert result.exit_code == 0, result.output
+        return again.read_text()
+
+    def expected(*names: str) -> str:
+        escaped = (name.replace("*", "&#42;").replace("-", "&#45;") for name in names)
+        return f"No review is bypassed in {', '.join(escaped)}, because {advice}"
+
+    for report in ((out / "report.md").read_text(), shown()):
+        assert report.count(advice) == 1 and expected(*names) in report
+    # Only this file has the bypass of a pull-request run; summary.json has the one of a batch run.
+    (out / "resolved-scenarios.json").unlink()
+    assert expected(*names[:2]) in shown()
 
 
 PIPELINES = f"""  - name: plain

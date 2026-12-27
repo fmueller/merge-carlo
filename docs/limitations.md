@@ -523,6 +523,13 @@ resolved at entry using an independent `bypass-audit` draw, while fractional
 eligibility uses `bypass-eligibility`. Both keys include proposal identity and
 replication, never revision or scenario, so comparable scenarios share latent
 draws. No bypass configuration means normal human review even for labeled work.
+Only callers of `run_fifo` and `run_integration` can label work. The arrivals of a
+saved experiment have no labels, so a scenario with a bypass but no eligible
+fraction bypasses nothing. `simulate` and the report then name the scenario and
+`eligible_fraction` as the missing setting. They do not when the fraction is set,
+even if it is zero or happens to select nothing. The report takes the bypass of a
+pull-request run from `resolved-scenarios.json`, so it cannot give this message for
+such a run if that file is missing or larger than 16 MiB.
 Audited eligible proposals follow the normal review path, including requested
 changes. Non-audited eligible work bypasses only after successful verification,
 then waits the same coordination delay as human-approved work. Abandonment and
@@ -890,7 +897,8 @@ batches, before or after integration. It cannot be combined with continuous revi
 - **Draws.** Every increment draws eligibility and audit with the keys that `run_fifo` uses, so a pull
   request and its increment get the same answers. With an eligible fraction of `None`, eligibility is the
   operator's label, which `WorkIncrement.from_arrival` keeps. Generated arrivals have no label, so a
-  scenario file that leaves out `eligible_fraction` bypasses nothing.
+  scenario file that leaves out `eligible_fraction` bypasses nothing. `simulate` and the report
+  [then say so](#review-bypass).
 - **Decision.** A batch bypasses review if every increment is eligible and none is audited. This is
   decided once, when the batch first passes verification, for the increments it holds then. With a merge queue, no
   verification comes first, so it is decided when packaging closes the batch. An

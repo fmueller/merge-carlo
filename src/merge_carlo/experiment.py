@@ -32,7 +32,7 @@ from merge_carlo.configuration import (
     load_assumption_config,
     load_scenario_config,
 )
-from merge_carlo.reporting import render_report, write_report
+from merge_carlo.reporting import describe_unset_eligibility, render_report, write_report
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
 from merge_carlo.simulation.domain import WorkOrigin
@@ -508,8 +508,8 @@ def simulate(
     *,
     assumptions_path: Path | None = None,
     overwrite: bool = False,
-) -> None:
-    """Publish a reproducible experiment bundle from persisted inputs."""
+) -> list[str]:
+    """Publish a reproducible experiment bundle from persisted inputs, and return notices about its scenarios."""
     source = load_model(model_path)
     config = load_scenario_config(scenarios_path)
     assumptions = None if assumptions_path is None else load_assumption_config(assumptions_path)
@@ -531,6 +531,10 @@ def simulate(
         merge_queue_provenance=_merge_queue_provenance(config),
         calibrated_pipeline_values=_calibrated_pipeline_values(model, config),
     )
+    unset = sorted(
+        entry.name for entry in config.scenarios if entry.bypass is not None and entry.bypass.eligible_fraction is None
+    )
+    return [describe_unset_eligibility([*map(repr, unset)])] if unset else []
 
 
 def _validation(path: Path) -> ValidationResult:

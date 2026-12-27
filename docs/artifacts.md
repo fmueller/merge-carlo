@@ -31,8 +31,8 @@ merge-carlo report --results out/experiment \
 
 `simulate` validates the model and scenario contracts, resolves the immutable
 runner inputs, and carries model/dataset hashes and parameter provenance into
-the bundle. `report` reads only saved summaries, manifests, and validation
-results; it never reruns a simulation or accesses the network. Evidence status
+the bundle. `report` reads only saved summaries, resolved scenarios, manifests, and
+validation results; it never reruns a simulation or accesses the network. Evidence status
 is caller-declared. `not_performed` is the validation default;
 implementation tests do not imply historical or intervention validation.
 The validation result's `model_content_hash` binds its frozen replay model and
@@ -204,11 +204,12 @@ verification, conflicts or curves, the rows about them have the reason `no_flaky
 `no_response_curve`. A run of pull requests has `no_integration_policy` in every `friction.*` row except
 `attempts_per_integrated_increment`.
 
-Some settings are only in `resolved-scenarios.json`: `max_deployment_attempts`, the points of a curve and the inputs of
-each assumption set. If a scenario has a pipeline or a curve, the report reads that file too, to show the limit and
-whether the curve rises or falls. If several sets compare runs, it reads the file to name the
-inputs that differ between them. If the file is missing or larger than 16 MiB, the report names it in place of the limit,
-leaves out the direction of the curve and gives general advice on what to measure. The
+Some settings are only in `resolved-scenarios.json`: `max_deployment_attempts`, the points of a curve, the inputs of
+each assumption set and the review bypass of a pull-request run. The report therefore reads that file too. It shows the
+limit and whether a curve rises or falls, names the inputs that differ between sets that compare runs, and names the
+scenarios whose [bypass has no eligible work](limitations.md#review-bypass). If the file is missing or larger than
+16 MiB, the report names it in place of the limit, leaves out the direction of the curve, gives general advice on what to
+measure and says nothing about the bypass of a pull-request run. The
 reader rejects a file that it cannot read, that is not valid JSON, or that has an unknown schema version or a missing or
 invalid value in these settings.
 

@@ -606,7 +606,9 @@ nothing about how fast debt grows in your team.
 
 `bypass` stands beside `integration`, as in a scenario of pull requests. **Always set
 `eligible_fraction` in a scenario file.** Without it, only work that an operator labeled is eligible,
-and simulated arrivals have no labels, so nothing bypasses review.
+and simulated arrivals have no labels, so nothing bypasses review. The file stays valid, but `simulate` then says that
+no review is bypassed and names these scenarios. The report says so too, under `Question and evidence status`.
+This also applies to scenarios of pull requests. An `eligible_fraction` of 0 is a declared choice and gives no message.
 
 Before you compare review policies:
 
