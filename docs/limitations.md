@@ -416,10 +416,45 @@ parameters, Monte Carlo estimation error from a finite replication count, and
 assumption uncertainty across named assumption sets. Hand-picked low, base, and
 high assumption sets are not a probability distribution and not a posterior.
 More replications reduce numerical sampling error; they do not make an
-unsupported assumption more valid. The report names a scenario whose median paired
-merge delta changes sign between sets, and does the same for [some measures of
-batches](#directions-of-comparisons-with-an-integration-policy). No reversal among the tested sets does not
+unsupported assumption more valid. The report names each measure whose median paired
+delta changes sign between sets, for [pull requests](#directions-of-pull-request-comparisons) and
+for [batches](#directions-of-comparisons-with-an-integration-policy). No reversal among the tested sets does not
 establish robustness to other assumptions.
+
+### Directions of pull-request comparisons
+
+If at least two assumption sets compare the same two pull-request runs, the report shows the sign of the median paired
+delta per set, one row per measure:
+
+| Measure | Higher means | Lower means |
+| --- | --- | --- |
+| `all_work.merges` | more merges | fewer merges |
+| `all_work.wip_end` | more open work at the end | less open work at the end |
+| `all_work.queue_time_average` | longer review queue on average | shorter review queue on average |
+| `all_work.first_review_median` | longer wait for the first review | shorter wait for the first review |
+| `all_work.ready_to_merge_median` | longer time to merge | shorter time to merge |
+| `all_work.verification_attempts_per_merge` | more checks per merge | fewer checks per merge |
+| `merge_queue.enqueue_to_merge_median` | longer time in the merge queue | shorter time in the merge queue |
+| `merge_queue.builds_per_merge` | more builds per merge | fewer builds per merge |
+
+The last two need a merge queue in both runs. These measures have saved paired deltas but no row:
+
+- **Arrivals** are an input. The scenarios declare the demand, so the direction repeats it.
+- **Demanded review service** is the review effort that work asks for, and **consumed service and utilization** describe
+  the use of the declared duty. None of them shows the progress of work. They can reverse too, so compare their paired
+  deltas yourself.
+- **The `integration.*` measures and `friction.attempts_per_integrated_increment`** repeat merges, open work, time to
+  merge and checks per merge, because a pull request is one increment. The other `friction.*` and `pipeline.*` measures
+  and branch lifetime have no value for pull requests.
+
+No direction is better, and the report never combines them. More merges or more open work can come from more arrivals
+alone. The times cover only work that got that far, so a run that leaves more work open can look faster.
+A set without a number had all its pairs; otherwise the report shows how many a direction rests on, such as `3 of 10
+pairs, 7 lost to a limit`. An unchanged or undefined median is never a reversal.
+
+A reversal names the inputs that differ between the sets, such as `active_service`, `coordination_seconds` or
+`origin_overrides.ai.effort_factor`. How to act on it is the same as for
+[batches](#directions-of-comparisons-with-an-integration-policy).
 
 ## Random streams
 

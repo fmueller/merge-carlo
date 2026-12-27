@@ -739,8 +739,8 @@ def test_batches_stay_out_of_the_merge_directions_and_backlog(tmp_path: Path) ->
     assert crossed["all_work.first_review_median"] == {"not_a_pull_request_run": 2}
 
     report = (tmp_path / "out" / "report.md").read_text()
-    directions = report.split("### Direction across assumption sets")[1].split("\n## ")[0]
-    assert "| load |" in directions and "| batches |" not in directions
+    directions = report.split("### Direction across assumption sets")[1].split("\n#")[0]
+    assert "| load vs. baseline |" in directions and "batches" not in directions
     assert "Comparisons with an integration policy are not in this table." in directions
     assert "- slow / load / " in report and "- slow / batches / " not in report
     compared = report.split("### Comparisons with an integration policy")[1].split("\n#")[0]

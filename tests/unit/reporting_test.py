@@ -376,9 +376,12 @@ def test_report_names_reversals_between_assumption_sets(tmp_path: Path) -> None:
         ).model_dump_json()
     )
     report = render_report(tmp_path)
-    assert "| flips | low | high | mid | worst |" in report
-    assert "| ties | low | - | high | - |" in report
-    assert "Reversal: flips merges more than the baseline under low and less under high." in report
+    merges = "all&#95;work&#46;merges (count)"
+    assert (
+        f"| flips vs. baseline | {merges} | more merges: low | fewer merges: high | mid | worst (0 of 10 pairs) |"
+    ) in report
+    assert f"| ties vs. baseline | {merges} | more merges: low | - | high | - |" in report
+    assert f"Reversal: flips vs. baseline, {merges}: more merges under low and fewer merges under high." in report
     assert report.count("Reversal: ") == 1
     assert "Truncated runs are missing" not in report
 
@@ -391,10 +394,7 @@ def test_report_names_reversals_between_assumption_sets(tmp_path: Path) -> None:
     assert "Trunk breakage is not modeled" in directions
 
     path.write_text(steady.model_dump_json())
-    assert (
-        "No scenario's median merge delta changes sign between assumption sets where it is defined."
-        in render_report(tmp_path)
-    )
+    assert "No measure in this table is higher under one set and lower under another." in render_report(tmp_path)
 
     # A comparison can also be incomplete because of deployments, which leaves no merge out.
     path.write_text(steady.model_copy(update={"comparison_incomplete": True}).model_dump_json())
@@ -418,8 +418,10 @@ def test_directions_group_declared_comparisons_by_both_scenarios(tmp_path: Path)
     data["comparisons"][3]["compared_with"] = {"assumption": "high", "scenario": "baseline"}
     (tmp_path / "summary.json").write_text(json.dumps(data))
     report = render_report(tmp_path)
-    assert "| load vs. queue | low | high | - | - |" in report
-    assert "Reversal: load merges more than queue under low and less under high." in report
+    assert (
+        "| load vs. queue | all&#95;work&#46;merges (count) | more merges: low | fewer merges: high | - | - |" in report
+    )
+    assert "Reversal: load vs. queue, " in report
     directions = report.split("### Direction across assumption sets")[1].split("\n## ")[0]
     assert "| queue" not in directions
 
@@ -436,15 +438,127 @@ def test_directions_match_comparisons_declared_in_opposite_order(tmp_path: Path)
 
     # The low set declares both orders, which is still one direction.
     mirrored = report({"load": {"low": 1}, "queue": {"high": 1, "low": -1}})
-    assert "| load vs. queue | low | high | - | - |" in mirrored
-    assert "Reversal: load merges more than queue under low and less under high." in mirrored
+    assert (
+        "| load vs. queue | all&#95;work&#46;merges (count) | more merges: low | fewer merges: high | - | - |"
+        in mirrored
+    )
+    assert "Reversal: load vs. queue, " in mirrored
     assert "the other way round counts with its sign reversed" in mirrored
     assert "Direction across assumption sets" not in report({"load": {"low": 1}, "queue": {"low": -1}})
     # One set alone declares load vs. queue, both ways; the table shows only the pair that two sets share.
     unshared = report({"load": {"low": 1}, "queue": {"low": -1}, "steady": {"high": 1, "low": 1}})
-    assert "| steady vs. load | high, low | - | - | - |" in unshared
-    assert "sign reversed" not in unshared
-    assert "No comparison in this table changes sign between assumption sets" in unshared
+    assert "| steady vs. load | all&#95;work&#46;merges (count) | more merges: high, low | - | - | - |" in unshared
+    assert "sign reversed" not in unshared and "load vs. queue | " not in unshared.split("### Direction across")[1]
+    assert "No measure in this table is higher under one set and lower under another." in unshared
+
+
+def test_each_measure_of_pull_requests_has_its_own_direction(tmp_path: Path) -> None:
+    def saved(value: float | None, lost: int = 0) -> dict[str, Any]:
+        defined = 0 if value is None else 10 - lost
+        shown = Metric(value) if defined else Metric(None, "no_defined_replications")
+        stats = MetricSummary(10, defined, 10 - defined, *[shown] * 3)
+        return dict(TypeAdapter(MetricSummary).dump_python(stats, mode="json"))
+
+    wip, length, first = "all_work.wip_end", "all_work.queue_time_average", "all_work.first_review_median"
+    merge, checks = "all_work.ready_to_merge_median", "all_work.verification_attempts_per_merge"
+    queued, builds = "merge_queue.enqueue_to_merge_median", "merge_queue.builds_per_merge"
+    data = compared({"load": {"high": 1, "low": 2}}).model_dump(mode="json")
+    high, low = data["comparisons"]
+    everything = dict.fromkeys(COMPARED_MEASURES, saved(1))
+    high["other_measures"] = everything | {wip: saved(-3), first: saved(None), length: saved(0), merge: saved(-9)}
+    high["other_measures"][checks] = saved(-1, lost=4)
+    high["undefined_reasons"] = {checks: {"engine_truncated": 3, "no_merges": 1}}
+    low["other_measures"] = everything | {length: saved(-1), "all_work.arrivals": saved(-1)}
+
+    def directions() -> str:
+        (tmp_path / "summary.json").write_text(json.dumps(data))
+        report = html.unescape(render_report(tmp_path))
+        return report.split("### Direction across assumption sets\n")[1].split("\n## ")[0]
+
+    text = directions()
+    assert "\n\n| Scenarios | Measure | Higher | Lower | Median unchanged | Undefined |\n| --- |" in text
+    # Merges keep their direction while other measures reverse.
+    assert "| load vs. baseline | all_work.merges (count) | more merges: high, low | - | - | - |" in text
+    assert f"| {wip} (count) | more open work: low | less open work: high | - | - |" in text
+    assert (
+        f"Reversal: load vs. baseline, {wip} (count): more open work under low and less open work under high." in text
+    )
+    assert f"| {merge} (seconds) | longer time to merge: low | shorter time to merge: high | - | - |" in text
+    some = "high (6 of 10 pairs, 3 lost to a limit)"
+    assert f"| {checks} (count) | more checks: low | fewer checks: {some} | - | - |" in text
+    # Neither an undefined nor an unchanged median is a reversal.
+    assert f"| {first} (seconds) | longer wait: low | - | - | high (0 of 10 pairs) |" in text
+    assert f"| {length} (count) | - | shorter review queue: low | high | - |" in text
+    assert text.count("Reversal: ") == 3
+    # No row for an input, for the use of declared duty, for a copy of another row or for a queue that no run has.
+    assert text.count("| load vs. baseline |") == 6
+    assert "not_recorded" not in text and "summary.json has the paired deltas and the reasons" in text
+    assert "**Higher does not mean better**, and nothing here adds the measures up." in text
+    assert "group builds" not in text
+    # A report of declared comparisons shows these deltas itself.
+    data["limitations"] = ["only_declared_comparisons"]
+    assert "The comparisons above have the paired deltas and the reasons" in directions()
+    data["limitations"] = []
+
+    # Both runs need a merge queue to have its measures.
+    queue = {"isolation": "bisect", "max_group_size": 2, "max_concurrent_builds": 1, "build_durations_vary": False}
+    data["merge_queues"] = [queue | {"scenario": "load"}]
+    assert not any(f"| {name} " in directions() for name in (queued, builds))
+    data["merge_queues"].append(queue | {"scenario": "baseline"})
+    text = directions()
+    assert f"| {queued} (seconds) | longer time in the merge queue: high, low | - | - | - |" in text
+    assert f"| {builds} (count) | more builds: high, low | - | - | - |" in text
+    assert "Checks leave out the group builds of a merge queue." in text
+    data["merge_queues"] = []
+
+    # A bundle without some or all of these deltas says so, and shows no direction for them.
+    for pair in (high, low):
+        del pair["other_measures"][wip]
+    text = directions()
+    assert f"| {wip} " not in text and f"no paired deltas of {wip} (not_recorded)" in text
+    for pair in (high, low):
+        pair |= {"other_measures": {}, "undefined_reasons": {}}
+    text = directions()
+    assert text.count("| load vs. baseline |") == 1 and "summary.json has" not in text
+    assert f"no paired deltas of {', '.join((wip, length, first, merge, checks))} (not_recorded)" in text
+
+
+def test_a_reversal_of_pull_requests_names_the_inputs_that_differ(tmp_path: Path) -> None:
+    (tmp_path / "summary.json").write_text(compared({"load": {"high": -1, "low": 1}}).model_dump_json())
+    repeat = {"origin": "ai", "effort_factor": 1, "repeat_change_probability": 0}
+
+    def named(high: dict[str, Any], low: dict[str, Any]) -> str:
+        """Name the inputs for two sets, given as delay, shared and AI change probability, and AI effort factor."""
+        sets = [
+            {
+                "name": name,
+                "coordination_seconds": item.get("delay", 0),
+                "loops": {"first_change_probability": item.get("shared", 0.2), "repeat_change_probability": 0},
+                "origin_overrides": [
+                    repeat
+                    | {"first_change_probability": item.get("ai", item.get("shared", 0.2))}
+                    | {"effort_factor": item.get("factor", 1)}
+                ]
+                if item
+                else [],  # the Python API saves only the origins that a set declares
+            }
+            for name, item in (("high", high), ("low", low))
+        ]
+        resolved = {"schema_version": 1, "experiment": {"scenarios": [], "assumptions": sets}}
+        (tmp_path / "resolved-scenarios.json").write_text(json.dumps(resolved))
+        report = html.unescape(render_report(tmp_path))
+        return report.split("under high. ")[1].split(", before relying")[0]
+
+    shared, own = "loops.first_change_probability", "origin_overrides.ai.first_change_probability"
+    assert named({"delay": 60}, {}) == "Measure coordination_seconds, which differs between these sets"
+    # An override counts whichever of the two sets declares it.
+    factor = "Measure origin_overrides.ai.effort_factor, which differs between these sets"
+    assert named({"factor": 2}, {}) == named({}, {"factor": 2}) == factor
+    assert named({"ai": 0.5}, {}) == f"Measure {own}, which differs between these sets"
+    # An origin that takes over the shared value, or has the same value in both sets, is not what differs.
+    assert named({"shared": 0.4}, {}) == f"Measure {shared}, which differs between these sets"
+    assert named({"ai": 0.5}, {"shared": 0.5}) == f"Measure {shared}, which differs between these sets"
+    assert named({"ai": 0.5}, {"shared": 0.4}) == f"Measure {shared}, {own}, which differ between these sets"
 
 
 @pytest.mark.parametrize(

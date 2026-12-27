@@ -12,8 +12,9 @@ Notable user-facing changes are recorded here using
   --assumptions` runs every named set of an assumptions file on the same pull
   requests and random draws. Review effort, its multiplier, revision loops,
   abandonment and coordination delay take effect. The report shows each set
-  separately and names scenarios whose merge direction reverses. The file's effort
-  replaces the model's for every origin. See
+  separately. For merges, open work, queue length, waiting times, checks and merge queue
+  measures, it names each one whose direction reverses between sets, and the inputs to
+  measure first. The file's effort replaces the model's for every origin. See
   [named assumption sets](docs/configuration.md#simulate-named-assumption-sets).
 - Assume different review effort or rework for human, AI, non-AI automation or unknown
   work: `origin_overrides` in an assumption set replaces the requested-change

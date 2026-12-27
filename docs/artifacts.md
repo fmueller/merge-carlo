@@ -206,7 +206,7 @@ verification, conflicts or curves, the rows about them have the reason `no_flaky
 
 Some settings are only in `resolved-scenarios.json`: `max_deployment_attempts`, the points of a curve and the inputs of
 each assumption set. If a scenario has a pipeline or a curve, the report reads that file too, to show the limit and
-whether the curve rises or falls. If several sets compare runs with an integration policy, it reads the file to name the
+whether the curve rises or falls. If several sets compare runs, it reads the file to name the
 inputs that differ between them. If the file is missing or larger than 16 MiB, the report names it in place of the limit,
 leaves out the direction of the curve and gives general advice on what to measure. The
 reader rejects a file that it cannot read, that is not valid JSON, or that has an unknown schema version or a missing or
@@ -219,12 +219,13 @@ replication, and a trace labels each value. The report shows the counts, and nam
 comparisons.
 
 With several assumption sets, every table keeps one row per set and the report
-adds a direction table. It covers comparisons of two pull-request runs within a
-set that at least two sets declare, in either order. A scenario reverses when its
-median paired merge delta is positive under one set and negative under another. The report names each
-reversal and suggests what to measure. It derives this from the saved comparisons,
-covers merge counts only, and does not test whether a small median could be
-chance.
+adds a [direction table](limitations.md#directions-of-pull-request-comparisons). It covers
+comparisons of two pull-request runs within a set that at least two sets declare, in either
+order, with one row per measure. A measure reverses when its median paired delta is positive under
+one set and negative under another. The report names each reversal with its measure and the
+inputs that differ between the sets. It derives this from saved values and does not test
+whether a small median could be chance. Merges always have a row. A bundle that lacks the
+deltas of another measure gives it no row, and the report names the measure with `not_recorded`.
 
 Comparisons with an integration policy have [a direction table of their
 own](limitations.md#directions-of-comparisons-with-an-integration-policy), with one row
