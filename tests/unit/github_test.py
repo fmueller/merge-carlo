@@ -14,6 +14,21 @@ from merge_carlo.github import GitHubTransport, QueryName, TransportLimits
 pytestmark = pytest.mark.unit
 
 
+class BreakingStream(httpx.SyncByteStream):
+    """Sends a body, then raises `error`, and raises again when it is closed."""
+
+    def __init__(self, error: Exception, content: bytes = b"[") -> None:
+        self.error, self.content, self.closed = error, content, False
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield self.content
+        raise self.error
+
+    def close(self) -> None:
+        self.closed = True
+        raise httpx.CloseError("private-token")
+
+
 @pytest.fixture(autouse=True)
 def synthetic_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
@@ -275,18 +290,130 @@ def test_network_retry_and_secret_error(
 
 
 @pytest.mark.parametrize(
+    "recover,error", [(True, httpx.ReadError), (True, httpx.ReadTimeout), (False, httpx.RemoteProtocolError)]
+)
+def test_a_page_that_breaks_off_is_retried_and_never_stored(
+    recover: bool,
+    error: type[httpx.TransportError],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "private-token")
+    caplog.set_level(logging.DEBUG)
+    broken: list[BreakingStream] = []
+    waits: list[float] = []
+    times = [datetime(2026, 1, 1, 0, minute, tzinfo=UTC) for minute in range(3)]
+    stamps = iter(times)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert all(stream.closed for stream in broken)
+        if request.url.path == "/pulls":
+            return httpx.Response(200, json=[{"id": 1}], headers={"Link": '</next>; rel="next"'})
+        if recover and broken:
+            return httpx.Response(200, json=[{"id": 2}])
+        # The content alone is a valid page, so only the error shows that something is missing.
+        broken.append(BreakingStream(error("private-token"), b'[{"id":3}]'))
+        return httpx.Response(200, stream=broken[-1])
+
+    with GitHubTransport(
+        limits=TransportLimits(max_retries=1),
+        transport=httpx.MockTransport(respond),
+        sleep=waits.append,
+        clock=lambda: 0,
+        jitter=lambda: 0,
+    ) as github:
+        result = github.collect("/pulls", stamp=lambda: next(stamps))
+        assert github.requests_sent == 3
+    assert waits == [1]
+    assert all(stream.closed for stream in broken)
+    if recover:
+        assert (result.status, result.reason) == ("complete", None)
+        assert result.records == [{"id": 1}, {"id": 2}]
+        assert result.requested_at == [times[0], times[2]]
+    else:
+        assert (result.status, result.reason) == ("partial", "network_error")
+        assert result.records == [{"id": 1}]
+        assert result.requested_at == [times[0]]
+    assert "private-token" not in str(result) + caplog.text
+
+
+@pytest.mark.parametrize(
+    "status,headers,expected_waits",
+    [
+        (200, {"Retry-After": "30"}, [30, 30]),
+        (200, {"Retry-After": "0"}, [1, 2]),
+        (200, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "108"}, [8, 8]),
+        (403, {"Retry-After": "3"}, [3, 3]),
+        # The lost part of the body could have named a secondary rate limit.
+        (403, {}, [60, 120]),
+        (200, {"Retry-After": "9999"}, []),
+    ],
+)
+def test_a_broken_answer_waits_as_long_as_its_rate_limit(
+    status: int, headers: dict[str, str], expected_waits: list[int]
+) -> None:
+    calls = 0
+    waits: list[float] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            return httpx.Response(200, json=[])
+        return httpx.Response(status, headers=headers, stream=BreakingStream(httpx.ReadError("")))
+
+    with GitHubTransport(
+        transport=httpx.MockTransport(respond), sleep=waits.append, clock=lambda: 100, jitter=lambda: 0.25
+    ) as github:
+        assert github.collect("/pulls").reason == (None if expected_waits else "wait_limit")
+    assert waits == [wait + 0.25 for wait in expected_waits]
+
+
+@pytest.mark.parametrize(
+    "limits,reason,expected_waits",
+    [
+        (TransportLimits(max_retries=4), None, [1, 2, 4, 8]),
+        (TransportLimits(max_retries=2), "network_error", [1, 2]),
+        (TransportLimits(max_requests=3), "request_limit", [1, 2]),
+    ],
+)
+def test_all_failures_of_a_page_share_one_budget(
+    limits: TransportLimits, reason: str | None, expected_waits: list[int]
+) -> None:
+    calls = 0
+    waits: list[float] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ConnectError("")
+        if calls < 5:
+            return httpx.Response(503 if calls == 4 else 200, stream=BreakingStream(httpx.ReadError("")))
+        return httpx.Response(200, json=[])
+
+    with GitHubTransport(
+        limits=limits, transport=httpx.MockTransport(respond), sleep=waits.append, clock=lambda: 0, jitter=lambda: 0
+    ) as github:
+        assert github.collect("/pulls").reason == reason
+    assert waits == expected_waits
+
+
+@pytest.mark.parametrize(
     "payload,reason",
     [
         (b"not json", "invalid_response"),
+        (BreakingStream(httpx.DecodingError("private-token")), "invalid_response"),
         (b"{}", "invalid_payload"),
         (b"[1]", "invalid_payload"),
         (b'[{"body":"private-token"}]', "credential_in_response"),
     ],
 )
-def test_invalid_payload(payload: bytes, reason: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_invalid_payload(payload: bytes | httpx.SyncByteStream, reason: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITHUB_TOKEN", "private-token")
     with GitHubTransport(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=payload))) as github:
         result = github.collect("/pulls")
+        assert github.requests_sent == 1
     assert result.status == "unavailable"
     assert result.reason == reason
     assert result.records == []

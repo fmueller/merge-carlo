@@ -8,7 +8,7 @@ import random
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -336,10 +336,20 @@ class GitHubTransport:
                     if status in (200, 403):
                         if response.headers.get("content-encoding", "identity") != "identity":
                             return failed("unsupported_encoding", partial=True)
-                        for chunk in response.iter_bytes(chunk_size=65536):
-                            if len(payload) + len(chunk) > self.limits.max_payload_bytes:
-                                return failed("payload_limit", partial=True)
-                            payload.extend(chunk)
+                        try:
+                            for chunk in response.iter_bytes(chunk_size=65536):
+                                if len(payload) + len(chunk) > self.limits.max_payload_bytes:
+                                    return failed("payload_limit", partial=True)
+                                payload.extend(chunk)
+                        except httpx.TransportError:
+                            if retries >= self.limits.max_retries:
+                                return failed("network_error")
+                            # The lost part of a 403 could have named a secondary rate limit, so wait as for one.
+                            fallback = (60 if status == 403 else 1) * 2**retries
+                            delay = max(2**retries, self._delay(response.headers, fallback))
+                            self._ready_at = self._clock() + delay + self._jitter()
+                            retries += 1
+                            continue
                     if status == 200 and self._token and self._token.encode() in payload:
                         return failed("credential_in_response")
                     data = json.loads(payload) if status == 200 else None
@@ -421,7 +431,9 @@ class GitHubTransport:
                     headers.pop("If-Modified-Since", None)
                     retries = 0
                 finally:
-                    response.close()
+                    # The outcome of this response is already decided, so an error from closing it must not replace it.
+                    with suppress(Exception):
+                        response.close()
         except _UnsafeURL:
             return failed("unsafe_url")
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, UnicodeError, RecursionError):

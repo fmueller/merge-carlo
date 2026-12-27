@@ -391,7 +391,8 @@ pull requests that the dataset already holds.
 | `wait_limit` | GitHub asked for a wait of more than an hour | Use `--resume` after that time |
 | `retry_limit` | GitHub kept refusing because of a rate limit or a server error | Use `--resume` after some minutes |
 | `conflicting_records` | Two different versions of one record arrived, usually because it changed meanwhile | Use `--resume` |
-| `invalid_response`, `network_error` | An answer broke off, or the connection failed | Use `--resume` |
+| `invalid_response` | merge-carlo could not read an answer. Earlier versions also used this for an answer that broke off. | Use `--resume` |
+| `network_error` | The connection kept failing, before or during an answer | Use `--resume` |
 | `interrupted` | The first run stopped before it was saved | Use `--resume` |
 
 `not_stated` is used only in the optional [delivery history](#delivery-history).

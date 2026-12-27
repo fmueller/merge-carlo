@@ -86,7 +86,13 @@ Timeouts bound individual I/O operations, not total extraction wall time.
 
 Authentication (`401`), permission (`403` without rate-limit evidence), and
 inaccessibility (`404`) are not retried. `429`, rate-limited `403`, and
-500/502/503/504 are retried, as are connection-level transport failures.
+500/502/503/504 are retried, as are connection-level transport failures: a
+connection that fails or times out before the answer, or while its body arrives.
+If they keep failing, the reason is `network_error`. Nothing of a body that broke
+off is parsed or stored. Its rate-limit headers still count, and a `403` that broke
+off without them waits at least 60 seconds, because the lost part could have named a
+secondary limit. A complete body that is not valid JSON gives `invalid_response` and
+is not retried.
 `Retry-After` seconds or HTTP dates and primary `x-ratelimit-reset` epoch seconds
 are honored; where both apply, the later deadline wins. Secondary limits without
 a deadline wait at least 60 seconds. Exponential fallback plus random jitter

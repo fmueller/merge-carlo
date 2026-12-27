@@ -259,6 +259,10 @@ Notable user-facing changes are recorded here using
   calibration. The earlier model and experiment, with any files you added, move to a
   `replaced-1` directory, so they are not mistaken for results of the new dataset. See
   [what `--resume` replaces](docs/live-workflow.md#what---resume-replaces).
+- `collect` now repeats a request whose answer breaks off or times out midway, as it already
+  did for a connection that failed earlier. One lost connection no longer leaves the collection
+  incomplete. If the connection keeps failing, the reason is `network_error` instead of
+  `invalid_response`. See [bounds and retries](docs/github-transport.md#bounds-and-retries).
 - `collect` now records conversions to draft. GitHub's event name was not
   recognized, so they were dropped silently. Collect again to add them to an
   existing dataset.

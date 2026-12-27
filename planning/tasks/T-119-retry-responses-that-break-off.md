@@ -1,12 +1,12 @@
 ---
 id: T-119-retry-responses-that-break-off
 title: Retry a response that breaks off
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#end-to-end-holdout-validation-preparation
 dependencies:
     - T-109-say-what-an-incomplete-collection-is-missing
-updated_at: "2026-12-26T03:31:21Z"
+updated_at: "2026-12-27T13:38:15Z"
 ---
 
 # T-119-retry-responses-that-break-off Retry a response that breaks off
@@ -29,3 +29,13 @@ The transport retries a connection that fails before GitHub answers, but not one
 ## Main code
 
 `GitHubTransport._collect` in `src/merge_carlo/github.py`.
+
+## Implementation Notes
+
+- httpx raises `ReadError` for a reset, `ReadTimeout` for a timeout, and `RemoteProtocolError` for a body that is shorter than announced or badly chunked. All are `httpx.TransportError`, which is retried. `DecodingError` is not one and keeps `invalid_response`.
+- If an answer announces no length and ends early, the connection reports no error, so it is not retried. A `200` then gives `invalid_response`, and a `403` without rate-limit evidence gives `permission`.
+- A broken `403` without rate-limit headers waits 60 seconds or more, because the lost part could have named a secondary limit. A broken GraphQL `200` without such headers waits about 1, 2 and 4 seconds, as other broken answers do, although GraphQL can report a limit in the body of a `200`.
+- An error from the transport's own final close no longer changes the outcome. httpx also closes a fully read `200` or `403` itself. A `CloseError` there is retried like a broken connection.
+- The advice for `invalid_response` in `completeness.py` is unchanged, so it stays true for datasets of earlier versions.
+- T-131 covers a rate limit that arrives with the last allowed attempt.
+- 2026-12-27T13:38:15Z: verification pass
