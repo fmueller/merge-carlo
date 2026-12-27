@@ -1,11 +1,11 @@
 ---
 id: T-107-keep-review-service-from-failing-on-rounding
 title: Keep review service from failing on rounding
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#capacity-and-throughput-comparisons
 dependencies: []
-updated_at: "2026-12-24T15:20:07Z"
+updated_at: "2026-12-27T06:57:55Z"
 ---
 
 # T-107-keep-review-service-from-failing-on-rounding Keep review service from failing on rounding
@@ -31,3 +31,19 @@ The defect predates the merge queue, which only adds event times that can trigge
 `src/merge_carlo/simulation/engine.py` (the loop over `active_assignments`) and `consume_review_service` in `domain.py`.
 
 ## Implementation Notes
+
+- When the stored time is already above the exact total, the engine now adds nothing, and the next events make up for it.
+  The alternative, storing the rounded exact total, changed the last digit of a saved result in 1 of 1,500 random runs.
+- The stored time can be one float step above the exact total, only during the first visit, and never above the effort. From
+  the second visit on, the exact total is at most twice the stored time, so the subtraction has no rounding error. At the
+  end of a visit the total is a whole number and is stored exactly.
+- An assertion on the exact seconds replaces what the domain check caught here. That check stays for other callers.
+- The batch engine adds exact fractions and converts them once, so it does not have this defect. v0.1.1 has it.
+- Nothing else in `engine.py` or `metrics.py` can cause this failure. Utilization slightly above one is T-128.
+- The 14 bundles of the shipped examples, each as shipped and with 20 traces, and the demo are byte-identical before and
+  after. Of 9,000 random runs, only the 2 that raised before differ. `MODEL_VERSION` stays, because no history changes.
+- Mutation run of `run_fifo` only, stopped after about 60 minutes: 562 of 573 tested mutants killed, 5 of them by timeout, but
+  22 of 595 never ran, all at the end of the function, so it has no verdict. Of the 13 on the changed lines, 12 were killed.
+  The other asserts `seconds > 0`, which no test contradicts. To fit the time, most mutants ran with a timeout
+  multiplier of 2 instead of 15, set only locally.
+- 2026-12-27T06:57:55Z: verification pass

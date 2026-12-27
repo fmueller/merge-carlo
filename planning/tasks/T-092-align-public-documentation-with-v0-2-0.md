@@ -47,6 +47,7 @@ dependencies:
     - T-125-say-to-upgrade-for-newer-datasets
     - T-126-count-retries-after-failed-deployments
     - T-127-keep-replication-values-in-less-memory
+    - T-128-keep-review-utilization-at-or-below-one
 updated_at: "2026-12-23T20:29:44Z"
 ---
 

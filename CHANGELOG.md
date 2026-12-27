@@ -252,6 +252,9 @@ Notable user-facing changes are recorded here using
 - Simulation traces now agree with the reported merge count when fractional
   delays put a review completion at the cutoff. The review consumes service
   but remains unresolved.
+- A simulation no longer stops with `review service must be finite and nonnegative`
+  when two events during a review are almost at the same time. This was rare, and no
+  saved result changes.
 
 ## [0.1.1] - 2026-10-31
 

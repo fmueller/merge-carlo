@@ -10,11 +10,13 @@ from merge_carlo.simulation.domain import PullRequest, WorkOrigin
 from merge_carlo.simulation.engine import (
     Abandonment,
     OriginOverride,
+    ReviewBypass,
     Reviewer,
     RevisionLoops,
     run_fifo,
     summarize_replications,
 )
+from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.metrics import MetricWindow
 
 pytestmark = pytest.mark.unit
@@ -671,6 +673,31 @@ assert result.pull_requests[0].terminal_at == 2.3
 assert result.pull_requests[0].active_review_seconds == 2
 """
     subprocess.run([sys.executable, "-c", script], check=True, timeout=3)
+
+
+@pytest.mark.parametrize(
+    "coordination,merge_queue", [(53.993, None), (0, MergeQueuePolicy((53.993,)))], ids=["coordination", "merge_queue"]
+)
+def test_events_closer_than_one_float_step_do_not_stop_a_review(
+    coordination: float, merge_queue: MergeQueuePolicy | None
+) -> None:
+    # 0.556 + 53.993 and 54.549 are one decimal time but two exact event times.
+    result = run_fifo(
+        (pr("a"), pr("b", ready=2.593), pr("c", ready=54.549), replace(pr("d", ready=0.556), bypass_eligible=True)),
+        (Reviewer("r", (span(0, 300),)),),
+        span=span(0, 300),
+        service_seconds=200,
+        bypass=ReviewBypass(None, 0),
+        coordination_seconds=coordination,
+        merge_queue=merge_queue,
+    )
+    assert [(p.state, p.terminal_at, p.active_review_seconds) for p in result.pull_requests] == [
+        ("merged", 253.993, 200),
+        ("unresolved", 300, 100),
+        ("unresolved", 300, 0),
+        ("merged", 54.549, 0),
+    ]
+    assert result.reviewers[0].active_seconds == 300
 
 
 @pytest.mark.parametrize("service", [0, -1, float("nan"), float("inf"), True])

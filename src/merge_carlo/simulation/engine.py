@@ -463,9 +463,12 @@ def run_fifo(
         if meter is not None:
             meter.advance(states, float(previous), float(now), set(served))
         for pr_id, seconds in served.items():
+            assert seconds >= 0
             total_service[pr_id] += seconds
+            # Rounding can leave the stored time one float step above the exact total. The next
+            # event can be closer than that step, and then there is nothing to add yet.
             states[pr_id] = states[pr_id].consume_review_service(
-                float(total_service[pr_id]) - states[pr_id].active_review_seconds
+                max(0.0, float(total_service[pr_id]) - states[pr_id].active_review_seconds)
             )
         if now == horizon:
             for pr_id, p in states.items():
