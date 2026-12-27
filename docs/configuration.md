@@ -39,6 +39,15 @@ file, the key or line, and what to write instead. These rules catch mistakes tha
   most six decimals. Duty windows accept more, as version 0.1.1 did, but ignore the rest.
 - **Write absences as dates, not numbers.** A number would count as seconds since 1970.
 
+Some problems show only when `simulate` combines the files with the model, such as two different calendars
+with one name. The message then starts with the name of the file that declares the cause, or of both files.
+Problems in the model name no file. Neither do the limits on the work and the summary of a whole run, which
+depend on several inputs.
+
+Messages show a control character in a name as an escape, such as `\x1b`. They leave out the middle of a name
+of more than 80 characters, so search the file for its first characters. Saved files and reports keep the
+full name.
+
 ### Limits on attempts and aliases
 
 `max_review_visits`, `max_verification_attempts`, `max_build_attempts`, `max_queue_attempts`,
@@ -139,7 +148,7 @@ This YAML file is not the JSON file of calibration assumptions that `calibrate`
 and `prepare-validation` take. An invalid file exits with code 2, names the first
 problem and writes nothing. Some extreme values, such as a very large `sigma`,
 pass this check and fail during the run instead. The command still exits with code
-2 and names the set. It leaves no bundle, but a newly created parent directory of
+2 and names the file and the set. It leaves no bundle, but a newly created parent directory of
 `--out` can remain.
 
 ## Override assumptions by declared origin

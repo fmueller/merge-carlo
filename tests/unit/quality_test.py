@@ -412,6 +412,7 @@ def test_invalid_signals_exit_2_and_write_nothing(
         ("2026-01-01: PRIVATE", "line 1: a key is not text"),
         (f"PRIVATE: 1{'0' * 4300}", "line 1: the number has more than 4300 digits; write a shorter one"),
         ("!!python/name:PRIVATE", "not valid YAML"),
+        ("PRIVATE: !!timestamp {=: PRIVATE}", "line 1: a !!timestamp must be a single value"),
     ],
 )
 def test_messages_about_yaml_do_not_quote_the_file(tmp_path: Path, text: str, message: str) -> None:

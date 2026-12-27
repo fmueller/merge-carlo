@@ -1,11 +1,11 @@
 ---
 id: T-130-readable-errors-for-odd-names-and-tags
 title: Keep odd names and tags out of raw error output
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#review-workload-sensitivity
 dependencies: []
-updated_at: "2026-12-27T10:46:07Z"
+updated_at: "2026-12-27T20:11:22Z"
 ---
 
 # T-130-readable-errors-for-odd-names-and-tags Keep odd names and tags out of raw error output
@@ -36,3 +36,9 @@ Two kinds of invalid configuration still give output that is hard to use. The re
 ## Implementation Notes
 
 - `_load_config` already escapes control characters in its own messages.
+- `quoted` in `src/merge_carlo/simulation/messages.py` puts a name into a message. It escapes what `str.isprintable` rejects, which includes bidirectional controls and line separators, and shows a name of more than 80 characters as its first 50 and last 29. Two names that differ only in the part left out look the same.
+- A `DeclarationError` says whether the scenarios or the assumption sets declare the cause, because the simulation package knows no files. `simulate` adds the file name in one place. The set `base` without an assumptions file comes from the model, so its errors name no file.
+- Errors of the run bounds name the scenario file only if it has an `execution` block. Otherwise the start is the model's cutoff.
+- The notice about a bypass without eligible work is no error and names no file. The limits on the work and the summary of a whole run depend on several inputs and name none either.
+- Of 14 standard tags with 26 unfitting values, only `!!timestamp` on a block raised a `TypeError`. `_Loader` refuses that form itself, so the loader still catches no `TypeError` that could be a mistake of ours.
+- 2026-12-27T20:11:22Z: verification pass

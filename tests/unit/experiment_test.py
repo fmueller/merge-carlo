@@ -214,7 +214,7 @@ def test_simulate_rejects_unrepresentable_calendar_dates(
     record = json.loads(result.stdout)
     assert record["status"] == "error"
     assert record["exit_code"] == 2
-    assert "Cannot simulate:" in record["message"]
+    assert record["message"].startswith("Cannot simulate: scenarios.yaml: ")
     assert "out of range" in record["message"]
     assert "Traceback" not in result.output
     assert not result.stderr
@@ -854,7 +854,7 @@ def test_calendar_maps_and_reviewer_defaults_are_deterministic() -> None:
             ScenarioEntryConfig(name="two", calendars=(different_duty,)),
         ),
     )
-    with pytest.raises(ValueError, match="conflicting calendar definition: duty"):
+    with pytest.raises(ValueError, match="conflicting calendar definition: 'duty'"):
         _calendar_map(conflicting)
 
 
@@ -1342,6 +1342,11 @@ def test_assumption_sets_share_draws_and_their_order_changes_nothing(tmp_path: P
         ("effort_multiplier: 2", "effort_multiplier: 1.0e+308", "assumptions.0: Value error, active service"),
         ("effort_multiplier: 2", '"\\e[2J": 2', "assumptions.0.\\x1b[2J: Extra inputs"),
         ("effort_multiplier: 2", "effort_multiplier: !!bool maybe", "not valid YAML"),
+        (
+            "effort_multiplier: 2",
+            "effort_multiplier: !!timestamp {=: 2020-01-01}",
+            "line 5: a !!timestamp must be a single value",
+        ),
         ("effort_multiplier: 2", "effort: 2", "assumptions.0.effort: Extra inputs are not permitted"),
         ("effort_multiplier: 2", "effort_multiplier: 1e2", "effort_multiplier: write 100.0 without quotes; YAML reads"),
         ("effort_multiplier: 2", "effort_multiplier: 1e20", "effort_multiplier: write 1.0e+20 without quotes"),
@@ -1507,7 +1512,7 @@ def test_values_that_fail_during_the_run_name_their_assumption_set(tmp_path: Pat
     text = f"schema_version: 1\nassumptions:\n  - name: wild\n    {fields}\n"
     result = CliRunner().invoke(app, simulate_args(tmp_path, tmp_path / "out", text))
     assert result.exit_code == 2, result.output
-    assert f"Cannot simulate: assumption set 'wild': {message}" in result.output
+    assert f"Cannot simulate: assumptions.yaml: assumption set 'wild': {message}" in result.output
     assert not (tmp_path / "out").exists()
 
 
@@ -1645,11 +1650,14 @@ def test_declared_comparisons_pair_replications_across_scenarios_and_sets(tmp_pa
     assert "merge&#95;queue" not in report  # without a queue, its measures would only repeat why they are missing
 
 
+CUT = "u" * 49 + "…" + "u" * 29
+
+
 @pytest.mark.parametrize(
     ("run", "other", "message"),
     [
-        ("{assumption: quik, scenario: additive}", None, "comparison names unknown assumption set 'quik'"),
-        (None, "{assumption: quick, scenario: missing}", "comparison names unknown scenario 'missing'"),
+        (f"{{assumption: q{'u' * 99}, scenario: additive}}", None, f"names unknown assumption set 'q{CUT}'"),
+        (None, f"{{assumption: quick, scenario: m{'u' * 99}}}", f"names unknown scenario 'm{CUT}'"),
         ("{assumption: quick, scenario: baseline}", None, "compares ('quick', 'baseline') with itself"),
     ],
 )
@@ -1662,6 +1670,7 @@ def test_invalid_comparisons_name_the_cause_and_write_nothing(
 """
     result = CliRunner().invoke(app, compare_args(tmp_path, tmp_path / "new" / "out", text))
     assert result.exit_code == 2, result.output
+    assert result.output.startswith("Cannot simulate: scenarios.yaml: comparison ")
     assert message in result.output
     assert not (tmp_path / "new").exists()
 
@@ -2248,6 +2257,7 @@ def test_review_after_integration_and_bypass_are_saved_and_reported(tmp_path: Pa
     assert not re.search(r"deploys|deployed|released|(is|are) safe", report)
 
 
+LONG_UNSET = "pulls-queue*unset" + "x" * 70
 UNSET = f"""  - name: batches*unset
     bypass: &unset {{audit_fraction: 0}}
     integration: &single{SINGLE}
@@ -2257,7 +2267,7 @@ UNSET = f"""  - name: batches*unset
     merge_queue: &queue {{build_seconds: [600]}}
   - name: pulls*unset
     bypass: {{eligible_fraction: null, audit_fraction: 1}}
-  - name: pulls-queue*unset
+  - name: {LONG_UNSET}
     bypass: *unset
     merge_queue: *queue
   - name: plain
@@ -2278,8 +2288,9 @@ def test_a_bypass_without_eligible_work_is_named_in_the_output_and_every_report(
     assert result.exit_code == 0, result.output
     _, notice = map(json.loads, result.stdout.splitlines())
     assert (notice["status"], notice["exit_code"]) == ("ok", 0)
-    names = "batches*unset", "batches-queue*unset", "pulls*unset", "pulls-queue*unset"
-    assert f"No review is bypassed in {', '.join(map(repr, names))}, because " in notice["message"]
+    names = "batches*unset", "batches-queue*unset", "pulls*unset", LONG_UNSET
+    shown_names = *names[:3], "pulls-queue*unset" + "x" * 33 + "…" + "x" * 29
+    assert f"No review is bypassed in {', '.join(map(repr, shown_names))}, because " in notice["message"]
     advice = notice["message"].split(", because ")[1]
     assert "without eligible_fraction" in advice and "set eligible_fraction" in advice
 
@@ -3133,6 +3144,136 @@ comparisons:
     assert "loops" not in directions and "lost to a limit" not in directions
 
 
+LONG, SHOWN = "é" + "n" * 995 + "\x1b\u202e", "é" + "n" * 49 + "…" + "n" * 26 + r"\x1b\u202e"
+
+
+REPEATED = "{start: 2026-10-25T02:30:00, end: 2026-10-26T00:00:00}"
+
+
+@pytest.mark.parametrize(
+    ("scenarios", "sets", "message"),
+    [
+        (
+            f"  - name: ONE\n    absences: [{{reviewer: THREE, absences: [{REPEATED}]}}]\n",
+            BATCH_SETS,
+            "scenarios.yaml: scenario 'SHOWN1': duty calendar 'SHOWN2' of reviewer 'SHOWN3': ambiguous local "
+            "boundary 2026-10-25T02:30:00 in Europe/Berlin; a time change repeats it, so choose another time",
+        ),
+        (
+            f"  - name: ONE\n    integration:{SINGLE}    pipeline: {{{DEPLOY.replace('[600]', 'calibrated')}}}\n",
+            BATCH_SETS,
+            "scenarios.yaml: scenario 'SHOWN1' asks for calibrated pipeline durations, but the model was calibrated "
+            "before merge-carlo derived pipeline durations. Calibrate it again, or declare duration_seconds",
+        ),
+        (
+            f"  - name: ONE\n    integration:{SINGLE}",
+            BATCH_SETS.replace("base", "TWO") + "    coordination_seconds: 1\n",
+            "scenarios.yaml and assumptions.yaml: assumption set 'SHOWN2' uses coordination_seconds, which is not "
+            "supported with the integration policy of scenario 'SHOWN1'; simulate that scenario with sets that leave "
+            "it out",
+        ),
+        (
+            "  - name: ONE\n  - name: TWO\ncomparisons:\n"
+            + "  - {run: {assumption: base, scenario: ONE}, compared_with: {assumption: base, scenario: TWO}}\n" * 2,
+            BATCH_SETS,
+            "scenarios.yaml: the comparison of ('base', 'SHOWN1') with ('base', 'SHOWN2') is declared more than once",
+        ),
+        (
+            "  - name: a\n",
+            BATCH_SETS.replace("base", "ONE") + "    abandonment: {probability: 1, elapsed_seconds: [5.0e-324]}\n",
+            "assumptions.yaml: assumption set 'SHOWN1': abandonment_deadline must be after readiness",
+        ),
+    ],
+)
+def test_errors_after_loading_name_the_file_and_stay_readable_with_long_and_odd_names(
+    tmp_path: Path, scenarios: str, sets: str, message: str
+) -> None:
+    def named(text: str) -> str:
+        for number, placeholder in enumerate(("ONE", "TWO", "THREE"), 1):
+            text = text.replace(placeholder, json.dumps(f"{LONG}{number}"))
+        return text
+
+    args = batch_args(tmp_path, tmp_path / "out", named(scenarios), named(sets))
+    path = tmp_path / "scenarios.yaml"
+    text = path.read_text().replace("name: reviewer", named("name: THREE"))
+    text = text.replace("name: duty", named("name: TWO")).replace("calendar: duty", named("calendar: TWO"))
+    path.write_text(text.replace("timezone: UTC", "timezone: Europe/Berlin"))
+    result = CliRunner().invoke(app, ["--json", *args])
+    assert json.loads(result.output) == {
+        "exit_code": 2,
+        "message": f"Cannot simulate: {message.replace('SHOWN', SHOWN)}",
+        "status": "error",
+    }
+
+
+@pytest.mark.parametrize(
+    ("scenarios", "message"),
+    [
+        ("execution: {}\nscenarios: []\n", "execution observation_start is required"),
+        (
+            """execution:
+  observation_start: 2026-03-28T02:30:00
+  horizon_days: 1
+scenarios: []
+""",
+            "run bounds from observation_start, horizon_days and warmup_days: nonexistent local boundary "
+            "2026-03-29T02:30:00 in Europe/Berlin; a time change skips it, so choose another time",
+        ),
+        (
+            """execution:
+  observation_start: 2026-03-30T00:00:00
+  calendars:
+    - {name: d, timezone: Europe/Berlin, windows: [{name: w, weekday: 6, start: "02:30", end: "05:00"}]}
+  reviewers: [{name: r, calendar: d}]
+scenarios: []
+""",
+            "duty calendar 'd' of reviewer 'r': nonexistent local boundary 2026-03-29T02:30:00 in Europe/Berlin; a "
+            "time change skips it, so choose another time",
+        ),
+        (
+            f"""scenarios:
+  - {{name: a, calendars: [&one {{name: "{"d" * 99}\\e", timezone: UTC, windows: []}}]}}
+  - {{name: b, calendars: [{{<<: *one, timezone: Asia/Tokyo}}]}}
+""",
+            rf"conflicting calendar definition: '{'d' * 50}…{'d' * 28}\x1b'",
+        ),
+    ],
+)
+def test_problems_of_the_scenario_file_name_it(tmp_path: Path, scenarios: str, message: str) -> None:
+    write_model(tmp_path / "model.json", replace(model(), timezone="Europe/Berlin"))
+    path = tmp_path / "odd\x1b.yaml"
+    path.write_text("schema_version: 1\n" + scenarios)
+    args = [
+        "simulate",
+        "--model",
+        str(tmp_path / "model.json"),
+        "--scenarios",
+        str(path),
+        "--out",
+        str(tmp_path / "out"),
+    ]
+    result = CliRunner().invoke(app, args)
+    assert result.output == rf"Cannot simulate: odd\x1b.yaml: {message}" + "\n"
+
+
+def test_an_error_from_the_model_names_no_file_of_scenarios_or_assumptions(tmp_path: Path) -> None:
+    args = simulate_args(tmp_path, tmp_path / "out")
+    wild = {"kind": "lognormal", "median_seconds": 900.0, "sigma": 100000.0}
+    (effort,) = model().parameters
+    write_model(tmp_path / "model.json", replace(model(), parameters=(replace(effort, value_specification=wild),)))
+    result = CliRunner().invoke(app, args)
+    assert result.output.startswith("Cannot simulate: assumption set 'base': active service and its factors")
+    write_model(tmp_path / "model.json", replace(model(), timezone="Mars/\x1b[31m"))
+    result = CliRunner().invoke(app, args)
+    assert result.output == "Cannot simulate: model has an invalid timezone\n"
+    # Without an execution, the run starts at the model's cutoff, here at a midnight that a time change skips.
+    cutoff = datetime(2026, 9, 6, 12, tzinfo=UTC)
+    write_model(tmp_path / "model.json", replace(model(), timezone="America/Santiago", training_cutoff=cutoff))
+    (tmp_path / "scenarios.yaml").write_text("schema_version: 1\nscenarios: []\n")
+    result = CliRunner().invoke(app, args)
+    assert result.output.startswith("Cannot simulate: nonexistent local boundary 2026-09-06T00:00:00")
+
+
 CURVE = "{input: branch_age_seconds, points: [{at: 1000, value: 1}, {at: 1001, value: 0}]}"
 
 
@@ -3150,14 +3291,14 @@ CURVE = "{input: branch_age_seconds, points: [{at: 1000, value: 1}, {at: 1001, v
             "2026-03-30",  # the time falls in the warm-up
             "    calendars: [{name: duty, timezone: Europe/Berlin, "
             'windows: [{name: early, weekday: 6, start: "02:30:00", end: "05:00:00"}]}]\n',
-            "scenario 'deployed': duty calendar 'duty' of reviewer 'reviewer': nonexistent local boundary "
-            "2026-03-29T02:30:00 in Europe/Berlin; a time change skips it",
+            "scenarios.yaml: scenario 'deployed': duty calendar 'duty' of reviewer 'reviewer': nonexistent local "
+            "boundary 2026-03-29T02:30:00 in Europe/Berlin; a time change skips it",
         ),
         (
             "2026-09-08",  # dated absences are checked in every run
             "    calendars: [{name: duty, timezone: Europe/Berlin, windows: [], "
             "absences: [{start: 2026-10-25T02:30:00, end: 2026-10-26T00:00:00}]}]\n",
-            "duty calendar 'duty': ambiguous local boundary 2026-10-25T02:30:00 in Europe/Berlin; a time change",
+            "scenarios.yaml: duty calendar 'duty': ambiguous local boundary 2026-10-25T02:30:00 in Europe/Berlin",
         ),
         (
             "2026-09-08",
@@ -3169,7 +3310,7 @@ CURVE = "{input: branch_age_seconds, points: [{at: 1000, value: 1}, {at: 1001, v
             "2026-03-30",  # the time falls in the warm-up
             f"    integration:{SINGLE}    pipeline: {{<<: {{{DEPLOY}}}, trigger: scheduled, "
             'calendar: {timezone: Europe/Berlin, times: [{weekday: 6, at: "02:30:00"}]}}\n',
-            "pipeline calendar of scenario 'deployed': nonexistent local boundary 2026-03-29T02:30:00 in Europe/Berlin",
+            "scenarios.yaml: pipeline calendar of scenario 'deployed': nonexistent local boundary 2026-03-29T02:30:00",
         ),
     ],
 )

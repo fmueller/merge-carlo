@@ -38,6 +38,7 @@ from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyW
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, OriginOverride, RevisionLoops
 from merge_carlo.simulation.integration import QUEUE_OUTCOME_SOURCES
+from merge_carlo.simulation.messages import DeclarationError, printable, quoted
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     Experiment,
@@ -235,8 +236,8 @@ def _calendar(config: CalendarConfig) -> DutyCalendar:
             tuple(WeeklyWindow(window.name, window.weekday, window.start, window.end) for window in config.windows),
             tuple(LocalAbsence(absence.start, absence.end) for absence in config.absences),
         )
-    except ValueError as exc:
-        raise ValueError(f"duty calendar {config.name!r}: {exc}") from None
+    except (ValueError, OverflowError) as exc:
+        raise DeclarationError(f"duty calendar {quoted(config.name)}: {exc}", "scenarios") from None
 
 
 def _calendar_map(config: ScenarioConfig) -> dict[str, DutyCalendar]:
@@ -249,7 +250,7 @@ def _calendar_map(config: ScenarioConfig) -> dict[str, DutyCalendar]:
         value = _calendar(item)
         prior = calendars.setdefault(item.name, value)
         if prior != value:
-            raise ValueError(f"conflicting calendar definition: {item.name}")
+            raise DeclarationError(f"conflicting calendar definition: {quoted(item.name)}", "scenarios")
     return calendars
 
 
@@ -260,7 +261,7 @@ def _reviewer_calendars(config: ScenarioConfig, calendars: dict[str, DutyCalenda
     reviewers = sorted({absence.reviewer for scenario in config.scenarios for absence in scenario.absences})
     if not calendars:
         if reviewers:
-            raise ValueError("scenario absences require a declared reviewer calendar")
+            raise DeclarationError("scenario absences require a declared reviewer calendar", "scenarios")
         return ()
     default_calendar = sorted(calendars)[0]
     return tuple((reviewer, default_calendar) for reviewer in reviewers) or (("reviewer", default_calendar),)
@@ -310,8 +311,10 @@ def _calibrated_durations(model: CalibratedModel, scenario: str) -> tuple[Parame
         # An edited file can hold any text, which must not reach the terminal.
         stated = missing.reason[:80] if missing is not None and missing.reason.isidentifier() else "no reason given"
         reason = f"the model has none ({stated}). See its model card"
-    raise ValueError(
-        f"scenario {scenario!r} asks for calibrated pipeline durations, but {reason}, or declare duration_seconds"
+    raise DeclarationError(
+        f"scenario {quoted(scenario)} asks for calibrated pipeline durations, but {reason}, or declare "
+        "duration_seconds",
+        "scenarios",
     )
 
 
@@ -344,12 +347,12 @@ def _calibrated_pipeline_values(model: CalibratedModel, config: ScenarioConfig) 
 
 
 def _execution(model: CalibratedModel, config: ScenarioConfig) -> ExecutionConfig:
-    if config.execution is not None:
-        return config.execution
     try:
         zone = ZoneInfo(model.timezone)
     except (ZoneInfoNotFoundError, ValueError):
         raise ValueError("model has an invalid timezone") from None
+    if config.execution is not None:
+        return config.execution
     local_cutoff = model.training_cutoff.astimezone(zone)
     return ExecutionConfig(observation_start=datetime.combine(local_cutoff.date(), time()))
 
@@ -442,13 +445,20 @@ def build_experiment(
     config = _with_calibrated_pipelines(source.model, config)
     execution = _execution(source.model, config)
     if execution.observation_start is None:
-        raise ValueError("execution observation_start is required")
-    bounds = materialize_run_bounds(
-        execution.observation_start,
-        source.model.timezone,
-        horizon_days=execution.horizon_days,
-        warmup_days=execution.warmup_days,
-    )
+        raise DeclarationError("execution observation_start is required", "scenarios")
+    try:
+        bounds = materialize_run_bounds(
+            execution.observation_start,
+            source.model.timezone,
+            horizon_days=execution.horizon_days,
+            warmup_days=execution.warmup_days,
+        )
+    except (ValueError, OverflowError) as exc:
+        if config.execution is None:  # the start is the model's cutoff
+            raise
+        raise DeclarationError(
+            f"run bounds from observation_start, horizon_days and warmup_days: {exc}", "scenarios"
+        ) from None
     calendars = _calendar_map(config)
     reviewer_calendars = _reviewer_calendars(config, calendars)
     scenarios = tuple(_scenario(entry) for entry in config.scenarios)
@@ -456,9 +466,9 @@ def build_experiment(
     reviewer_names = {name for name, _ in reviewer_calendars}
     for scenario in scenarios:
         if set(name for name, _ in scenario.calendars) - calendar_names:
-            raise ValueError("scenario calendar override is not declared by execution")
+            raise DeclarationError("scenario calendar override is not declared by execution", "scenarios")
         if set(name for name, _ in scenario.absences) - reviewer_names:
-            raise ValueError("scenario absence reviewer is not declared by execution")
+            raise DeclarationError("scenario absence reviewer is not declared by execution", "scenarios")
     if assumptions is None:
         distribution = _service_distribution(source.model.parameters)
         sets: tuple[AssumptionSet, ...] = (
@@ -513,28 +523,34 @@ def simulate(
     source = load_model(model_path)
     config = load_scenario_config(scenarios_path)
     assumptions = None if assumptions_path is None else load_assumption_config(assumptions_path)
-    experiment = build_experiment(source, config, assumptions)
-    experiment.check_duty()
     model = source.model
     evidence = Evidence(
         synthetic=model.evidence_status == "synthetic_demonstration",
         training_cutoff=model.training_cutoff.isoformat(),
         template_basis="derived" if model.evidence_status != "synthetic_demonstration" else "assumed",
     )
-    write_experiment(
-        experiment,
-        evidence,
-        out,
-        overwrite=overwrite,
-        lineage=_lineage(source),
-        assumption_provenance=None if assumptions is None else _assumption_provenance(source, assumptions),
-        merge_queue_provenance=_merge_queue_provenance(config),
-        calibrated_pipeline_values=_calibrated_pipeline_values(model, config),
-    )
+    try:
+        experiment = build_experiment(source, config, assumptions)
+        experiment.check_duty()
+        write_experiment(
+            experiment,
+            evidence,
+            out,
+            overwrite=overwrite,
+            lineage=_lineage(source),
+            assumption_provenance=None if assumptions is None else _assumption_provenance(source, assumptions),
+            merge_queue_provenance=_merge_queue_provenance(config),
+            calibrated_pipeline_values=_calibrated_pipeline_values(model, config),
+        )
+    except DeclarationError as exc:
+        paths = {"scenarios": scenarios_path, "assumptions": assumptions_path}
+        # Without an assumptions file, the only set holds the model's review effort, so no file is to blame.
+        names = [printable(path.name) for source_name in exc.declared_in if (path := paths[source_name]) is not None]
+        raise ValueError(f"{' and '.join(names)}: {exc}" if names else str(exc)) from None
     unset = sorted(
         entry.name for entry in config.scenarios if entry.bypass is not None and entry.bypass.eligible_fraction is None
     )
-    return [describe_unset_eligibility([*map(repr, unset)])] if unset else []
+    return [describe_unset_eligibility([*map(quoted, unset)])] if unset else []
 
 
 def _validation(path: Path) -> ValidationResult:

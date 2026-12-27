@@ -52,6 +52,7 @@ from merge_carlo.simulation.integration import (
     reject_queue_outcomes,
 )
 from merge_carlo.simulation.merge_queue import MergeQueuePolicy
+from merge_carlo.simulation.messages import printable
 from merge_carlo.simulation.packaging import BoundedPackaging, OneIncrementPerBatch, PackagingBasis
 from merge_carlo.simulation.pipeline import PipelineBasis, PipelinePolicy, PipelineTrigger
 from merge_carlo.simulation.runner import active_service_seconds
@@ -1035,6 +1036,12 @@ class _Loader(yaml.SafeLoader):
             raise _FileError(f"line {_line(node)}: a key must be a single value")
         return key
 
+    def _timestamp(self, node: yaml.Node) -> Any:
+        # PyYAML accepts a block with the key = here, and then reads that block as text.
+        if not isinstance(node, yaml.ScalarNode):
+            raise _FileError(f"line {_line(node)}: a !!timestamp must be a single value")
+        return self.construct_yaml_timestamp(node)
+
     @staticmethod
     def _limit(size: int) -> None:
         if size > _MAX_EXPANDED_VALUES:
@@ -1042,6 +1049,9 @@ class _Loader(yaml.SafeLoader):
                 f"aliases expand the file to more than {_MAX_EXPANDED_VALUES} keys and values; "
                 "repeat shorter blocks or texts, or split the file"
             )
+
+
+_Loader.add_constructor("tag:yaml.org,2002:timestamp", _Loader._timestamp)
 
 
 def _line(node: yaml.Node) -> int:
@@ -1098,7 +1108,7 @@ def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT], *, quote:
     def invalid(cause: str) -> ValueError:
         message = f"invalid configuration {path.name}: {cause}"
         # Keys and tags come from the file, so they may hold terminal controls or be very long.
-        return ValueError("".join(char if char.isprintable() else ascii(char)[1:-1] for char in message[:500]))
+        return ValueError(printable(message[:500]))
 
     try:
         with path.open("rb") as stream:

@@ -206,6 +206,10 @@ Notable user-facing changes are recorded here using
   shows how to write `1e3` or a quoted number. So are effort that overflows with its
   multiplier and more than 100,000 empirical values. `calibrate` refuses those too, because
   `simulate` could not read the model.
+- `simulate` now also names the file when a problem shows only after loading, such as two different
+  calendars with one name. Messages escape control characters in names and leave out the middle of a
+  name of more than 80 characters. Saved files and reports keep the full name. A `!!timestamp` with a
+  block as its value gives a message instead of a traceback.
 - Scenario and assumption files that would lose a value or never finish are now refused.
   If yours is, change it as the message says. See
   [how a file is checked](docs/configuration.md#how-a-file-is-checked).

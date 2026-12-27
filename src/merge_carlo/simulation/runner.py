@@ -32,6 +32,7 @@ from merge_carlo.simulation.integration import (
     run_integration,
 )
 from merge_carlo.simulation.merge_queue import MergeQueuePolicy
+from merge_carlo.simulation.messages import DeclarationError, quoted
 from merge_carlo.simulation.metrics import MetricWindow, RunMetrics, WorkUnit
 from merge_carlo.simulation.packaging import WorkIncrement
 from merge_carlo.simulation.randomness import random_stream
@@ -227,7 +228,7 @@ class Experiment:
         ):
             raise ValueError("fixed horizon must be finite and between zero and one year")
         if self.bounds.warmup_seconds + self.bounds.observation.seconds > _MAX_RUN_SECONDS:
-            raise ValueError("experiment horizon exceeds the resource limit")
+            raise DeclarationError("experiment horizon exceeds the resource limit", "scenarios")
         MetricWindow(0, self.bounds.observation.seconds, self.fixed_horizon_seconds, self.backlog_threshold)
         if type(self.root_seed) is not int or self.root_seed < 0:
             raise ValueError("root seed must be a nonnegative integer")
@@ -290,7 +291,7 @@ class Experiment:
                 try:
                     self.reviewers(scenario, span)
                 except ValueError as exc:
-                    raise ValueError(f"scenario {scenario.name!r}: {exc}") from None
+                    raise DeclarationError(f"scenario {quoted(scenario.name)}: {exc}", "scenarios") from None
 
     def reviewers(self, scenario: Scenario, span: UTCInterval) -> tuple[Reviewer, ...]:
         return materialize_reviewers(
@@ -309,11 +310,14 @@ class Experiment:
                 workflow.pipeline.calendar.materialize(
                     UTCInterval(self.bounds.warmup_start, self.bounds.observation.end)
                 )
-            except ValueError as exc:
-                raise ValueError(f"pipeline calendar of scenario {scenario.name!r}: {exc}") from None
+            except (ValueError, OverflowError) as exc:
+                raise DeclarationError(
+                    f"pipeline calendar of scenario {quoted(scenario.name)}: {exc}", "scenarios"
+                ) from None
         if scenario.bypass is not None or scenario.merge_queue is not None:
-            raise ValueError(
-                f"scenario {scenario.name!r} declares a bypass or merge queue outside its integration workflow"
+            raise DeclarationError(
+                f"scenario {quoted(scenario.name)} declares a bypass or merge queue outside its integration workflow",
+                "scenarios",
             )
         for item in self.assumptions:
             shared = (item.loops.first_change_probability, item.loops.repeat_change_probability)
@@ -327,17 +331,21 @@ class Experiment:
                 ),
             ):
                 if unsupported:
-                    raise ValueError(
-                        f"assumption set {item.name!r} uses {name}, which is not supported with the integration policy "
-                        f"of scenario {scenario.name!r}; simulate that scenario with sets that leave it out"
+                    raise DeclarationError(
+                        f"assumption set {quoted(item.name)} uses {name}, which is not supported with the integration "
+                        f"policy of scenario {quoted(scenario.name)}; "
+                        "simulate that scenario with sets that leave it out",
+                        "scenarios",
+                        "assumptions",
                     )
 
     def _check_comparisons(self) -> None:
         if len(self.comparisons) > _MAX_COMPARISONS:
             raise ValueError("comparisons exceed the resource limit")
         if len(self.comparisons) * self.replications > _MAX_COMPARED_REPLICATIONS:
-            raise ValueError(
-                f"comparisons times replications exceed the resource limit of {_MAX_COMPARED_REPLICATIONS}"
+            raise DeclarationError(
+                f"comparisons times replications exceed the resource limit of {_MAX_COMPARED_REPLICATIONS}",
+                "scenarios",
             )
         sets = {assumption.name for assumption in self.assumptions}
         scenarios = {"baseline", *(scenario.name for scenario in self.scenarios)}
@@ -345,14 +353,18 @@ class Experiment:
         for pair in self.comparisons:
             for side in (pair.run, pair.compared_with):
                 if side.assumption not in sets:
-                    raise ValueError(f"comparison names unknown assumption set {side.assumption!r}")
+                    raise DeclarationError(
+                        f"comparison names unknown assumption set {quoted(side.assumption)}", "scenarios"
+                    )
                 if side.scenario not in scenarios:
-                    raise ValueError(f"comparison names unknown scenario {side.scenario!r}")
-            run, other = ((side.assumption, side.scenario) for side in (pair.run, pair.compared_with))
-            if run == other:
-                raise ValueError(f"comparison compares {run} with itself")
+                    raise DeclarationError(f"comparison names unknown scenario {quoted(side.scenario)}", "scenarios")
+            run, other = (
+                f"({quoted(side.assumption)}, {quoted(side.scenario)})" for side in (pair.run, pair.compared_with)
+            )
+            if pair.run == pair.compared_with:
+                raise DeclarationError(f"comparison compares {run} with itself", "scenarios")
             if pair in seen:
-                raise ValueError(f"the comparison of {run} with {other} is declared more than once")
+                raise DeclarationError(f"the comparison of {run} with {other} is declared more than once", "scenarios")
             seen.add(pair)
 
 
@@ -515,7 +527,7 @@ class ExperimentRun(Iterator[PairedRow]):
                     merge_queue=scenario.merge_queue,
                 )
             except (ValueError, OverflowError) as exc:
-                raise ValueError(f"assumption set {assumption.name!r}: {exc}") from None
+                raise DeclarationError(f"assumption set {quoted(assumption.name)}: {exc}", "assumptions") from None
             counts = RunCounts(
                 result.metrics.all_work.merges if result.metrics is not None else None,
                 result.engine_truncated,

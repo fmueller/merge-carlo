@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, UTCInterval
 from merge_carlo.simulation.engine import Reviewer
+from merge_carlo.simulation.messages import DeclarationError, quoted
 
 
 def materialize_reviewers(
@@ -37,7 +38,9 @@ def materialize_reviewers(
         try:
             calendar = replace(calendar, absences=calendar.absences + absences.get(reviewer_id, ()))
             duty = calendar.materialize(span)
-        except ValueError as exc:
-            raise ValueError(f"duty calendar {calendar_name!r} of reviewer {reviewer_id!r}: {exc}") from None
+        except (ValueError, OverflowError) as exc:
+            raise DeclarationError(
+                f"duty calendar {quoted(calendar_name)} of reviewer {quoted(reviewer_id)}: {exc}", "scenarios"
+            ) from None
         reviewers.append(Reviewer(reviewer_id, duty))
     return tuple(reviewers)
