@@ -19,11 +19,6 @@ class DeclarationError(ValueError):
         self.declared_in = declared_in
 
 
-def printable(text: str) -> str:
-    """Escape what could control a terminal or reorder a line; letters of any script stay as they are."""
-    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
-
-
 def quoted(name: str) -> str:
     """Return a name in quotes and escaped; a long one keeps its start, to search for, and its end, to tell it apart."""
     if len(name) > _MAX_SHOWN:

@@ -38,7 +38,7 @@ from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyW
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, OriginOverride, RevisionLoops
 from merge_carlo.simulation.integration import QUEUE_OUTCOME_SOURCES
-from merge_carlo.simulation.messages import DeclarationError, printable, quoted
+from merge_carlo.simulation.messages import DeclarationError, quoted
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     Experiment,
@@ -48,6 +48,7 @@ from merge_carlo.simulation.runner import (
     ServiceDistribution,
 )
 from merge_carlo.validation import ValidationResult, render_fit_diagnostics
+from merge_carlo.yaml_files import printable
 
 _MAX_JSON_BYTES = 16 * 1024 * 1024
 _MAX_MODEL_TEMPLATES = 1_000

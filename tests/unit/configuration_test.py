@@ -204,9 +204,9 @@ def test_aliases_cannot_multiply_a_small_file(tmp_path: Path, monkeypatch: pytes
         "  - {name: e, merge_queue: {<<: *q, max_builds: 2}}\n",  # 11
         encoding="utf-8",
     )
-    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 34)
+    monkeypatch.setattr("merge_carlo.yaml_files._MAX_EXPANDED_VALUES", 34)
     load_scenario_config(path)
-    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 33)
+    monkeypatch.setattr("merge_carlo.yaml_files._MAX_EXPANDED_VALUES", 33)
     with pytest.raises(ValueError, match="more than 33 keys and values; repeat shorter blocks or texts, or split"):
         load_scenario_config(path)
 
@@ -215,10 +215,10 @@ def test_aliases_cannot_multiply_a_small_file(tmp_path: Path, monkeypatch: pytes
         "schema_version: 1\nq: &q {a: 1}\nr: {<<: [" + "*q, " * 10 + "]}\ns: {<<: [&e {}" + ", *e" * 9 + "]}\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 30)
+    monkeypatch.setattr("merge_carlo.yaml_files._MAX_EXPANDED_VALUES", 30)
     with pytest.raises(ValueError, match="scenarios: Field required"):
         load_scenario_config(path)
-    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", 29)
+    monkeypatch.setattr("merge_carlo.yaml_files._MAX_EXPANDED_VALUES", 29)
     with pytest.raises(ValueError, match="more than 29 keys and values"):
         load_scenario_config(path)
 
@@ -239,9 +239,9 @@ def test_aliases_cannot_multiply_a_long_text(
     # 9 + 2 × 16 without long names; every 4 characters after the first 100 count once more, as JSON writes them.
     # Base64 can hold control characters, which JSON writes in up to five times its length.
     values = 41 + 2 * ((characters - 100) // 4)
-    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", values)
+    monkeypatch.setattr("merge_carlo.yaml_files._MAX_EXPANDED_VALUES", values)
     load_scenario_config(path)
-    monkeypatch.setattr("merge_carlo.configuration._MAX_EXPANDED_VALUES", values - 1)
+    monkeypatch.setattr("merge_carlo.yaml_files._MAX_EXPANDED_VALUES", values - 1)
     with pytest.raises(ValueError, match="repeat shorter blocks or texts, or split the file"):
         load_scenario_config(path)
 
