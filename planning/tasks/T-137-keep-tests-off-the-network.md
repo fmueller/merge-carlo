@@ -1,11 +1,11 @@
 ---
 id: T-137-keep-tests-off-the-network
 title: Keep tests from reaching the network
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#mutation-discovery
 dependencies: []
-updated_at: "2026-12-27T23:57:02Z"
+updated_at: "2026-12-28T00:50:54Z"
 ---
 
 # T-137-keep-tests-off-the-network Keep tests from reaching the network
@@ -34,3 +34,13 @@ The weekly run mutates the same line, so it can do the same. `AGENTS.md` forbids
 `GitHubTransport.__init__` in `src/merge_carlo/github.py`, a shared fixture for all tests, and `docs/mutation-policy.md`.
 
 ## Implementation Notes
+
+- **An audit hook blocks the network.** `tests/conftest.py` installs it with `sys.addaudithook` when pytest imports it. Python calls it from C, so replacing `socket.socket` or `httpx.HTTPTransport` does not avoid it, and mutmut's forked workers inherit it. The standard library is enough, and production code is unchanged.
+- **Only Unix sockets may exist.** The first version blocked `connect`, `sendto` and `sendmsg`. The review found that these look up a host name before Python raises their event: a local resolver in a namespace without a network got 90 queries, as many as without a guard. Now creating any other socket is blocked, and the resolver gets none on Python 3.12, 3.13 and 3.14.
+- **Loopback is blocked too.** No test needs it, and a local resolver or proxy could pass a request on.
+- **The failure is pytest's own.** It is a `BaseException`, so the transport does not retry it. If code catches it anyway, or it happens in a thread, a report hook fails the test.
+- `GITHUB_TOKEN` and `GH_TOKEN` are removed when `tests/conftest.py` is imported, before the test modules.
+- `docs/mutation-policy.md` lists what is not blocked, above all new programs that a test starts.
+- Mutants 22 and 24 of `__init__` ignore the injected transport. Without a network, in mutmut's order and with `-x`, a run took 11.2 s and 10.9 s before and 2.0 s and 1.9 s now, start included. With all 312 covering tests, mutant 22 took 15 s now; the old run was stopped after about 16 minutes and 224 tests. In the mutation run they took 0.32 s and 0.31 s.
+- All 39 mutants of `__init__` ran with `--max-children 1` in a namespace without a network: 34 killed (87.2%), 5 survived, none crashed. The survivors are 6 (host in capitals), 13 (also allows an X in the API version), 15 (error text), and 25 and 26 (`trust_env=None` and `True`). 6 and 25 are equivalent.
+- 2026-12-28T00:50:54Z: verification pass

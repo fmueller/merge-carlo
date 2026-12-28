@@ -53,6 +53,43 @@ Completed small samples still report insufficient evidence. Counts and survivor
 denominators are unchanged; `uv run mutmut results --all true` retains all raw
 outcomes, including unrelated modules.
 
+## No network in tests (T-137)
+
+A mutant can make the code ignore the transport that a test injects and use the real one.
+`tests/conftest.py` therefore blocks the network in every test process, in a plain run and
+in a mutation run.
+
+What is guaranteed:
+
+- Looking up a name, or creating any socket other than a Unix socket, through Python's
+  `socket` module stops before anything is sent. This includes loopback addresses, so a test
+  cannot start a local TCP server either. A Unix socket made from a file descriptor must
+  name its family.
+- The block is an audit hook that Python calls from C. A test or a mutant that replaces
+  `socket.socket` or `httpx.HTTPTransport` cannot avoid it. It starts before the test modules
+  are imported and lasts as long as the process, so it also covers imports, fixtures,
+  threads, Hypothesis examples and forked processes such as the workers of mutmut.
+- The test fails at once with `tests must not use the network`. The transport does not retry
+  it. If the code catches the failure, the test still fails.
+- `GITHUB_TOKEN` and `GH_TOKEN` are removed from the environment before the test modules are
+  imported. The environment of a test and of the programs it starts holds only a token that
+  the test sets itself.
+
+What is not guaranteed:
+
+- A new program that a test starts is not blocked. This includes another Python and the
+  `spawn` and `forkserver` children of `multiprocessing`. The current tests start `git` with a
+  local repository, file commands, Python scripts that do not use the GitHub transport, and
+  the guard's own test suite, which loads the guard.
+- A forked process is blocked, but its failure shows only if the test checks its result.
+- A blocked call whose failure was caught can be reported for another test: for the first
+  test that runs if it happened during an import, and for a later test or none if it came from
+  a thread that outlived its test.
+- Native code that opens a connection without Python's `socket` module, and code in a
+  subinterpreter, are not blocked.
+- Plugins that pytest loads before `tests/conftest.py` can use the network and see a token
+  until then. A socket that they opened stays usable.
+
 ## Weekly run in ten parts (T-117)
 
 One hosted runner is not expected to finish the full gate within the 180-minute job
