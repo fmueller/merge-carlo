@@ -4,7 +4,8 @@ title: Refuse repeated keys in replay evidence
 status: todo
 priority: medium
 spec_ref: specs/v0.2.0.md#end-to-end-holdout-validation-preparation
-dependencies: []
+dependencies:
+    - T-148-say-which-local-problem-stopped-a-command
 updated_at: "2026-12-28T07:51:59Z"
 ---
 
