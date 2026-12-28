@@ -21,8 +21,11 @@ from merge_carlo.calibration import (
     CalibrationAssumptions,
     CalibrationCoverage,
     CollectionStatus,
+    ConstantDuration,
     EvidenceStatus,
+    LognormalDuration,
     ReadinessPolicy,
+    ReviewEffort,
     calibrate_model,
     describe_no_usable,
     load_assumptions,
@@ -33,6 +36,7 @@ from merge_carlo.configuration import ScenarioConfig
 from merge_carlo.experiment import build_experiment, load_model
 from merge_carlo.features import (
     INCOMPLETE_HINT,
+    LIFECYCLE_EXCLUSIONS,
     READINESS_BASES,
     SUBSTANTIVE_REVIEW_STATES,
     IncompleteCollectionError,
@@ -57,11 +61,26 @@ from merge_carlo.validation import (
     replay_content_hashes,
     weekly_counts,
 )
+from merge_carlo.yaml_files import printable
 
 _MAX_INPUT_BYTES = 1_000_000
 _REVIEW_HORIZON = timedelta(hours=48)
 _FOLLOW_UP = timedelta(days=7)
 _SOURCE_FAMILIES = ("pull_requests", "reviews", "lifecycle_events")
+# Every key that a JSON input can hold. A message may name these, because they say nothing about the file.
+_INPUT_KEYS = frozenset(
+    (
+        *CalibrationAssumptions.model_fields,
+        *ReviewEffort.model_fields,
+        *ConstantDuration.model_fields,
+        *LognormalDuration.model_fields,
+        *CalibrationCoverage.model_fields,
+        *_SOURCE_FAMILIES,
+        "ci_observations",
+        *READINESS_BASES,
+        *LIFECYCLE_EXCLUSIONS,
+    )
+)
 
 type _Row = dict[str, object]
 
@@ -114,15 +133,38 @@ class _Work:
     merged: bool
 
 
+class _InputError(ValueError):
+    """A problem whose message holds no value of the file, and no unknown key."""
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Build one JSON object, but refuse a repeated key, of which `json` would keep only the last value."""
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            name = f"the key {key}" if key in _INPUT_KEYS else "a key"
+            raise _InputError(f"{name} is set twice in one object; delete one")
+        result[key] = value
+    return result
+
+
 def _read_json(path: Path, label: str) -> object:
+    """Read a file that a person wrote; messages never repeat its content."""
     with path.open("rb") as source:
         payload = source.read(_MAX_INPUT_BYTES + 1)
-    if len(payload) > _MAX_INPUT_BYTES:
-        raise ValueError(f"{label} exceed 1 MB")
     try:
-        return json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
-        raise ValueError(f"invalid {label}") from None
+        if len(payload) > _MAX_INPUT_BYTES:
+            raise _InputError("larger than one megabyte")
+        return json.loads(payload, object_pairs_hook=_unique)
+    except _InputError as error:
+        problem = str(error)
+    except RecursionError:
+        problem = "nested too deeply"
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        problem = "not valid JSON"
+    except ValueError:  # By default, Python converts at most 4,300 digits.
+        problem = "a whole number has too many digits"
+    raise ValueError(printable(f"invalid {label} {path.name}: {problem}"))
 
 
 def read_assumptions(path: Path) -> CalibrationAssumptions:

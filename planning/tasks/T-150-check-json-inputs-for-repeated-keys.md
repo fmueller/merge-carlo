@@ -1,11 +1,11 @@
 ---
 id: T-150-check-json-inputs-for-repeated-keys
 title: Check JSON inputs for repeated keys and deep nesting
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#calibration-command
 dependencies: []
-updated_at: "2026-12-28T06:05:04Z"
+updated_at: "2026-12-28T08:06:08Z"
 ---
 
 # T-150-check-json-inputs-for-repeated-keys Check JSON inputs for repeated keys and deep nesting
@@ -36,3 +36,4 @@ T-144 closed two faults for the attribution file. The JSON files that people wri
 
 - Found while implementing T-144 on 2026-12-28. The YAML loader does not fit these files: YAML reads some JSON numbers, such as `1e3`, as text.
 - A number of more than 4,300 digits in any of these files gives Python's own message, which names no file, with exit code 2.
+- 2026-12-28T08:06:08Z: verification pass

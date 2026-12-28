@@ -49,6 +49,12 @@ private key is `actor.key` in the directory `~/.local/share/merge-carlo/workspac
 one you pass as `--workspace`; keep it private because it stabilizes actor
 pseudonyms across extractions.
 
+The script checks the files for `--assumptions` and `--human-reviewers` before it sends a request or
+creates anything, with [the same rules as `calibrate`](calibration.md#prepare-the-input-files). If it
+cannot use one, it exits with code 2. **An assumptions file from version 0.1.1 may need a change:** if
+it sets a key twice in one object, such as `human`, delete one. Version 0.1.1 used only the last value,
+without a message. If that was not the value you meant, repeat the run.
+
 Each repository directory contains:
 
 - `dataset/dataset.sqlite`: the projected, allowlisted dataset;

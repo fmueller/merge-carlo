@@ -123,6 +123,16 @@ cp examples/scenarios.yaml configs/scenarios.yaml
 Git ignores `configs/` in this repository. Keep the reviewer and coverage files private,
 like the dataset.
 
+The three JSON files below are checked before anything is written. **Set each key only once in
+an object**, also if both values are equal: Python would otherwise keep only the last one, without
+a message. A file that is not valid JSON, is larger than one megabyte, is nested too deeply or holds
+a whole number of more than 4,300 digits is refused too. The commands then exit with code 2 and
+name the file and the problem, but no value from it, and a key only if merge-carlo knows it:
+
+```text
+Cannot calibrate: invalid calibration assumptions calibration-assumptions.json: the key human is set twice in one object; delete one.
+```
+
 ### Human reviewers
 
 `configs/human-reviewers.json` is a JSON array with the dataset pseudonym of every
@@ -315,6 +325,9 @@ write_calibration(result, Path("models/repository"))
 The output directory contains `model.json`, `calibration.json`, and `model-card.md`.
 If the command already wrote to that directory, use another one or pass `overwrite=True` to
 `write_calibration`. [Simulate](#without-validation) the model as above.
+
+The Python example above reads the JSON files itself, so it does not refuse a key that is set twice:
+only the last value counts.
 
 ## Deployment pipeline
 

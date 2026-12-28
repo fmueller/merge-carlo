@@ -951,19 +951,53 @@ def test_resume_refuses_unusable_default_scenarios_before_it_collects(
     assert message in error
 
 
-def test_runner_refuses_a_bad_attribution_file_before_it_starts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("option", "text", "problem"),
+    [
+        ("--attribution-config", "actor_origins: " + "[" * 3_000, "configuration input: nested too deeply"),
+        ("--human-reviewers", "[" * 200_000 + "]" * 200_000, "human reviewers input: nested too deeply"),
+        (
+            "--assumptions",
+            '{"review_effort": {"human": 1, "human": 987654}}',
+            "calibration assumptions input: the key human is set twice in one object; delete one",
+        ),
+    ],
+    ids=["attribution", "reviewers", "assumptions"],
+)
+def test_runner_refuses_a_bad_input_file_before_it_starts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    option: str,
+    text: str,
+    problem: str,
 ) -> None:
     monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
     monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: pytest.fail("started to collect"))
-    config = tmp_path / "origins.yaml"
-    config.write_text("actor_origins: " + "[" * 3_000 + "]" * 3_000, encoding="utf-8")
+    config = tmp_path / "input"
+    config.write_text(text, encoding="utf-8")
     paths = ["--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
 
-    assert workflow.main([*paths, "--attribution-config", str(config)]) == 2
+    assert workflow.main([*paths, option, str(config)]) == 2
 
-    assert capsys.readouterr().err == "ERROR: invalid configuration origins.yaml: nested too deeply\n"
+    assert capsys.readouterr().err == f"ERROR: invalid {problem}\n"
     assert list(tmp_path.iterdir()) == [config]
+
+
+def test_runner_uses_the_declared_assumptions_and_every_declared_reviewer(tmp_path: Path) -> None:
+    effort = {"kind": "constant", "seconds": 60}
+    declared = {"review_effort": dict.fromkeys(("human", "ai", "non_ai_automation", "unknown"), effort)}
+    assumptions, roster = tmp_path / "effort.json", tmp_path / "roster.json"
+    assumptions.write_text(json.dumps(declared), encoding="utf-8")
+    roster.write_text('["a"]', encoding="utf-8")
+    args = ["--out", str(tmp_path / "out"), "--assumptions", str(assumptions)]
+
+    options = workflow._options(
+        workflow._parser().parse_args([*args, "--human-reviewers", str(roster), "--human-reviewer", "b"])
+    )
+
+    assert options.assumptions == load_assumptions(declared)
+    assert options.reviewers == {"a", "b"}
 
 
 def test_runner_rejects_symlinked_repository_output_and_workspace_inside_output(

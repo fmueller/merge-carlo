@@ -138,6 +138,12 @@ Notable user-facing changes are recorded here using
   the first block wins now, but which one won before depended on the PyYAML version. Messages now
   name the file and the problem, also for values that ended in a traceback, but no account ID. See
   [the attribution file](docs/cohort-collection.md#the-attribution-file).
+- The live workflow script refuses an `--assumptions` file that sets a key twice in one object, such
+  as `human`: delete one. Before, it used only the last value, without a message, so check which value
+  you meant and repeat the run if it was the other one. A deeply nested `--assumptions` or
+  `--human-reviewers` file no longer ends in a traceback. The new commands `calibrate` and
+  `prepare-validation` check their JSON files in the same way. See
+  [the input files](docs/calibration.md#prepare-the-input-files).
 - A local time that a clock change skips or repeats is refused before the first run. The
   message names the duty calendar and reviewer, or the scenario with its pipeline.
 - **`simulate --overwrite` now replaces only an experiment bundle**, also one from 0.1.1. Before, it

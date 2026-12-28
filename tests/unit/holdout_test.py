@@ -1,6 +1,7 @@
 """Chronological split, leakage and lineage of prepared held-out evidence."""
 
 import json
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -15,6 +16,8 @@ from merge_carlo.features import IncompleteCollectionError, build_features
 from merge_carlo.holdout import (
     PreparationRecord,
     prepare_holdout,
+    read_assumptions,
+    read_coverage,
     read_human_reviewers,
 )
 from merge_carlo.validation import load_validation_evidence, run_validation
@@ -637,11 +640,58 @@ def test_unusable_duty_writes_nothing(tmp_path: Path, scenarios: Row, message: s
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("text", ['"abc"', "[1]", '[""]', "{"])
+@pytest.mark.parametrize("text", ['"abc"', "[1]", '[""]', "[NaN]"])
 def test_reviewer_roster_must_be_an_array_of_identifiers(tmp_path: Path, text: str) -> None:
     (tmp_path / "roster.json").write_text(text)
-    with pytest.raises(ValueError, match="human reviewers"):
+    with pytest.raises(ValueError, match="human reviewers must be a JSON array of nonempty strings"):
         read_human_reviewers(tmp_path / "roster.json")
+
+
+_REPEATED = "is set twice in one object; delete one"
+
+
+@pytest.mark.parametrize(
+    ("read", "text", "problem"),
+    [
+        (read_assumptions, '{"review_effort": {"human": 1, "ai": 2, "human": 3}}', f"the key human {_REPEATED}"),
+        (read_assumptions, '[{"human": 1, "\\u0068uman": 1}]', f"the key human {_REPEATED}"),
+        (read_assumptions, '{"sigma": 1, "sigma": 2}', f"the key sigma {_REPEATED}"),
+        (read_coverage, '{"repository": "PRIVATE", "repository": "PRIVATE"}', f"the key repository {_REPEATED}"),
+        (read_coverage, '{"created_at_proxy": 1, "created_at_proxy": 2}', f"the key created_at_proxy {_REPEATED}"),
+        (read_coverage, '{"reopened": 1, "reopened": 2}', f"the key reopened {_REPEATED}"),
+        (read_coverage, '{"ci_observations": 1, "ci_observations": 2}', f"the key ci_observations {_REPEATED}"),
+        (read_coverage, '{"PRIVATE": 1, "PRIVATE": 1}', f"a key {_REPEATED}"),
+        (read_human_reviewers, "[" * 200_000 + "]" * 200_000, "nested too deeply"),
+        (read_human_reviewers, "9" * 5_000, "a whole number has too many digits"),
+        (read_human_reviewers, '["PRIVATE"', "not valid JSON"),
+        (read_human_reviewers, '"\xff"', "not valid JSON"),
+        (read_human_reviewers, " " * 1_000_001, "larger than one megabyte"),
+    ],
+)
+def test_json_inputs_say_what_is_wrong_without_repeating_the_file(
+    tmp_path: Path, read: Callable[[Path], object], text: str, problem: str
+) -> None:
+    labels: dict[object, str] = {
+        read_assumptions: "calibration assumptions",
+        read_coverage: "calibration coverage",
+        read_human_reviewers: "human reviewers",
+    }
+    path = tmp_path / "\x1b.json"
+    path.write_text(text, encoding="latin-1")
+    with pytest.raises(ValueError) as caught:
+        read(path)
+    assert str(caught.value) == f"invalid {labels[read]} \\x1b.json: {problem}"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_json_inputs_may_repeat_a_key_in_different_objects(tmp_path: Path, encoding: str) -> None:
+    data = {
+        "review_effort": dict.fromkeys(
+            ("human", "ai", "non_ai_automation", "unknown"), {"kind": "constant", "seconds": 60}
+        )
+    }
+    (tmp_path / "effort.json").write_text(json.dumps(data), encoding=encoding)
+    assert read_assumptions(tmp_path / "effort.json") == load_assumptions(data)
 
 
 @pytest.mark.parametrize(

@@ -46,6 +46,7 @@ from merge_carlo.configuration import ExecutionConfig, load_scenario_config
 from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
 from merge_carlo.github import CredentialError, GitHubTransport, TransportLimits, github_token
+from merge_carlo.holdout import read_assumptions, read_human_reviewers
 from merge_carlo.inspection import write_inspection
 from merge_carlo.simulation.calendars import time_zone
 from merge_carlo.simulation.messages import quoted
@@ -188,36 +189,10 @@ def _assert_safe_path(path: Path) -> None:
         current = parent
 
 
-def _read_json(path: Path, label: str) -> object:
-    try:
-        payload = path.read_bytes()
-        if len(payload) > 1_000_000:
-            raise RunnerInputError(f"{label} exceeds 1 MiB")
-        return json.loads(payload)
-    except RunnerInputError:
-        raise
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        raise RunnerInputError(f"invalid {label}") from None
-
-
 def _load_reviewers(path: Path | None, extra: list[str]) -> frozenset[str]:
-    values: set[str] = set(extra)
-    if any(not value for value in values):
+    if any(not value for value in extra):
         raise RunnerInputError("human reviewer identifiers must be non-empty")
-    if path is not None:
-        data = _read_json(path, "human reviewer file")
-        if not isinstance(data, list) or any(not isinstance(value, str) or not value for value in data):
-            raise RunnerInputError("human reviewer file must be a JSON array of non-empty strings")
-        values.update(data)
-    return frozenset(values)
-
-
-def _load_calibration_assumptions(path: Path | None) -> CalibrationAssumptions:
-    data = _DEFAULT_ASSUMPTIONS if path is None else _read_json(path, "calibration assumptions")
-    try:
-        return load_assumptions(data)
-    except ValueError as error:
-        raise RunnerInputError(_safe_error(error)) from None
+    return frozenset(extra) | (frozenset() if path is None else read_human_reviewers(path))
 
 
 def _overall_status(data: dict[str, object], family: str) -> str:
@@ -706,7 +681,10 @@ def _options(namespace: argparse.Namespace) -> RunnerOptions:
     else:
         attribution = AttributionConfig()
     scenarios = namespace.scenarios or output / "default-scenarios.yaml"
-    assumptions = _load_calibration_assumptions(namespace.assumptions)
+    if namespace.assumptions:
+        assumptions = read_assumptions(namespace.assumptions)
+    else:
+        assumptions = load_assumptions(_DEFAULT_ASSUMPTIONS)
     reviewers = _load_reviewers(namespace.human_reviewers, namespace.human_reviewer)
     return RunnerOptions(
         output=output,
