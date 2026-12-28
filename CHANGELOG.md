@@ -222,6 +222,15 @@ Notable user-facing changes are recorded here using
   hand. If two first runs use the same `--out` at once, the second now stops instead of sharing the dataset.
   Before, one could delete the dataset of the other. See
   [when the dataset cannot be stored](docs/cohort-collection.md#when-the-dataset-cannot-be-stored).
+- A damaged dataset no longer ends a command in a traceback or in a message that quotes it, and the messages
+  name most damage as such. `inspect`, `calibrate` and `prepare-validation` also say if the
+  dataset does not exist or if a local problem prevents reading it. **`collect --resume` now checks the stored
+  dataset before the first request and refuses a damaged one unchanged.** Before, it could replace damaged
+  records without a word, or change the file and then fail. It now also refuses a dataset of more than 1 GB or
+  1,000,000 records, as the other commands do. See
+  [when the dataset cannot be stored](docs/cohort-collection.md#when-the-dataset-cannot-be-stored).
+- On Python 3.12, `collect` refuses an `--out` or `--workspace` symlink that points to itself with a message
+  instead of a traceback.
 - `simulate` and `prepare-validation` name the scenario and the calendar or reviewer that `execution`
   does not declare.
 - The [live workflow script](docs/live-workflow.md) can continue with `--resume` after an incomplete

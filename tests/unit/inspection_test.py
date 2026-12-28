@@ -2,11 +2,15 @@
 
 import json
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -19,6 +23,7 @@ pytestmark = pytest.mark.unit
 STAMP = "2026-03-01T00:00:00Z"
 FIXTURES = Path(__file__).parent / "fixtures"
 LATEST = "9999-12-31T23:59:59-14:00"
+DAMAGED = "the file is damaged or is not a merge-carlo dataset"
 
 
 def _dataset(tmp_path: Path) -> Path:
@@ -231,9 +236,90 @@ def test_inspect_rejects_unvalidated_content_without_publishing(
     result = runner.invoke(app, ["inspect", "--dataset", str(dataset), "--out", str(out)])
 
     assert result.exit_code == 2
-    assert result.output == "Cannot inspect: cannot read projected dataset.\n"
+    assert result.output == f"Cannot inspect: cannot read projected dataset: {DAMAGED}.\n"
     assert "PRIVATE" not in result.output
     assert not out.exists()
+
+
+def _leave_an_unfinished_write(dataset: Path) -> None:
+    with sqlite3.connect(dataset, isolation_level=None) as db:
+        db.execute("PRAGMA cache_size = 1")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE unfinished AS SELECT randomblob(100000)")
+        files = [dataset, dataset.with_name("dataset.sqlite-journal")]
+        # What a killed process leaves behind.
+        kept = [path.read_bytes() for path in files]
+    db.close()
+    for path, content in zip(files, kept, strict=True):
+        path.write_bytes(content)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (Path.unlink, "the dataset does not exist"),
+        (lambda path: path.write_bytes(b""), f"cannot read projected dataset: {DAMAGED}"),
+        (
+            lambda path: (path.unlink(), path.symlink_to(path.name)),
+            "cannot read projected dataset: a local file or directory could not be read or written",
+        ),
+    ],
+    ids=["missing", "empty", "symlink loop"],
+)
+def test_inspect_says_why_it_cannot_read_a_dataset(
+    runner: CliRunner, tmp_path: Path, change: Callable[[Path], object], message: str
+) -> None:
+    dataset = _dataset(tmp_path)
+    change(dataset)
+    result = runner.invoke(app, ["inspect", "--dataset", str(dataset), "--out", str(tmp_path / "out")])
+    assert (result.exit_code, result.output) == (2, f"Cannot inspect: {message}.\n")
+
+
+def test_a_read_that_fails_once_is_not_called_damage(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = [[("Tree 3 page 9: unable to get the page. error code=522",)], [("ok",)]]
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql: str, *args: Any) -> Any:
+            if "integrity_check" in sql:
+                return SimpleNamespace(fetchall=lambda: answers.pop(0))
+            return super().execute(sql, *args)
+
+    monkeypatch.setattr(inspection_module, "_connect", partial(sqlite3.connect, factory=FailingConnection))
+    result = runner.invoke(app, ["inspect", "--dataset", str(_dataset(tmp_path)), "--out", str(tmp_path / "out")])
+    message = "cannot read projected dataset: a local file or directory could not be read or written"
+    assert (result.exit_code, result.output) == (2, f"Cannot inspect: {message}.\n")
+
+
+def test_inspect_refuses_the_current_directory_as_a_dataset(runner: CliRunner, tmp_path: Path) -> None:
+    result = runner.invoke(app, ["inspect", "--dataset", ".", "--out", str(tmp_path / "out")])
+    message = "cannot read projected dataset: a local file or directory could not be read or written"
+    assert (result.exit_code, result.output) == (2, f"Cannot inspect: {message}.\n")
+
+
+def test_resume_undoes_the_unfinished_write_that_inspect_names(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "data").mkdir()
+    dataset = _dataset(tmp_path).rename(tmp_path / "data/dataset.sqlite")
+    before = dataset.read_bytes()
+    _leave_an_unfinished_write(dataset)
+    inspected = runner.invoke(app, ["inspect", "--dataset", str(dataset), "--out", str(tmp_path / "out")])
+    assert (inspected.exit_code, inspected.output) == (
+        2,
+        "Cannot inspect: cannot read projected dataset: a write was not finished, and only `collect --resume` with "
+        "write access can undo it.\n",
+    )
+    assert dataset.read_bytes() != before
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(lambda _: httpx.Response(403)))
+    args = ["collect", "--repo", "example/repo", "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    args += ["--out", str(dataset.parent), "--workspace", str(tmp_path / "private"), "--resume"]
+    resumed = runner.invoke(app, args)
+    assert resumed.exit_code == 3
+    assert "GitHub" in resumed.output
+    assert dataset.read_bytes() == before
 
 
 @pytest.mark.parametrize(

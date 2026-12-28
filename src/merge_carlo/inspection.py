@@ -5,11 +5,12 @@ import shutil
 import sqlite3
 import tempfile
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal, Self, cast
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from merge_carlo.completeness import (
     ci_summary,
@@ -49,10 +50,12 @@ from merge_carlo.store import (
     Repeat,
     Sha,
     Status,
+    Timestamp,
     TrunkUpdate,
     check_parent,
     dataset_content_hash,
     export_extraction,
+    reading_dataset,
     refuse_other_versions,
 )
 
@@ -103,6 +106,25 @@ _MISSING: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
+def _iso_text(value: object) -> str:
+    """Refuse a number or another notation, which Pydantic accepts but the readers of the stored text do not."""
+    if not isinstance(value, str):
+        raise ValueError("is not text")
+    datetime.fromisoformat(value)
+    # Not the result, because Pydantic refuses other notations that this accepts.
+    return value
+
+
+_StoredTime = Annotated[AwareDatetime, BeforeValidator(_iso_text)]
+_StoredBound = Annotated[Timestamp, BeforeValidator(_iso_text)]
+
+
+class _StoredManifest(Manifest):
+    analysis_start: _StoredBound
+    analysis_end: _StoredBound
+    retrieved_at: _StoredBound
+
+
 class _StoredModel(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -117,15 +139,15 @@ class _StoredHead(_StoredModel):
 
 
 class _StoredPull(_StoredModel):
-    observed_at: AwareDatetime | None = None
-    fetched_at: AwareDatetime | None = None
+    observed_at: _StoredTime | None = None
+    fetched_at: _StoredTime | None = None
     id: Identifier
     number: Identifier
     state: Literal["open", "closed"]
-    created_at: AwareDatetime
-    updated_at: AwareDatetime
-    closed_at: AwareDatetime | None = None
-    merged_at: AwareDatetime | None = None
+    created_at: _StoredTime
+    updated_at: _StoredTime
+    closed_at: _StoredTime | None = None
+    merged_at: _StoredTime | None = None
     draft: Annotated[bool, Field(strict=True)] | None = None
     user: _StoredActor | None = None
     head: _StoredHead | None = None
@@ -135,10 +157,10 @@ class _StoredPull(_StoredModel):
 
 
 class _StoredReview(_StoredModel):
-    observed_at: AwareDatetime | None = None
+    observed_at: _StoredTime | None = None
     id: Identifier
     state: Literal["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"]
-    submitted_at: AwareDatetime | None = None
+    submitted_at: _StoredTime | None = None
     user: _StoredActor | None = None
     commit_id: Sha | None = None
 
@@ -151,7 +173,7 @@ class _StoredDismissedReview(_StoredModel):
 class _StoredEvent(_StoredModel):
     id: Identifier
     event: Literal["ready_for_review", "converted_to_draft", "closed", "reopened", "merged", "review_dismissed"]
-    created_at: AwareDatetime
+    created_at: _StoredTime
     actor: _StoredActor | None = None
     commit_id: Sha | None = None
     dismissed_review: _StoredDismissedReview | None = None
@@ -180,22 +202,22 @@ class _StoredCI(_StoredModel):
         ]
         | None
     ) = None
-    started_at: AwareDatetime | None = None
-    completed_at: AwareDatetime | None = None
+    started_at: _StoredTime | None = None
+    completed_at: _StoredTime | None = None
     head_sha: Sha | None = None
     source: CISource | None = None
     scope: CIScope | None = None
     attempt: Identifier | None = None
     first_attempt_complete: Annotated[bool, Field(strict=True)] | None = None
     job_list_reason: Reason | None = None
-    created_at: AwareDatetime | None = None
-    observed_at: AwareDatetime | None = None
+    created_at: _StoredTime | None = None
+    observed_at: _StoredTime | None = None
     check: _StoredCheck | None = None
 
 
 class _StoredFeature(_StoredModel):
     id: Identifier
-    ready_at: AwareDatetime | None = None
+    ready_at: _StoredTime | None = None
     readiness_basis: Literal["observed_event", "supported_reconstruction", "created_at_proxy", "unknown"]
     readiness_policy: Literal["strict", "created_at_proxy"]
     origin: Literal["human", "ai", "non_ai_automation", "unknown"]
@@ -219,15 +241,15 @@ class _StoredFeature(_StoredModel):
 class _StoredQueueEvent(_StoredModel):
     id: NodeId
     event: Literal["added_to_merge_queue", "removed_from_merge_queue"]
-    created_at: AwareDatetime
+    created_at: _StoredTime
     reason: RemovalReason | None
     before_sha: Sha | None
-    observed_at: AwareDatetime
+    observed_at: _StoredTime
 
 
 class _StoredQueueConfiguration(_StoredModel):
     id: NodeId
-    observed_at: AwareDatetime
+    observed_at: _StoredTime
     check_response_timeout_minutes: Count | None
     max_entries_to_build: Count | None
     max_entries_to_merge: Count | None
@@ -250,10 +272,10 @@ class _StoredDeployment(_StoredModel):
     sha: Sha
     environment: _StoredEnvironment
     task: Code
-    created_at: AwareDatetime
+    created_at: _StoredTime
     repeat: Repeat | None
     statuses: Status
-    observed_at: AwareDatetime
+    observed_at: _StoredTime
 
 
 class _StoredDeploymentStatus(_StoredModel):
@@ -261,8 +283,8 @@ class _StoredDeploymentStatus(_StoredModel):
     deployment_id: Identifier
     state: DeploymentState
     environment: _StoredEnvironment | None
-    created_at: AwareDatetime
-    observed_at: AwareDatetime
+    created_at: _StoredTime
+    observed_at: _StoredTime
 
 
 class _StoredTrunkUpdate(_StoredModel):
@@ -270,9 +292,9 @@ class _StoredTrunkUpdate(_StoredModel):
     update: TrunkUpdate
     before_sha: Sha
     sha: Sha
-    created_at: AwareDatetime
+    created_at: _StoredTime
     checks: Status
-    observed_at: AwareDatetime
+    observed_at: _StoredTime
 
 
 class _StoredStatus(_StoredModel):
@@ -314,10 +336,14 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
     A dataset with several extractions needs an explicit one. The content hash
     takes a second copy of the rows, so it is added only on request.
     """
-    try:
+    with reading_dataset("cannot read projected dataset"):
+        try:
+            path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            raise InspectionError("the dataset does not exist") from None
         total_bytes = sum(
             candidate.stat().st_size
-            for candidate in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm"))
+            for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm"))
             if candidate.is_file()
         )
         if total_bytes > _MAX_DATASET_BYTES:
@@ -333,14 +359,25 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
             page_size = cast(int, db.execute("PRAGMA page_size").fetchone()[0])
             if page_count * page_size > _MAX_DATASET_BYTES:
                 raise InspectionError("dataset exceeds inspection budget")
+            # Some damage only hides records, so that the dataset would seem to hold fewer or none.
+            check = "PRAGMA integrity_check(1)"
+            if db.execute(check).fetchall() != [("ok",)]:
+                # The check reports a failed read in the same way, but Python raises an error for it.
+                with path.open("rb") as stream:
+                    while stream.read(1_000_000):
+                        pass
+                # Closing the file also dropped the lock of SQLite, so nothing more is read in either case.
+                if db.execute(check).fetchall() == [("ok",)]:
+                    raise OSError("a read failed only once")
+                raise InspectionError("the dataset is damaged")
             if db.execute("PRAGMA foreign_key_check").fetchall():
-                raise InspectionError("invalid dataset")
+                raise InspectionError("the dataset is damaged")
             extractions = db.execute("SELECT id, manifest FROM extractions").fetchall()
             manifests = {}
             for stored_id, manifest_json in extractions:
-                stored = Manifest.model_validate_json(manifest_json)
+                stored = _StoredManifest.model_validate_json(manifest_json)
                 if str(stored.id) != stored_id:
-                    raise InspectionError("invalid dataset")
+                    raise InspectionError("the dataset is damaged")
                 manifests[stored.id] = stored
             held = f"it holds {len(manifests)} extractions: {', '.join(sorted(map(str, manifests))) or 'none'}"
             if extraction is None:
@@ -373,7 +410,7 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
                     payload = _STORED_MODELS[family].model_validate_json(row[-1]).model_dump(mode="json")
                     orphan = row[0] is None and payload.get("scope") in ("merge_group", "trunk")
                     if payload["id"] != row[-2] or not (parentless or orphan or type(row[0]) is int):
-                        raise InspectionError("invalid dataset")
+                        raise InspectionError("the dataset is damaged")
                     validated.append({**({} if parentless else {"pr_id": row[0]}), **payload})
                 result[family] = validated
             status_count = cast(
@@ -404,11 +441,6 @@ def read_dataset(path: Path, extraction: UUID | None = None, *, content_hash: bo
             if db.in_transaction:
                 db.execute("ROLLBACK")
             db.close()
-    except InspectionError:
-        raise
-    # Python 3.12 reports a symlink loop as a RuntimeError.
-    except (json.JSONDecodeError, OSError, RuntimeError, sqlite3.Error, TypeError, ValidationError):
-        raise InspectionError("cannot read projected dataset") from None
 
 
 def _records(data: dict[str, object], family: str) -> list[dict[str, object]]:

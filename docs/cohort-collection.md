@@ -111,6 +111,16 @@ dataset, `collect` says so and exits 3. It exits 2 for a damaged dataset, a wron
 workspace directory whose key is missing, damaged or not private to you. The directory needs mode 700 and
 its `actor.key` mode 600.
 
+With `--resume`, `collect` checks the whole dataset before it sends a request. If the file or a stored record is
+damaged, it refuses the dataset and leaves the file as it is, even if a new collection would replace that part. Only
+the unfinished write of a killed `collect` is undone first. It also refuses a dataset of more than 1 GB or 1,000,000
+records, which `inspect` cannot read either. merge-carlo cannot repair a damaged dataset: restore a copy, or collect
+into a new directory. If the stored fingerprint of the key is damaged, the message is `workspace key mismatch`.
+
+`inspect` exits 2 for a damaged dataset. It also says if the dataset does not exist, or if a killed `collect` left a
+write that `--resume` can undo. It works without the key, so it does not check the fingerprint. No check can find a
+value that was changed into another valid one.
+
 A save that fails changes nothing that is already stored. A first run stores an extraction without pull
 requests before it requests them. With `--ci-checks`, `--merge-queue` or `--delivery-history`, `collect` saves
 twice if the dataset has none of this optional data yet, so new core data can already be stored. Correct the
@@ -268,9 +278,9 @@ What the stored checks can and cannot show:
 - If a commit has more than 1,000 check suites, GitHub returns check runs of the latest
   1,000 only and `collect` does not notice.
 
-`inspect`, `calibrate` and `prepare-validation` refuse a dataset of more than 1,000,000
-records, and checks count. If yours is refused, collect without `--ci-checks` or a shorter
-interval.
+`inspect`, `calibrate`, `prepare-validation` and `collect --resume` refuse a dataset of more than
+1,000,000 records, and checks count. If yours is refused, collect without `--ci-checks` or a shorter
+interval into a new directory.
 
 ## Merge queue history
 

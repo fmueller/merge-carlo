@@ -26,6 +26,7 @@ from merge_carlo.store import (
     StoreError,
     WorkspaceKey,
     _CIRecord,
+    reading_dataset,
 )
 
 pytestmark = pytest.mark.unit
@@ -348,8 +349,9 @@ def test_open_failure_has_static_error(tmp_path: Path, key: WorkspaceKey) -> Non
         (sqlite3.SQLITE_CANTOPEN, StorageError, ": a local file or directory could not be read or written"),
         (sqlite3.SQLITE_PERM, StorageError, ": a local file or directory could not be read or written"),
         (sqlite3.SQLITE_CORRUPT, StoreError, ": the file is damaged or is not a merge-carlo dataset"),
-        (sqlite3.SQLITE_ERROR, StoreError, ""),
-        (None, StoreError, ""),
+        (sqlite3.SQLITE_ERROR, StoreError, ": the file is damaged or is not a merge-carlo dataset"),
+        (sqlite3.SQLITE_CONSTRAINT, StoreError, ""),
+        (None, StoreError, ": the file is damaged or is not a merge-carlo dataset"),
     ],
 )
 def test_a_database_failure_is_local_only_if_sqlite_says_so(
@@ -371,6 +373,11 @@ def test_a_database_failure_is_local_only_if_sqlite_says_so(
     with pytest.raises(StoreError) as error:
         ProjectedStore(tmp_path / "store.sqlite", key)
     assert (type(error.value), str(error.value)) == (kind, f"cannot open projected store{cause}")
+
+
+def test_a_mistake_in_the_program_is_not_called_damage() -> None:
+    with pytest.raises(TypeError), reading_dataset("cannot read projected dataset"):
+        raise TypeError
 
 
 def test_parallel_initialization_and_writes(tmp_path: Path, key: WorkspaceKey) -> None:
@@ -470,7 +477,7 @@ def test_failed_migration_rolls_back_and_existing_orphans_are_rejected(tmp_path:
     path = tmp_path / "store.sqlite"
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE reviews (unrelated TEXT)")
-    with pytest.raises(StoreError, match="^cannot open projected store$"):
+    with pytest.raises(StoreError, match="the file is damaged or is not a merge-carlo dataset$"):
         ProjectedStore(path, key)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall() == [("reviews",)]
@@ -481,7 +488,7 @@ def test_failed_migration_rolls_back_and_existing_orphans_are_rejected(tmp_path:
         saved = json.loads(db.execute("SELECT manifest FROM extractions").fetchone()[0])
         assert saved == manifest().model_dump(mode="json")
         db.execute("INSERT INTO reviews VALUES (?, ?, ?, ?)", (str(manifest().id), 99, 1, "{}"))
-    with pytest.raises(StoreError, match="^foreign key violation$"):
+    with pytest.raises(StoreError, match="the file is damaged or is not a merge-carlo dataset$"):
         ProjectedStore(path, key)
 
 
@@ -596,7 +603,7 @@ def test_one_check_stays_separate_by_source_and_scope_and_needs_a_parent_only_as
     assert len(cast(list[object], read_dataset(path, manifest().id)["ci_observations"])) == 6
     with sqlite3.connect(path) as db:
         db.execute("UPDATE ci_observations SET pr_id = NULL")
-    with pytest.raises(InspectionError, match="invalid dataset"):
+    with pytest.raises(InspectionError, match="the dataset is damaged"):
         read_dataset(path, manifest().id)
 
 

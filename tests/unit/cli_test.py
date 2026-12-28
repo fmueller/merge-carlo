@@ -4,6 +4,8 @@ import re
 import resource
 import signal
 import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -880,6 +882,126 @@ def test_collect_names_what_to_correct_and_changes_nothing(
     assert {path: path.is_file() and path.read_bytes() for path in tmp_path.rglob("*")} == before
 
 
+def _replace_bytes(old: bytes, new: bytes) -> Callable[[Path], None]:
+    def damage(dataset: Path) -> None:
+        data = dataset.read_bytes()
+        assert old in data and len(old) == len(new)
+        dataset.write_bytes(data.replace(old, new, 1))
+
+    return damage
+
+
+def _miscount_the_pages(dataset: Path) -> None:
+    """Damage a second place: SQLite corrects this one by itself as soon as it may write."""
+    with closing(sqlite3.connect(dataset)) as database:
+        database.execute("DROP TABLE reviews")
+    data = bytearray(dataset.read_bytes())
+    data[31] = 0
+    dataset.write_bytes(data)
+
+
+def _hide_the_extraction(dataset: Path) -> None:
+    """Without this damage named, the dataset looks like one that holds nothing and can be deleted."""
+    with closing(sqlite3.connect(dataset)) as database:
+        (page,) = database.execute("SELECT rootpage FROM sqlite_schema WHERE name = 'extractions'").fetchone()
+        (size,) = database.execute("PRAGMA page_size").fetchone()
+    data = bytearray(dataset.read_bytes())
+    cells = (page - 1) * size + 3
+    assert data[cells : cells + 2] == b"\0\1"
+    data[cells + 1] = 0
+    dataset.write_bytes(data)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _replace_bytes(b"tablecollection_status", b"table\xffollection_status"),
+        "DROP TABLE schema_migrations; CREATE TABLE schema_migrations AS SELECT 'PRIVATE' AS version",
+        f"UPDATE pull_requests SET payload = '{'[' * 100_000}'",
+        # Nothing reads this table before the pull requests are requested.
+        "DROP TABLE reviews",
+        _miscount_the_pages,
+        _hide_the_extraction,
+        # Pydantic reads this date, but the later steps do not, and would print it.
+        _replace_bytes(b'"analysis_start":"2026-08-03T00:00:00Z"', b'"analysis_start":"2026-08-03T00:00:00z"'),
+        "UPDATE pull_requests SET payload = json_set(payload, '$.created_at', 1767225600)",
+        "UPDATE extractions SET manifest = json_set(manifest, '$.analysis_end', '2026-W36-2T00:00:00Z')",
+    ],
+    ids=[
+        "schema that is not UTF-8",
+        "version stored as text",
+        "deeply nested record",
+        "missing table",
+        "miscounted pages",
+        "hidden extraction",
+        "date in another notation",
+        "date stored as a number",
+        "date of a week",
+    ],
+)
+def test_every_command_refuses_a_damaged_dataset_and_keeps_it(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str | Callable[[Path], None]
+) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        pytest.fail("started to collect")
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(refuse))
+    paths, _ = synthetic_calibration_inputs(tmp_path / "inputs")
+    (tmp_path / "data").mkdir()
+    dataset = paths["data/cohort/dataset.sqlite"].rename(tmp_path / "data/dataset.sqlite")
+    paths["data/cohort/dataset.sqlite"] = dataset
+    if isinstance(damage, str):
+        with closing(sqlite3.connect(dataset)) as database:
+            database.executescript(damage)
+    else:
+        damage(dataset)
+    damaged = dataset.read_bytes()
+    source = ["--dataset", str(dataset), "--workspace", str(paths["/private/path/merge-carlo-key"])]
+    unread = str(paths["configs/human-reviewers.json"])
+    resume = ["collect", "--repo", "example/repo", "--start", "2026-08-03T00:00:00Z", "--end", "2026-09-01T00:00:00Z"]
+    resume += ["--out", str(dataset.parent), *source[2:], "--resume"]
+    prepare = ["prepare-validation", *source, "--cutoff", "2026-08-17T00:00:00Z", "--timezone", "UTC"]
+    prepare += ["--human-reviewers", unread, "--assumptions", unread, "--scenarios", unread]
+
+    for args, exit_code in (
+        (["inspect", *source[:2], "--out", str(tmp_path / "out")], 2),
+        (resume, 2),
+        ([*resume, "--ci-checks"], 2),
+        (_calibrate_args(paths, tmp_path / "out"), 3),
+        ([*prepare, "--out", str(tmp_path / "out")], 2),
+    ):
+        result = runner.invoke(app, args)
+        assert (result.exit_code, type(result.exception)) == (exit_code, SystemExit), args[:2]
+        assert "is damaged" in result.output
+        assert "PRIVATE" not in result.output
+        assert dataset.read_bytes() == damaged, args[:2]
+        assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.unit
+def test_a_dataset_without_an_extraction_is_refused_before_any_request(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(lambda _: pytest.fail("sent")))
+    (tmp_path / "out").mkdir()
+    with ProjectedStore(tmp_path / "out/dataset.sqlite", WorkspaceKey.create(tmp_path / "private")):
+        pass
+    result = runner.invoke(app, [*_first_run(tmp_path), "--resume"])
+    # The documentation tells users to look for this message.
+    assert (result.exit_code, result.output) == (2, "Cannot collect: resume requires one existing extraction.\n")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("option", ["--out", "--workspace"])
+def test_collect_refuses_a_symlink_that_points_to_itself(runner: CliRunner, tmp_path: Path, option: str) -> None:
+    # Only Python 3.12 raises a RuntimeError for it.
+    (tmp_path / "loop").symlink_to("loop")
+    result = runner.invoke(app, [*_first_run(tmp_path), option, str(tmp_path / "loop")])
+    assert result.exit_code == 3
+    assert result.output.startswith("Cannot collect: ")
+
+
 @pytest.mark.unit
 def test_a_full_disk_is_named_and_keeps_an_extraction_that_can_be_resumed(
     runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1284,9 +1406,9 @@ def test_calibrate_says_that_a_stop_left_out_the_deployments(runner: CliRunner, 
         ("refused later events", 2, "(created at or after it: 1)."),
         ("partial collection", 3, "collection required; `merge-carlo inspect` names what is missing and what to do"),
         ("refused collection", 3, "required; GitHub denied access to some of this data, which needs read access to "),
-        ("unreadable dataset", 3, "cannot read projected dataset"),
-        ("crafted dataset", 3, "invalid dataset"),
-        ("dataset without permission", 3, "cannot read projected dataset"),
+        ("unreadable dataset", 3, "cannot read projected dataset: the file is damaged or is not a merge-carlo dataset"),
+        ("crafted dataset", 3, "the dataset is damaged"),
+        ("dataset without permission", 3, "projected dataset: a local file or directory could not be read or written"),
         ("unreadable key", 3, "invalid private workspace"),
         ("key directory without permission", 3, "invalid private workspace"),
     ],

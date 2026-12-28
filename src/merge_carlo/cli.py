@@ -1,6 +1,7 @@
 """Command-line entry point for the offline collection and experiment workflow."""
 
 import json
+import os
 import re
 import stat
 import sys
@@ -49,7 +50,6 @@ from merge_carlo.output import OutputError
 from merge_carlo.quality import describe_quality
 from merge_carlo.simulation.messages import quoted
 from merge_carlo.store import (
-    DatasetVersionError,
     ProjectedStore,
     StorageError,
     StoreError,
@@ -282,7 +282,8 @@ def collect(
         _emit(ctx, "Cannot collect: --production-environment needs --delivery-history.", 2)
         raise typer.Exit(code=2)
     try:
-        if workspace.resolve().is_relative_to(out.resolve()):
+        # Unlike `Path.resolve` of Python 3.12, `realpath` accepts a symlink loop. The first access refuses it.
+        if Path(os.path.realpath(workspace)).is_relative_to(os.path.realpath(out)):
             raise OptionError("--workspace must be outside --out, so that the private key is not kept with the dataset")
         if resume:
             if not stat.S_ISREG(_mode(out / "dataset.sqlite")):
@@ -331,6 +332,12 @@ def collect(
             nullcontext() if resume else new_dataset(dataset),
             ProjectedStore(dataset, key, existing_only=resume) as store,
         ):
+            if resume:
+                # Refuse damage before any request or change. The store has already undone an unfinished write.
+                try:
+                    read_dataset(dataset)
+                except ExtractionError:
+                    raise StoreError("resume requires one existing extraction") from None
             manifest = collect_cohort(
                 transport,
                 store,
@@ -348,7 +355,7 @@ def collect(
     except (SourceError, StorageError) as exc:
         _emit(ctx, f"Cannot collect: {exc}.", 3)
         raise typer.Exit(code=3) from None
-    except (CredentialError, OptionError, StoreError) as exc:
+    except (CredentialError, InspectionError, OptionError, StoreError) as exc:
         _emit(ctx, f"Cannot collect: {exc}.", 2)
         raise typer.Exit(code=2) from None
     except OSError as exc:
@@ -395,13 +402,13 @@ def inspect(
         raise typer.Exit(code=2) from None
     try:
         inspected = write_inspection(dataset, out, extraction, signals)
-    except (InspectionError, DatasetVersionError) as exc:
+    except (InspectionError, StoreError) as exc:
         _emit(ctx, f"Cannot inspect: {exc}.", 2)
         raise typer.Exit(code=2) from None
     except OutputError as exc:
         _emit(ctx, f"Cannot inspect: the --out {exc}.", 2)
         raise typer.Exit(code=2) from None
-    # A dataset that cannot be read is an InspectionError.
+    # A dataset that cannot be read is an InspectionError or a StoreError.
     except OSError as exc:
         _emit(ctx, f"Cannot inspect: --out could not be written{_reason(exc)}.", 2)
         raise typer.Exit(code=2) from None

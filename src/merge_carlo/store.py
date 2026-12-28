@@ -49,11 +49,14 @@ class StorageError(StoreError):
     """The local file system or another program stopped the store, whatever the dataset holds."""
 
 
-# By SQLite's primary result code. The text of SQLite can quote the file, so it is never used.
+_DAMAGED = "the file is damaged or is not a merge-carlo dataset"
+# By SQLite's result code. The text of SQLite can quote the file, so it is never used.
 _LOCAL_CAUSES = {
     sqlite3.SQLITE_FULL: "the disk is full, or a size limit is reached",
     sqlite3.SQLITE_BUSY: "another program is using the dataset",
     sqlite3.SQLITE_READONLY: "the dataset or its directory cannot be written",
+    sqlite3.SQLITE_READONLY_ROLLBACK: "a write was not finished, and only `collect --resume` with write access can "
+    "undo it",
     **dict.fromkeys(
         (sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM),
         "a local file or directory could not be read or written",
@@ -63,13 +66,34 @@ _LOCAL_CAUSES = {
 
 def _database_error(message: str, error: sqlite3.Error) -> StoreError:
     """Add a cause to the message only if SQLite tells it apart."""
-    # Errors of the Python module itself have no code.
-    code = getattr(error, "sqlite_errorcode", 0) & 0xFF
-    if cause := _LOCAL_CAUSES.get(code):
+    extended = getattr(error, "sqlite_errorcode", 0)
+    code = extended & 0xFF
+    if cause := _LOCAL_CAUSES.get(extended) or _LOCAL_CAUSES.get(code):
         return StorageError(f"{message}: {cause}")
-    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
-        return StoreError(f"{message}: the file is damaged or is not a merge-carlo dataset")
+    # Every statement is fixed text and tested, so a general error means that a table or column is missing. Python
+    # itself raises an OperationalError without a code for text that is not UTF-8.
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_ERROR) or (
+        not code and isinstance(error, sqlite3.OperationalError)
+    ):
+        return StoreError(f"{message}: {_DAMAGED}")
     return StoreError(message)
+
+
+@contextmanager
+def reading_dataset(message: str) -> Iterator[None]:
+    """Turn every error that a file can cause while it is read into one refusal without its content.
+
+    A TypeError or KeyError passes, because it would rather be a mistake in the program.
+    """
+    try:
+        yield
+    except sqlite3.Error as error:
+        raise _database_error(message, error) from None
+    except OSError:
+        raise StorageError(f"{message}: {_LOCAL_CAUSES[sqlite3.SQLITE_CANTOPEN]}") from None
+    # SQLite's own message can quote a schema that is not UTF-8, which Python then cannot decode.
+    except (RecursionError, UnicodeDecodeError, json.JSONDecodeError, ValidationError):
+        raise StoreError(f"{message}: {_DAMAGED}") from None
 
 
 @contextmanager
@@ -565,6 +589,9 @@ def schema_version(db: sqlite3.Connection) -> int:
 
 def refuse_other_versions(db: sqlite3.Connection, versions: list[tuple[int]]) -> None:
     """Refuse a file of a newer schema, and a schema 2 file from before collection scopes were stored."""
+    # Only a damaged table holds anything else, and it could not be compared.
+    if not all(type(version) is int for (version,) in versions):
+        raise StoreError(f"cannot read the version of the dataset: {_DAMAGED}")
     if versions and versions[-1] > SUPPORTED_VERSIONS[-1][-1]:
         raise DatasetVersionError(
             "a newer version of merge-carlo wrote this dataset and this version cannot read it; upgrade merge-carlo"
@@ -757,40 +784,37 @@ class ProjectedStore:
 
     def __init__(self, path: Path, key: WorkspaceKey, *, existing_only: bool = False) -> None:
         self._key = key
-        try:
+        with reading_dataset("cannot open projected store"):
             self._db = sqlite3.connect(
                 path.resolve().as_uri() + "?mode=rw" if existing_only else path,
                 uri=existing_only,
                 isolation_level=None,
             )
-        except sqlite3.Error as error:
-            raise _database_error("cannot open projected store", error) from None
-        try:
-            self._db.execute("PRAGMA foreign_keys = ON")
-            self._db.execute("BEGIN IMMEDIATE")
-            self._db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)")
-            versions = self._db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
-            if existing_only and not versions:
-                raise StoreError("the file holds no merge-carlo dataset")
-            # Now, not after a collection.
-            refuse_other_versions(self._db, versions)
-            if versions and versions not in SUPPORTED_VERSIONS:
-                raise StoreError("unsupported schema")
-            if not versions:
-                for statement in _MIGRATION_1:
-                    self._db.execute(statement)
-                self._db.execute("INSERT INTO workspace VALUES (?)", (key.actor(0),))
-                self._db.execute("INSERT INTO schema_migrations VALUES (?)", (1,))
-            if self._db.execute("SELECT fingerprint FROM workspace").fetchall() != [(key.actor(0),)]:
-                raise StoreError("workspace key mismatch")
-            if self._db.execute("PRAGMA foreign_key_check").fetchall():
-                raise StoreError("foreign key violation")
-            self._db.execute("COMMIT")
-        except BaseException as error:
-            self._db.close()
-            if isinstance(error, sqlite3.Error):
-                raise _database_error("cannot open projected store", error) from None
-            raise
+            try:
+                self._db.execute("PRAGMA foreign_keys = ON")
+                self._db.execute("BEGIN IMMEDIATE")
+                self._db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)")
+                versions = self._db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
+                if existing_only and not versions:
+                    raise StoreError("the file holds no merge-carlo dataset")
+                # Now, not after a collection.
+                refuse_other_versions(self._db, versions)
+                if versions and versions not in SUPPORTED_VERSIONS:
+                    raise StoreError("unsupported schema")
+                if not versions:
+                    for statement in _MIGRATION_1:
+                        self._db.execute(statement)
+                    self._db.execute("INSERT INTO workspace VALUES (?)", (key.actor(0),))
+                    self._db.execute("INSERT INTO schema_migrations VALUES (?)", (1,))
+                if self._db.execute("SELECT fingerprint FROM workspace").fetchall() != [(key.actor(0),)]:
+                    raise StoreError("workspace key mismatch")
+                if self._db.execute("PRAGMA foreign_key_check").fetchall():
+                    raise StoreError(f"cannot open projected store: {_DAMAGED}")
+                # Nothing changed in an existing file, but a commit would write what SQLite corrected in its header.
+                self._db.execute("ROLLBACK" if existing_only else "COMMIT")
+            except BaseException:
+                self._db.close()
+                raise
 
     @property
     def schema_version(self) -> int:
@@ -907,12 +931,11 @@ class ProjectedStore:
     def export(self, extraction_id: UUID) -> dict[str, object]:
         """Read one extraction as export_extraction describes it, in a single snapshot."""
         try:
-            self._db.execute("BEGIN")
-            result = export_extraction(self._db, extraction_id)
-            self._db.execute("COMMIT")
+            with reading_dataset("cannot export projected extraction"):
+                self._db.execute("BEGIN")
+                result = export_extraction(self._db, extraction_id)
+                self._db.execute("COMMIT")
             return result
-        except sqlite3.Error as error:
-            raise _database_error("cannot export projected extraction", error) from None
         finally:
             if self._db.in_transaction:
                 self._db.execute("ROLLBACK")
@@ -922,14 +945,10 @@ class ProjectedStore:
 
     def manifests(self) -> list[Manifest]:
         """Read extraction identities for resume without a persisted page cursor."""
-        try:
+        with reading_dataset("cannot read extraction manifest"):
             return [
                 Manifest.model_validate_json(row[0]) for row in self._db.execute("SELECT manifest FROM extractions")
             ]
-        except sqlite3.Error as error:
-            raise _database_error("cannot read extraction manifest", error) from None
-        except ValidationError:
-            raise StoreError("cannot read extraction manifest") from None
 
     def historical(self, extraction_id: UUID, cutoff: datetime) -> dict[str, list[dict[str, object]]]:
         """Conservative inputs, not reconstructed features or a complete history.
