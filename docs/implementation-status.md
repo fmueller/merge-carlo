@@ -46,7 +46,8 @@ Stable process exit codes are:
 
 - `0`: success, including an exploratory validation report with warnings;
 - `2`: invalid or inaccessible input/output;
-- `3`: source/access failure, explicitly incomplete collection, or a dataset or
+- `3`: source/access failure, explicitly incomplete collection, a full disk or another local storage
+  failure during `collect`, or a dataset or
   workspace key that `calibrate` cannot read (`prepare-validation` exits `2` for these); and
 - `4`: a failed validation gate when `validate --strict` was requested.
 

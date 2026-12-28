@@ -1,6 +1,8 @@
 """Command-line entry point for the offline collection and experiment workflow."""
 
 import json
+import re
+import stat
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,10 +43,19 @@ from merge_carlo.experiment import simulate as run_simulation
 from merge_carlo.features import INCOMPLETE_HINT, IncompleteCollectionError, build_features
 from merge_carlo.github import CredentialError, GitHubTransport, TransportLimits
 from merge_carlo.holdout import prepare_holdout, read_assumptions, read_coverage, read_human_reviewers
-from merge_carlo.inspection import ExtractionError, InspectionError, SignalsError, read_dataset, write_inspection
+from merge_carlo.inspection import ExtractionError, InspectionError, read_dataset, write_inspection
+from merge_carlo.output import OutputError
 from merge_carlo.quality import describe_quality
-from merge_carlo.store import DatasetVersionError, ProjectedStore, StoreError, WorkspaceKey, dataset_content_hash
-from merge_carlo.validation import load_validation_evidence, run_validation, write_validation
+from merge_carlo.simulation.messages import quoted
+from merge_carlo.store import (
+    DatasetVersionError,
+    ProjectedStore,
+    StorageError,
+    StoreError,
+    WorkspaceKey,
+    dataset_content_hash,
+)
+from merge_carlo.validation import EvidenceError, load_validation_evidence, run_validation, write_validation
 
 
 class JsonTyperGroup(typer.core.TyperGroup):
@@ -98,19 +109,35 @@ def _print_version(ctx: typer.Context, parameter: object, value: bool) -> None:
         raise typer.Exit(code=0)
 
 
-class DateOptionError(ValueError):
+class OptionError(ValueError):
     """The message names the option, so every command can print it."""
 
 
 def _date(option: str, value: str) -> datetime:
     """Read an ISO 8601 date and refuse one that UTC cannot hold."""
-    result = datetime.fromisoformat(value)
+    try:
+        result = datetime.fromisoformat(value)
+    except ValueError:
+        raise OptionError(f"{option} is not an ISO 8601 date and time, such as 2026-01-31T09:00:00Z") from None
     if result.tzinfo is not None:
         try:
             result.astimezone(UTC)
         except OverflowError:
-            raise DateOptionError(f"{option} is outside the years 1 to 9999 in UTC; choose another date") from None
+            raise OptionError(f"{option} is outside the years 1 to 9999 in UTC; choose another date") from None
     return result
+
+
+def _reason(error: OSError) -> str:
+    """Return what the operating system says, without the path that the error also holds."""
+    return f" ({error.strerror})" if error.strerror else ""
+
+
+def _mode(path: Path) -> int:
+    """Return the file mode, or 0 if nothing is there. From Python 3.14 on, `Path.is_file` also hides other errors."""
+    try:
+        return path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return 0
 
 
 @app.callback()
@@ -254,24 +281,40 @@ def collect(
         raise typer.Exit(code=2)
     try:
         if workspace.resolve().is_relative_to(out.resolve()):
-            raise ValueError
+            raise OptionError("--workspace must be outside --out, so that the private key is not kept with the dataset")
         if resume:
-            if not out.is_dir() or not (out / "dataset.sqlite").is_file():
-                raise ValueError
-            if any(path.name not in {"dataset.sqlite", "dataset.sqlite-journal"} for path in out.iterdir()):
-                raise ValueError
-        elif out.exists() and (not out.is_dir() or any(out.iterdir())):
-            raise ValueError
+            if not stat.S_ISREG(_mode(out / "dataset.sqlite")):
+                raise OptionError("--resume needs the dataset.sqlite of an earlier collection in --out")
+            others = {path.name for path in out.iterdir()} - {"dataset.sqlite", "dataset.sqlite-journal"}
+            if others:
+                # No advice to move it: an unclosed `dataset.sqlite-wal` holds data of the dataset.
+                raise OptionError(
+                    f"--resume needs an --out that holds only the dataset, but it also holds {quoted(min(others))}"
+                )
+        elif out.exists() and not out.is_dir():
+            raise OptionError("--out must be a directory, not a file")
+        elif out.exists() and any(out.iterdir()):
+            raise OptionError("the --out output directory must be empty or absent unless you use --resume")
         analysis_start, analysis_end = _date("--start", start), _date("--end", end)
-        if analysis_start.tzinfo is None or analysis_end.tzinfo is None or analysis_start >= analysis_end:
-            raise ValueError
+        for option, date in (("--start", analysis_start), ("--end", analysis_end)):
+            if date.tzinfo is None:
+                raise OptionError(f"{option} must be timezone aware, such as 2026-01-31T09:00:00Z")
+        if analysis_start >= analysis_end:
+            raise OptionError("--start must be before --end")
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", api_version):
+            raise OptionError("--api-version must be a date, such as 2022-11-28")
         try:
             attribution = AttributionConfig.from_yaml(attribution_config) if attribution_config else AttributionConfig()
         except ValueError as exc:
             _emit(ctx, f"Cannot collect: {exc}.", 2)
             raise typer.Exit(code=2) from None
+        if not stat.S_ISDIR(_mode(workspace.parent)):
+            raise OptionError("the parent of --workspace must be an existing directory")
         key = WorkspaceKey(workspace) if workspace.exists() else WorkspaceKey.create(workspace)
-        out.mkdir(parents=True, exist_ok=True)
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise StorageError(f"the --out directory could not be created{_reason(exc)}") from None
         discard_empty = False
         try:
             with (
@@ -308,17 +351,17 @@ def collect(
             # A committed incomplete marker or any resumed extraction survives.
             if discard_empty:
                 (out / "dataset.sqlite").unlink()
-    except (CredentialError, DatasetVersionError, DateOptionError) as exc:
-        _emit(ctx, f"Cannot collect: {exc}.", 2)
-        raise typer.Exit(code=2) from None
-    except SourceError as exc:
+    except (SourceError, StorageError) as exc:
         _emit(ctx, f"Cannot collect: {exc}.", 3)
         raise typer.Exit(code=3) from None
-    except OSError:
-        _emit(ctx, "Cannot collect: a local file or directory could not be read or written.", 3)
+    except (CredentialError, OptionError, StoreError) as exc:
+        _emit(ctx, f"Cannot collect: {exc}.", 2)
+        raise typer.Exit(code=2) from None
+    except OSError as exc:
+        _emit(ctx, f"Cannot collect: a local file or directory could not be read or written{_reason(exc)}.", 3)
         raise typer.Exit(code=3) from None
     except ValueError:
-        _emit(ctx, "Cannot collect: invalid input, unavailable repository, or inaccessible dataset/workspace.", 2)
+        _emit(ctx, "Cannot collect: a value in the input or in the stored dataset cannot be used.", 2)
         raise typer.Exit(code=2) from None
     incomplete = describe_incomplete(incomplete_collections(data))
     exit_code = 3 if incomplete else 0
@@ -358,11 +401,15 @@ def inspect(
         raise typer.Exit(code=2) from None
     try:
         inspected = write_inspection(dataset, out, extraction, signals)
-    except (ExtractionError, DatasetVersionError, SignalsError) as exc:
+    except (InspectionError, DatasetVersionError) as exc:
         _emit(ctx, f"Cannot inspect: {exc}.", 2)
         raise typer.Exit(code=2) from None
-    except (InspectionError, OSError):
-        _emit(ctx, "Cannot inspect: invalid or inaccessible dataset/output.", 2)
+    except OutputError as exc:
+        _emit(ctx, f"Cannot inspect: the --out {exc}.", 2)
+        raise typer.Exit(code=2) from None
+    # A dataset that cannot be read is an InspectionError.
+    except OSError as exc:
+        _emit(ctx, f"Cannot inspect: --out could not be written{_reason(exc)}.", 2)
         raise typer.Exit(code=2) from None
     _emit(ctx, f"Dataset inspection: {out / 'report.md'}")
     _emit(ctx, f"Dataset content hash: {inspected['dataset_content_hash']}")
@@ -538,8 +585,18 @@ def validate(
         )
         _emit(ctx, f"Cannot validate: {exc}; {advice}.", 2)
         raise typer.Exit(code=2) from None
-    except (OSError, ValueError):
-        _emit(ctx, "Cannot validate: invalid or inaccessible evidence/output.", 2)
+    except EvidenceError as exc:
+        _emit(ctx, f"Cannot validate: --input: {exc}.", 2)
+        raise typer.Exit(code=2) from None
+    except OutputError as exc:
+        _emit(ctx, f"Cannot validate: the --out {exc}.", 2)
+        raise typer.Exit(code=2) from None
+    except OSError as exc:
+        _emit(ctx, f"Cannot validate: --out could not be written{_reason(exc)}.", 2)
+        raise typer.Exit(code=2) from None
+    except ValueError:
+        # The replay can repeat values of the evidence in its messages.
+        _emit(ctx, "Cannot validate: the evidence in --input holds values that cannot be used.", 2)
         raise typer.Exit(code=2) from None
     exit_code = 4 if result.status == "fail" and strict else 0
     _emit(ctx, f"Validation {result.status}: {out / 'report.md'}", exit_code, err=False)

@@ -4,6 +4,7 @@ import re
 import sqlite3
 from functools import partial
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -812,8 +813,109 @@ def test_a_local_file_error_is_not_blamed_on_github(runner: CliRunner, tmp_path:
     result = runner.invoke(app, [*args, "--out", str(tmp_path / "file/out"), "--workspace", str(tmp_path / "private")])
     assert (result.exit_code, result.output) == (
         3,
-        "Cannot collect: a local file or directory could not be read or written.\n",
+        "Cannot collect: the --out directory could not be created (Not a directory).\n",
     )
+    # A path that cannot be examined is not reported as a missing dataset.
+    args += ["--out", str(tmp_path / ("x" * 300)), "--workspace", str(tmp_path / "private"), "--resume"]
+    result = runner.invoke(app, args)
+    message = "a local file or directory could not be read or written (File name too long)"
+    assert (result.exit_code, result.output) == (3, f"Cannot collect: {message}.\n")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("extra", "stored", "message"),
+    [
+        ([], "keep", "the --out output directory must be empty or absent unless you use --resume"),
+        (
+            ["--workspace", "out/key"],
+            None,
+            "--workspace must be outside --out, so that the private key is not kept with the dataset",
+        ),
+        (["--workspace", "none/key"], None, "the parent of --workspace must be an existing directory"),
+        (["--start", "PRIVATE"], None, "--start is not an ISO 8601 date and time, such as 2026-01-31T09:00:00Z"),
+        (["--start", "2026-01-01"], None, "--start must be timezone aware, such as 2026-01-31T09:00:00Z"),
+        (["--end", "2026-02-01"], None, "--end must be timezone aware, such as 2026-01-31T09:00:00Z"),
+        (["--start", "2026-02-01T00:00:00Z"], None, "--start must be before --end"),
+        (["--api-version", "2022"], None, "--api-version must be a date, such as 2022-11-28"),
+        (["--resume"], None, "--resume needs the dataset.sqlite of an earlier collection in --out"),
+        (
+            ["--resume"],
+            "a\x1b",
+            "--resume needs an --out that holds only the dataset, but it also holds 'a\\x1b'",
+        ),
+        (
+            ["--resume"],
+            "dataset.sqlite",
+            "cannot open projected store: the file is damaged or is not a merge-carlo dataset",
+        ),
+    ],
+)
+def test_collect_names_what_to_correct_and_changes_nothing(
+    runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: list[str],
+    stored: str | None,
+    message: str,
+) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        pytest.fail("started to collect")
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(refuse))
+    monkeypatch.chdir(tmp_path)
+    WorkspaceKey.create(tmp_path / "private")
+    if stored is not None:
+        (tmp_path / "out").mkdir()
+        for name in {stored, "dataset.sqlite"} if "--resume" in extra else {stored}:
+            (tmp_path / "out" / name).write_text("PRIVATE" * 1000)
+    before = {path: path.is_file() and path.read_bytes() for path in tmp_path.rglob("*")}
+    args = ["collect", "--repo", "example/repo", "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+
+    result = runner.invoke(app, [*args, "--out", "out", "--workspace", "private", *extra])
+
+    assert (result.exit_code, result.output) == (2, f"Cannot collect: {message}.\n")
+    assert {path: path.is_file() and path.read_bytes() for path in tmp_path.rglob("*")} == before
+
+
+@pytest.mark.unit
+def test_a_full_disk_is_named_and_keeps_an_extraction_that_can_be_resumed(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = "2026-01-05T00:00:00Z"
+    pulls = [
+        {"id": number, "number": number, "state": "open", "created_at": created, "updated_at": created}
+        for number in range(1, 101)
+    ]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/example/repo":
+            return httpx.Response(200, json={"id": 91})
+        return httpx.Response(200, json=pulls if request.url.path.endswith("/pulls") else [])
+
+    real_connect = sqlite3.connect
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection: sqlite3.Connection = real_connect(*args, **kwargs)
+        # Room for an empty dataset, but not for the pull requests. SQLite reports a full disk in the same way.
+        connection.execute("PRAGMA max_page_count = 25")
+        return connection
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    args = ["collect", "--repo", "example/repo", "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    args += ["--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
+    message = "cannot save projected extraction: the disk is full, or a size limit is reached"
+    dataset = tmp_path / "out" / "dataset.sqlite"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", connect)
+        first = runner.invoke(app, args)
+        assert (first.exit_code, first.output) == (3, f"Cannot collect: {message}.\n")
+        kept = dataset.read_bytes()
+        again = runner.invoke(app, [*args, "--resume"])
+        assert (again.exit_code, again.output, dataset.read_bytes()) == (3, first.output, kept)
+
+    assert runner.invoke(app, [*args, "--resume"]).exit_code == 0
 
 
 @pytest.mark.unit
@@ -845,7 +947,13 @@ def test_collect_can_retry_after_pre_manifest_failure(
         str(tmp_path / "private"),
     ]
     result = runner.invoke(app, args)
+    messages = {
+        "malformed": (3, "Cannot collect: GitHub returned no valid repository ID; try again later.\n"),
+        "invalid_repo": (2, "Cannot collect: invalid repository.\n"),
+    }
     assert result.exit_code != 0
+    if failure in messages:
+        assert (result.exit_code, result.output) == messages[failure]
     assert "PRIVATE" not in result.output
     assert not (tmp_path / "out" / "dataset.sqlite").exists()
     failed = False

@@ -17,6 +17,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, m
 from pydantic.dataclasses import dataclass
 
 from merge_carlo.calibration import DurationDistribution, Unavailable, service_distribution
+from merge_carlo.output import require_empty
 from merge_carlo.reporting import markdown, wilson
 from merge_carlo.simulation.calendars import UTCInterval, time_zone
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
@@ -453,25 +454,32 @@ def replay_content_hashes(
     )
 
 
+class EvidenceError(ValueError):
+    """The evidence file cannot be read or has the wrong form. The message never repeats its content."""
+
+
 def load_validation_input(path: Path) -> ValidationInput:
     """Read one bounded, versioned offline validation input without replaying it."""
-    with path.open("rb") as source:
-        payload = source.read(16 * 1024 * 1024 + 1)
+    try:
+        with path.open("rb") as source:
+            payload = source.read(16 * 1024 * 1024 + 1)
+    except OSError as error:
+        raise EvidenceError(f"validation evidence could not be read ({error.strerror})") from None
     if len(payload) > 16 * 1024 * 1024:
-        raise ValueError("validation evidence exceeds 16 MiB")
+        raise EvidenceError("validation evidence exceeds 16 MiB")
     try:
         data = json.loads(payload)
-    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
-        raise ValueError("invalid validation evidence") from None
+    except (ValueError, RecursionError):
+        raise EvidenceError("invalid validation evidence") from None
     if not isinstance(data, dict):
-        raise ValueError("unsupported validation evidence schema")
+        raise EvidenceError("unsupported validation evidence schema")
     schema_version = data.pop("schema_version", None)
     if type(schema_version) is not int or schema_version != 1:
-        raise ValueError("unsupported validation evidence schema")
+        raise EvidenceError("unsupported validation evidence schema")
     try:
         return TypeAdapter(ValidationInput).validate_json(json.dumps(data), strict=True)
     except ValueError:
-        raise ValueError("invalid validation evidence") from None
+        raise EvidenceError("invalid validation evidence") from None
 
 
 def load_validation_evidence(path: Path) -> HeldOutEvidence:
@@ -1130,8 +1138,7 @@ def render_validation_report(result: ValidationResult) -> str:
 
 def write_validation(result: ValidationResult, out: Path) -> None:
     """Atomically publish the versioned result and deterministic report."""
-    if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
-        raise ValueError("output directory must be empty or absent")
+    require_empty(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
     try:

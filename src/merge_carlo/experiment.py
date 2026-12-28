@@ -471,10 +471,16 @@ def build_experiment(
     calendar_names = set(calendars)
     reviewer_names = {name for name, _ in reviewer_calendars}
     for scenario in scenarios:
-        if set(name for name, _ in scenario.calendars) - calendar_names:
-            raise DeclarationError("scenario calendar override is not declared by execution", "scenarios")
-        if set(name for name, _ in scenario.absences) - reviewer_names:
-            raise DeclarationError("scenario absence reviewer is not declared by execution", "scenarios")
+        for kind, overrides, declared in (
+            ("calendar", scenario.calendars, calendar_names),
+            ("absence reviewer", scenario.absences, reviewer_names),
+        ):
+            for name, _ in overrides:
+                if name not in declared:
+                    raise DeclarationError(
+                        f"scenario {quoted(scenario.name)}: {kind} {quoted(name)} is not declared by execution",
+                        "scenarios",
+                    )
     if assumptions is None:
         distribution = _service_distribution(source.model.parameters)
         sets: tuple[AssumptionSet, ...] = (

@@ -197,7 +197,8 @@ merge-carlo report --results out/validated-experiment \
 
 ### Automation
 
-Exit codes: `0` success, `2` invalid input, `3` source or access failure,
+Exit codes: `0` success, `2` invalid input, `3` source or access failure, or
+a full disk or another local storage failure during `collect`,
 `4` a requested validation gate failed.
 
 Add global `--json` before a command for machine-readable console output:

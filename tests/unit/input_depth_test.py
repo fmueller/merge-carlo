@@ -68,7 +68,7 @@ def test_cli_rejects_parser_depth_without_bundle(tmp_path: Path, kind: str, mach
         source.write_text(deep_json)
     if kind == "validation":
         args = ["validate", "--input", str(source), "--out", str(out)]
-        message = "Cannot validate: invalid or inaccessible evidence/output."
+        message = "Cannot validate: --input: invalid validation evidence."
     else:
         args = [
             "simulate",

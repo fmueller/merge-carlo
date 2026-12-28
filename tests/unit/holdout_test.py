@@ -626,11 +626,11 @@ def test_what_only_simulate_reads_neither_stops_nor_changes_the_preparation(
                 **scenario(),
                 "scenarios": [{"name": "typo", "calendars": [{"name": "weekdays", "timezone": "UTC", "windows": []}]}],
             },
-            "scenario calendar override is not declared by execution",
+            "scenario 'typo': calendar 'weekdays' is not declared by execution",
         ),
         (
             {**scenario(), "scenarios": [{"name": "typo", "absences": [{"reviewer": "other", "absences": [DAY_OFF]}]}]},
-            "scenario absence reviewer is not declared by execution",
+            "scenario 'typo': absence reviewer 'other' is not declared by execution",
         ),
     ],
 )

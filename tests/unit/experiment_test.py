@@ -951,7 +951,7 @@ def test_build_experiment_propagates_execution_and_rejects_undeclared_overrides(
         execution=ExecutionConfig(observation_start=datetime(2026, 9, 8), calendars=(calendar,)),
         scenarios=(ScenarioEntryConfig(name="load", calendars=(calendar_config("other"),)),),
     )
-    with pytest.raises(ValueError, match="scenario calendar override is not declared by execution"):
+    with pytest.raises(ValueError, match="^scenario 'load': calendar 'other' is not declared by execution$"):
         build_experiment(source, undeclared_calendar)
 
     undeclared_reviewer = ScenarioConfig(
@@ -968,7 +968,7 @@ def test_build_experiment_propagates_execution_and_rejects_undeclared_overrides(
             ),
         ),
     )
-    with pytest.raises(ValueError, match="scenario absence reviewer is not declared by execution"):
+    with pytest.raises(ValueError, match="^scenario 'load': absence reviewer 'bob' is not declared by execution$"):
         build_experiment(source, undeclared_reviewer)
 
 

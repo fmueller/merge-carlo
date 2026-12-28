@@ -285,6 +285,33 @@ def test_validate_says_where_a_date_out_of_range_can_be(
         assert "the other interval times" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("changes", "source", "out", "message"),
+    [
+        ({}, "evidence.json", ".", "the --out output directory must be empty or absent, not a file or symlink"),
+        ({}, "evidence.json", "evidence.json/out", "--out could not be written (File exists)"),
+        ({}, "missing.json", "out", "--input: validation evidence could not be read (No such file or directory)"),
+        ({"PRIVATE": 1}, "evidence.json", "out", "--input: invalid validation evidence"),
+        ({"schema_version": 2}, "evidence.json", "out", "--input: unsupported validation evidence schema"),
+        # Only the replay finds this. Its messages can repeat values of the evidence.
+        ({"model": "PRIVATE/Zone"}, "evidence.json", "out", "the evidence in --input holds values that cannot be used"),
+    ],
+)
+def test_validate_tells_its_evidence_from_its_output(
+    runner: CliRunner, tmp_path: Path, changes: dict[str, object], source: str, out: str, message: str
+) -> None:
+    payload = TypeAdapter(ValidationInput).dump_python(replay_input(), mode="json")
+    if "model" in changes:
+        changes = {"model": {**payload["model"], "timezone": changes["model"]}}
+    evidence_file = tmp_path / "evidence.json"
+    evidence_file.write_text(json.dumps({**payload, "schema_version": 1, **changes}), encoding="utf-8")
+
+    result = runner.invoke(app, ["validate", "--input", str(tmp_path / source), "--out", str(tmp_path / out)])
+
+    assert (result.exit_code, result.output) == (2, f"Cannot validate: {message}.\n")
+    assert list(tmp_path.iterdir()) == [evidence_file]
+
+
 def test_replay_first_changes_requested_completion_includes_off_duty_but_not_later_merge() -> None:
     request = replace(
         replay_input(),

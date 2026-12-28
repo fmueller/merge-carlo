@@ -200,6 +200,15 @@ Notable user-facing changes are recorded here using
 - `collect` and the live workflow script say when `GITHUB_TOKEN` holds a space, a line break or
   another character that is not allowed, and how to correct it. The script then exits 2 instead of 3
   and creates nothing. See [access](docs/cohort-collection.md#access).
+- `collect`, `inspect` and `validate` now say what stopped them, such as an `--out` that is not empty, a
+  date without a UTC offset or a file that `--resume` cannot accept, instead of one sentence for every
+  cause.
+- **`collect` now exits 3 instead of 2** when the disk is full, when it has no access to the dataset or
+  another program is using it, when it cannot create the workspace directory, and when GitHub sends an
+  invalid repository ID. You can still continue a stored extraction with `--resume`. See
+  [when the dataset cannot be stored](docs/cohort-collection.md#when-the-dataset-cannot-be-stored).
+- `simulate` and `prepare-validation` name the scenario and the calendar or reviewer that `execution`
+  does not declare.
 - The [live workflow script](docs/live-workflow.md) can continue with `--resume` after an incomplete
   collection and after a finished run. It moves the earlier model and experiment to a `replaced-1`
   directory. It refuses a `default-scenarios.yaml` made for other dates, waits between repositories

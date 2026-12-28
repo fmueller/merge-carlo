@@ -26,6 +26,7 @@ from merge_carlo.completeness import (
     refused_access,
     stop_summary,
 )
+from merge_carlo.output import require_empty
 from merge_carlo.quality import QualitySignals, quality_summary, render_quality
 from merge_carlo.store import (
     DELIVERY_KINDS,
@@ -57,15 +58,11 @@ from merge_carlo.store import (
 
 
 class InspectionError(ValueError):
-    """Static dataset or output diagnostic that never includes stored content."""
+    """Static dataset diagnostic that never includes stored content."""
 
 
 class ExtractionError(InspectionError):
     """The dataset is readable, but the requested extraction is not a single one in it."""
-
-
-class SignalsError(InspectionError):
-    """The quality signals do not belong to the dataset."""
 
 
 _FAMILIES = ("pull_requests", "reviews", "lifecycle_events", "ci_observations", "derived_features")
@@ -436,7 +433,7 @@ def inspect_dataset(
     data = read_dataset(path, extraction, content_hash=True)
     manifest = cast(dict[str, object], data["manifest"])
     if signals and signals.repository_id != manifest["repository_id"]:
-        raise SignalsError("repository_id of the quality signals is not that of the dataset")
+        raise InspectionError("repository_id of the quality signals is not that of the dataset")
     pulls = _records(data, "pull_requests")
     features = _records(data, "derived_features")
     statuses = _records(data, "collection_status")
@@ -712,8 +709,7 @@ def write_inspection(
     dataset: Path, out: Path, extraction: UUID | None = None, signals: QualitySignals | None = None
 ) -> dict[str, object]:
     """Stage both report forms, publish them together into an empty destination and return the machine report."""
-    if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
-        raise InspectionError("output must be an empty directory or absent")
+    require_empty(out)
     report = inspect_dataset(dataset, extraction, signals)
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))

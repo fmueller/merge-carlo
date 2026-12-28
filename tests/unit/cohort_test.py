@@ -337,7 +337,7 @@ def test_invalid_repository_identity_is_static(tmp_path: Path) -> None:
         ) as transport,
         ProjectedStore(tmp_path / "data.sqlite", WorkspaceKey.create(tmp_path / "key")) as store,
     ):
-        with pytest.raises(StoreError, match="invalid collection input") as error:
+        with pytest.raises(StoreError, match="^GitHub returned no valid repository ID; try again later$") as error:
             collect_cohort(transport, store, "example/repo", START, END)
         assert "PRIVATE" not in str(error.value)
 
@@ -396,7 +396,8 @@ def test_resume_rejects_incompatible_identity(tmp_path: Path, change: str) -> No
             collect_cohort(transport, store, "example/repo", START, END, clock=lambda: NOW)
         repository_id = 92 if change == "repository" else 91
         transport.api_version = "2026-03-10" if change == "version" else "2022-11-28"
-        with pytest.raises(StoreError, match="resume"):
+        message = "existing" if change in {"missing", "no_resume"} else "^resume needs the repository, "
+        with pytest.raises(StoreError, match=message):
             collect_cohort(
                 transport,
                 store,

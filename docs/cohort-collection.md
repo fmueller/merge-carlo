@@ -98,11 +98,28 @@ deletions can still prevent reconstructing an exact historical repository state.
 `--max-payload-bytes` configure the bounded transport. Budgets apply per
 collection (payload bytes per page), not to the whole extraction. A limit or
 failed child collection cannot become empty complete history. Exit codes are
-0 for complete core collections, 3 for incomplete core data or a source or access
-failure, and 2 for invalid input. Missing [CI checks](#ci-checks), [merge queue
+0 for complete core collections, 3 for incomplete core data, a source or access
+failure or a [local storage failure](#when-the-dataset-cannot-be-stored), and 2 for invalid input. Missing [CI checks](#ci-checks), [merge queue
 history](#merge-queue-history) and [delivery history](#delivery-history) do not change the code.
 If GitHub refuses the repository itself, `collect` exits 3, stores nothing, and says whether the
 token was rejected, access was denied, or the repository was [not found](#access).
+
+### When the dataset cannot be stored
+
+If the disk is full, a file or directory cannot be created, read or written, or another program is using the
+dataset, `collect` says so and exits 3. It exits 2 for a damaged dataset, a wrong option, or an existing
+workspace directory whose key is missing, damaged or not private to you. The directory needs mode 700 and
+its `actor.key` mode 600.
+
+A save that fails changes nothing that is already stored. A first run stores an extraction without pull
+requests before it requests them. With `--ci-checks`, `--merge-queue` or `--delivery-history`, `collect` saves
+twice if the dataset has none of this optional data yet, so new core data can already be stored. Correct the
+cause, then repeat the command with `--resume`.
+
+If a first run stops before it stored anything, there is nothing to resume. Delete `dataset.sqlite` in `--out`
+if its size is 0 bytes. Delete the workspace directory only if it is empty or holds nothing but an `actor.key`
+of 0 bytes, and never because of the message alone: a lost key cannot be restored. Then repeat the command
+without `--resume`.
 
 ## Access
 

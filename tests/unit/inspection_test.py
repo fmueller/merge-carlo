@@ -231,9 +231,24 @@ def test_inspect_rejects_unvalidated_content_without_publishing(
     result = runner.invoke(app, ["inspect", "--dataset", str(dataset), "--out", str(out)])
 
     assert result.exit_code == 2
-    assert result.output == "Cannot inspect: invalid or inaccessible dataset/output.\n"
+    assert result.output == "Cannot inspect: cannot read projected dataset.\n"
     assert "PRIVATE" not in result.output
     assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("out", "message"),
+    [
+        (".", "the --out output directory must be empty or absent, not a file or symlink"),
+        ("dataset.sqlite/out", "--out could not be written (File exists)"),
+    ],
+)
+def test_inspect_names_an_output_it_cannot_use(runner: CliRunner, tmp_path: Path, out: str, message: str) -> None:
+    dataset = _dataset(tmp_path)
+    before = dataset.read_bytes()
+    result = runner.invoke(app, ["inspect", "--dataset", str(dataset), "--out", str(tmp_path / out)])
+    assert (result.exit_code, result.output) == (2, f"Cannot inspect: {message}.\n")
+    assert dataset.read_bytes() == before
 
 
 def test_inspect_reads_one_snapshot_during_replacement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

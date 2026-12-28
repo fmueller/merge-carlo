@@ -35,11 +35,38 @@ from pydantic import (
 
 
 class StoreError(ValueError):
-    """Static diagnostics, never raw input or underlying database errors."""
+    """Diagnostics without raw input or the text of database errors."""
 
 
 class DatasetVersionError(StoreError):
     """Another version wrote the file in a form this one cannot read. The message says what to do."""
+
+
+class StorageError(StoreError):
+    """The local file system or another program stopped the store, whatever the dataset holds."""
+
+
+# By SQLite's primary result code. The text of SQLite can quote the file, so it is never used.
+_LOCAL_CAUSES = {
+    sqlite3.SQLITE_FULL: "the disk is full, or a size limit is reached",
+    sqlite3.SQLITE_BUSY: "another program is using the dataset",
+    sqlite3.SQLITE_READONLY: "the dataset or its directory cannot be written",
+    **dict.fromkeys(
+        (sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM),
+        "a local file or directory could not be read or written",
+    ),
+}
+
+
+def _database_error(message: str, error: sqlite3.Error) -> StoreError:
+    """Add a cause to the message only if SQLite tells it apart."""
+    # Errors of the Python module itself have no code.
+    code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+    if cause := _LOCAL_CAUSES.get(code):
+        return StorageError(f"{message}: {cause}")
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return StoreError(f"{message}: the file is damaged or is not a merge-carlo dataset")
+    return StoreError(message)
 
 
 class WorkspaceKey:
@@ -58,8 +85,8 @@ class WorkspaceKey:
                 stream.write(secrets.token_bytes(32))
                 stream.flush()
                 os.fsync(stream.fileno())
-        except OSError:
-            raise StoreError("cannot create private workspace") from None
+        except OSError as error:
+            raise StorageError(f"cannot create private workspace ({error.strerror})") from None
         return cls(directory)
 
     def __init__(self, directory: Path) -> None:
@@ -647,15 +674,15 @@ class ProjectedStore:
                 uri=existing_only,
                 isolation_level=None,
             )
-        except sqlite3.Error:
-            raise StoreError("cannot open projected store") from None
+        except sqlite3.Error as error:
+            raise _database_error("cannot open projected store", error) from None
         try:
             self._db.execute("PRAGMA foreign_keys = ON")
             self._db.execute("BEGIN IMMEDIATE")
             self._db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)")
             versions = self._db.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
             if existing_only and not versions:
-                raise StoreError("existing projected store required")
+                raise StoreError("the file holds no merge-carlo dataset")
             # Now, not after a collection.
             refuse_other_versions(self._db, versions)
             if versions and versions not in SUPPORTED_VERSIONS:
@@ -673,7 +700,7 @@ class ProjectedStore:
         except BaseException as error:
             self._db.close()
             if isinstance(error, sqlite3.Error):
-                raise StoreError("cannot open projected store") from None
+                raise _database_error("cannot open projected store", error) from None
             raise
 
     @property
@@ -780,7 +807,9 @@ class ProjectedStore:
                 values = (*key, status, reason)
                 self._db.execute(f"INSERT INTO collection_status VALUES ({', '.join('?' * len(values))})", values)
             self._db.execute("COMMIT")
-        except (sqlite3.Error, StoreError):
+        except sqlite3.Error as error:
+            raise _database_error("cannot save projected extraction", error) from None
+        except StoreError:
             raise StoreError("cannot save projected extraction") from None
         finally:
             if self._db.in_transaction:
@@ -793,8 +822,8 @@ class ProjectedStore:
             result = export_extraction(self._db, extraction_id)
             self._db.execute("COMMIT")
             return result
-        except sqlite3.Error:
-            raise StoreError("cannot export projected extraction") from None
+        except sqlite3.Error as error:
+            raise _database_error("cannot export projected extraction", error) from None
         finally:
             if self._db.in_transaction:
                 self._db.execute("ROLLBACK")
@@ -808,7 +837,9 @@ class ProjectedStore:
             return [
                 Manifest.model_validate_json(row[0]) for row in self._db.execute("SELECT manifest FROM extractions")
             ]
-        except (sqlite3.Error, ValidationError):
+        except sqlite3.Error as error:
+            raise _database_error("cannot read extraction manifest", error) from None
+        except ValidationError:
             raise StoreError("cannot read extraction manifest") from None
 
     def historical(self, extraction_id: UUID, cutoff: datetime) -> dict[str, list[dict[str, object]]]:

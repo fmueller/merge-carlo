@@ -20,6 +20,7 @@ from merge_carlo.store import (
     DatasetVersionError,
     Manifest,
     ProjectedStore,
+    StorageError,
     StoreError,
     WorkspaceKey,
     _CIRecord,
@@ -336,6 +337,40 @@ def test_open_failure_has_static_error(tmp_path: Path, key: WorkspaceKey) -> Non
         ProjectedStore(tmp_path / "missing" / "TOKEN_SECRET", key)
 
 
+@pytest.mark.parametrize(
+    ("code", "kind", "cause"),
+    [
+        (sqlite3.SQLITE_BUSY_SNAPSHOT, StorageError, ": another program is using the dataset"),
+        (sqlite3.SQLITE_READONLY_DIRECTORY, StorageError, ": the dataset or its directory cannot be written"),
+        (sqlite3.SQLITE_IOERR_WRITE, StorageError, ": a local file or directory could not be read or written"),
+        (sqlite3.SQLITE_CANTOPEN, StorageError, ": a local file or directory could not be read or written"),
+        (sqlite3.SQLITE_PERM, StorageError, ": a local file or directory could not be read or written"),
+        (sqlite3.SQLITE_CORRUPT, StoreError, ": the file is damaged or is not a merge-carlo dataset"),
+        (sqlite3.SQLITE_ERROR, StoreError, ""),
+        (None, StoreError, ""),
+    ],
+)
+def test_a_database_failure_is_local_only_if_sqlite_says_so(
+    tmp_path: Path,
+    key: WorkspaceKey,
+    monkeypatch: pytest.MonkeyPatch,
+    code: int | None,
+    kind: type[StoreError],
+    cause: str,
+) -> None:
+    failure = sqlite3.OperationalError("TOKEN_SECRET")
+    if code is not None:
+        failure.sqlite_errorcode = code
+
+    def connect(*args: object, **kwargs: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    with pytest.raises(StoreError) as error:
+        ProjectedStore(tmp_path / "store.sqlite", key)
+    assert (type(error.value), str(error.value)) == (kind, f"cannot open projected store{cause}")
+
+
 def test_parallel_initialization_and_writes(tmp_path: Path, key: WorkspaceKey) -> None:
     path = tmp_path / "store.sqlite"
 
@@ -392,7 +427,7 @@ def test_invalid_key_length(tmp_path: Path, key: WorkspaceKey, size: int) -> Non
 
 
 def test_key_create_never_overwrites_and_rejects_symlinks(tmp_path: Path, key: WorkspaceKey) -> None:
-    with pytest.raises(StoreError, match="^cannot create private workspace$"):
+    with pytest.raises(StorageError, match=r"^cannot create private workspace \(File exists\)$"):
         WorkspaceKey.create(tmp_path / "private")
     assert WorkspaceKey(tmp_path / "private").actor(42) == key.actor(42)
     (tmp_path / "linked").symlink_to(tmp_path / "private", target_is_directory=True)

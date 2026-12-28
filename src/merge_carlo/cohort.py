@@ -670,7 +670,9 @@ def collect_cohort(
             analysis_end=analysis_end,
             retrieved_at=clock(),
         )
-    except ValidationError:
+    except ValidationError as error:
+        if any(item["loc"] == ("repository_id",) for item in error.errors()):
+            raise SourceError("GitHub returned no valid repository ID; try again later") from None
         raise StoreError("invalid collection input") from None
     existing = store.manifests()
     if resume:
@@ -683,7 +685,7 @@ def collect_cohort(
             manifest.analysis_end,
             manifest.api_version,
         ):
-            raise StoreError("resume identity mismatch")
+            raise StoreError("resume needs the repository, start, end and API version of the stored extraction")
         manifest = manifest.model_copy(update={"id": prior.id})
     elif existing:
         raise StoreError("existing extraction requires resume")

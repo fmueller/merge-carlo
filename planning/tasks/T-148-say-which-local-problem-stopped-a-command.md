@@ -1,11 +1,11 @@
 ---
 id: T-148-say-which-local-problem-stopped-a-command
 title: Say which local problem stopped a command
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#goals
 dependencies: []
-updated_at: "2026-12-28T04:50:02Z"
+updated_at: "2026-12-28T11:41:51Z"
 ---
 
 # T-148-say-which-local-problem-stopped-a-command Say which local problem stopped a command
@@ -38,3 +38,7 @@ Some refusals do not say what to correct:
 ## Implementation Notes
 
 - Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `ab8fc9f`, and reproduced by the outer loop.
+- SQLite reports a full disk as `sqlite3.OperationalError`, which the store turned into a plain `StoreError`. It now tells local storage failures apart by SQLite's result code.
+- `collect` exits 3 instead of 2 for local storage failures of the dataset, for a workspace directory that it cannot create, and for an invalid repository ID from GitHub. `docs/cohort-collection.md` keeps 2 for invalid input, and other local file errors already exited 3.
+- T-153 covers the files that a first run leaves if it stops before it stored anything. T-154 covers damaged datasets that end in a traceback.
+- 2026-12-28T11:41:51Z: verification pass
