@@ -57,6 +57,7 @@ dependencies:
     - T-135-stop-a-collection-that-github-keeps-refusing
     - T-136-keep-rate-limit-wait-between-repositories
     - T-137-keep-tests-off-the-network
+    - T-138-say-how-to-continue-an-unreturned-repository
 updated_at: "2026-12-23T20:29:44Z"
 ---
 
