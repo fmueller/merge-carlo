@@ -22,6 +22,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticKnownError
 
 from merge_carlo.calibration import Basis, DurationDistribution, LognormalDuration, service_distribution
 from merge_carlo.quality import QualitySignals, dated
@@ -289,6 +290,13 @@ class ReviewerConfig(_ConfigModel):
     calendar: _Name
 
 
+def _plain_number(value: object) -> object:
+    """Unlike a strict whole number, let 1.0 pass, which the exported schema accepts."""
+    if type(value) not in (int, float):
+        raise PydanticKnownError("int_type")
+    return value
+
+
 class ExecutionConfig(_ConfigModel):
     """Persisted run inputs needed to reproduce a calibrated experiment."""
 
@@ -297,7 +305,9 @@ class ExecutionConfig(_ConfigModel):
     warmup_days: int = Field(default=7, strict=True, ge=0, le=MAX_HORIZON_DAYS)
     root_seed: int = Field(default=42, strict=True, ge=0)
     replications: int = Field(default=200, strict=True, ge=1, le=_MAX_REPLICATIONS)
-    trace_replications: tuple[int, ...] = Field(fail_fast=True, default=(), max_length=_MAX_TRACE_REPLICATIONS)
+    trace_replications: tuple[Annotated[int, BeforeValidator(_plain_number)], ...] = Field(
+        fail_fast=True, default=(), max_length=_MAX_TRACE_REPLICATIONS
+    )
     fixed_horizon_seconds: float = Field(default=86_400, strict=True, gt=0, le=31_536_000, allow_inf_nan=False)
     backlog_threshold: int = Field(default=0, strict=True, ge=0, le=1_000_000_000)
     calendars: tuple[CalendarConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_CALENDARS)

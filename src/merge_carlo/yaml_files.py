@@ -229,7 +229,7 @@ def _location(kind: str, parts: tuple[int | str, ...]) -> str:
 
 def _number_as_text(kind: str, value: object) -> str | None:
     """Return how to write a number that YAML read as text, such as 1e2 or a quoted one."""
-    if kind not in ("float_type", "int_type", "int_parsing") or not isinstance(value, str):
+    if kind not in ("float_type", "int_type") or not isinstance(value, str):
         return None
     if kind != "float_type":
         with suppress(ValueError):

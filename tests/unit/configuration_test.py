@@ -277,9 +277,7 @@ def test_no_field_reads_yes_or_a_quoted_number_as_a_number(tmp_path: Path) -> No
                         accepted.add((name, field))
     assert numeric > 60
     # The loaders check schema_version themselves.
-    assert {(name, field) for name, field in accepted if field != "schema_version"} == {
-        ("ExecutionConfig", "trace_replications")  # known gap; a strict item would also refuse 1.0
-    }
+    assert {(name, field) for name, field in accepted if field != "schema_version"} == set()
 
 
 def test_fractions_and_the_fixed_horizon_take_only_plain_numbers(tmp_path: Path) -> None:
@@ -308,6 +306,31 @@ scenarios:
         path.write_text(text.replace("eligible_fraction: 1", f"eligible_fraction: {value}"), encoding="utf-8")
         bypass = load_scenario_config(path).scenarios[0].bypass
         assert bypass is not None and (bypass.eligible_fraction, bypass.audit_fraction) == (expected, 0)
+
+
+def test_trace_replications_take_only_plain_whole_numbers(tmp_path: Path) -> None:
+    path = tmp_path / "scenarios.yaml"
+    for value, expected in (
+        ("[0, 1]", (0, 1)),
+        ("[1.0, 0.0]", (1, 0)),  # valid in the schema and in 0.1.1
+        ("[0, yes]", "execution.trace_replications.1: Input should be a valid integer"),
+        ("[no]", "execution.trace_replications.0: Input should be a valid integer"),
+        ("['1']", "execution.trace_replications.0: write 1 without quotes; YAML reads 1 as text"),
+        ("[1.5]", "execution.trace_replications.0: Input should be a valid integer, got a number with a fractional"),
+        ("[-1]", "execution: Value error, trace replication indexes must be within the execution"),
+        ("[2.0]", "execution: Value error, trace replication indexes must be within the execution"),
+        (str([0] * 1_001), "execution.trace_replications: Tuple should have at most 1000 items"),
+    ):
+        path.write_text(
+            f"schema_version: 1\nexecution: {{replications: 2, trace_replications: {value}}}\nscenarios: []\n",
+            encoding="utf-8",
+        )
+        if isinstance(expected, str):
+            with pytest.raises(ValueError, match=re.escape(f"{path.name}: {expected}")):
+                load_scenario_config(path)
+        else:
+            execution = load_scenario_config(path).execution
+            assert execution is not None and execution.trace_replications == expected
 
 
 def test_scenario_rejects_unbounded_additive_demand(tmp_path: Path) -> None:

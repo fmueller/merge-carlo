@@ -120,7 +120,7 @@ Notable user-facing changes are recorded here using
     exported schema already required. In a scenario file, this now also holds for `eligible_fraction`
     and `audit_fraction` in `bypass`, `fraction` with `replacement_ai`, and `fixed_horizon_seconds`. Before,
     `eligible_fraction: yes` meant `1`, so every pull request skipped review unless it was audited. Write
-    `1` if you meant that.
+    `1` if you meant that. The same holds for `trace_replications`: write `[1]`, not `[yes]` or `["1"]`.
   - Effort that overflows with its multiplier, or more than 100,000 empirical values: write smaller
     values or a shorter list. `calibrate` refuses these too.
   - `max_review_visits` or `max_verification_attempts` above 10,000: write `10000`.

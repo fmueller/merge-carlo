@@ -1,11 +1,11 @@
 ---
 id: T-152-accept-only-plain-numbers-for-trace-replications
 title: Accept only plain numbers for trace replications
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#integration-gates
 dependencies: []
-updated_at: "2026-12-28T09:27:56Z"
+updated_at: "2026-12-28T13:22:01Z"
 ---
 
 # T-152-accept-only-plain-numbers-for-trace-replications Accept only plain numbers for trace replications
@@ -34,3 +34,4 @@ T-147 closed this fault for the other four numbers that had it, by adding `stric
 ## Implementation Notes
 
 - Found while implementing T-147 on 2026-12-28, by comparing all 72 numeric places of the three exported schemas with the loader.
+- 2026-12-28T13:22:01Z: verification pass
