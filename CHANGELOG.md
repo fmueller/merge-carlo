@@ -117,7 +117,10 @@ Notable user-facing changes are recorded here using
   - Two `<<` in one block: write one list, as in `<<: [*first, *second]`. If several blocks in
     it set the same key, the first one wins with every supported PyYAML version.
   - A quoted number, `yes` or `1e3` as a number in an assumption file: write the plain number, as the
-    exported schema already required.
+    exported schema already required. In a scenario file, this now also holds for `eligible_fraction`
+    and `audit_fraction` in `bypass`, `fraction` with `replacement_ai`, and `fixed_horizon_seconds`. Before,
+    `eligible_fraction: yes` meant `1`, so every pull request skipped review unless it was audited. Write
+    `1` if you meant that.
   - Effort that overflows with its multiplier, or more than 100,000 empirical values: write smaller
     values or a shorter list. `calibrate` refuses these too.
   - `max_review_visits` or `max_verification_attempts` above 10,000: write `10000`.

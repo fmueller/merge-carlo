@@ -1,11 +1,11 @@
 ---
 id: T-147-accept-only-plain-numbers-for-bypass
 title: Accept only plain numbers for bypass fractions
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#integration-gates
 dependencies: []
-updated_at: "2026-12-28T04:50:02Z"
+updated_at: "2026-12-28T09:42:55Z"
 ---
 
 # T-147-accept-only-plain-numbers-for-bypass Accept only plain numbers for bypass fractions
@@ -32,3 +32,6 @@ updated_at: "2026-12-28T04:50:02Z"
 ## Implementation Notes
 
 - Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `ab8fc9f`, and reproduced by the outer loop.
+- Compared all 72 numeric places of the three exported schemas with the loader. Beside the two bypass fractions, `fraction` of `replacement_ai` and `fixed_horizon_seconds` had the fault and are fixed too.
+- `trace_replications` still accepts `yes` and quoted numbers. The same change would also refuse `1.0`, which 0.1.1 and the schema accept, so T-152 covers it.
+- 2026-12-28T09:42:55Z: verification pass

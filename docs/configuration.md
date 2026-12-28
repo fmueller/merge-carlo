@@ -35,6 +35,7 @@ file, the key or line, and the problem. These rules catch mistakes that plain YA
   Some other YAML tools let the last one win. A key beside `<<` avoids the question.
 - **Leave a section out if you do not use it.** An empty `merge_queue:`, `integration:`, `pipeline:`
   or `friction:` is rejected, and so is an empty `retries:` or `conflicts:` in `friction`.
+- **Write numbers without quotes**, and write `1` or `0` instead of `yes` or `no`.
 - **Write an exponent with a point and a sign**, as in `1.0e+2`. YAML reads `1e2` as text.
 - **Quote local times**, as in `"15:00:00"`. YAML reads `15:00` as a number. Pipeline times have at
   most six decimals. Duty windows accept more, as version 0.1.1 did, but ignore the rest.

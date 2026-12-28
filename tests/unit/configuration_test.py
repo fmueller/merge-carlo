@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
 
+from merge_carlo import calibration, configuration, quality
 from merge_carlo.calibration import EmpiricalDuration
 from merge_carlo.configuration import (
     AssumptionConfig,
@@ -257,6 +258,56 @@ def test_an_invalid_list_that_aliases_repeat_is_reported_once() -> None:
         with pytest.raises(ValidationError) as caught:
             model.model_validate(document)
         assert caught.value.error_count() == 3  # of the first entry, and that each list it is in is then too short
+
+
+def test_no_field_reads_yes_or_a_quoted_number_as_a_number(tmp_path: Path) -> None:
+    export_schemas(tmp_path / "schemas")
+    models = vars(calibration) | vars(quality) | vars(configuration)
+    accepted, numeric = set(), 0
+    for path in (tmp_path / "schemas").iterdir():
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        for name, definition in (schema["$defs"] | {schema["title"]: schema}).items():
+            for field, declared in definition.get("properties", {}).items():
+                is_number = re.search(r'"type": "(number|integer)"', json.dumps(declared)) is not None
+                numeric += is_number
+                for value in (True, [True], *(("1", ["1"]) if is_number else ())):
+                    with pytest.raises(ValidationError) as caught:
+                        models[name].model_validate({field: value, "unknown": 1})
+                    if not any(error["loc"][0] == field for error in caught.value.errors()):
+                        accepted.add((name, field))
+    assert numeric > 60
+    # The loaders check schema_version themselves.
+    assert {(name, field) for name, field in accepted if field != "schema_version"} == {
+        ("ExecutionConfig", "trace_replications")  # known gap; a strict item would also refuse 1.0
+    }
+
+
+def test_fractions_and_the_fixed_horizon_take_only_plain_numbers(tmp_path: Path) -> None:
+    path = tmp_path / "scenarios.yaml"
+    text = """schema_version: 1
+execution: {fixed_horizon_seconds: 1}
+scenarios:
+  - {name: a, bypass: {eligible_fraction: 1, audit_fraction: 0}, demand: {kind: replacement_ai, fraction: 0.25}}
+"""
+    for written, field in (
+        ("eligible_fraction: 1", "scenarios.0.bypass.eligible_fraction"),
+        ("audit_fraction: 0", "scenarios.0.bypass.audit_fraction"),
+        (" fraction: 0.25", "scenarios.0.demand.fraction"),
+        ("fixed_horizon_seconds: 1", "execution.fixed_horizon_seconds"),
+    ):
+        key = written.split(":")[0]
+        for value, cause in (
+            ("yes", "Input should be a valid number"),
+            ("'0.5'", "write 0.5 without quotes; YAML reads 0.5 as text"),
+        ):
+            path.write_text(text.replace(written, f"{key}: {value}"), encoding="utf-8")
+            with pytest.raises(ValueError, match=re.escape(f"{path.name}: {field}: {cause}")):
+                load_scenario_config(path)
+
+    for value, expected in (("0", 0), ("1", 1), ("1.0", 1), ("0.5", 0.5), ("null", None)):
+        path.write_text(text.replace("eligible_fraction: 1", f"eligible_fraction: {value}"), encoding="utf-8")
+        bypass = load_scenario_config(path).scenarios[0].bypass
+        assert bypass is not None and (bypass.eligible_fraction, bypass.audit_fraction) == (expected, 0)
 
 
 def test_scenario_rejects_unbounded_additive_demand(tmp_path: Path) -> None:

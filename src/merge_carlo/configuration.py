@@ -202,7 +202,7 @@ class AdditiveDemandConfig(_ConfigModel):
 
 class ReplacementDemandConfig(_ConfigModel):
     kind: Literal["replacement_ai"]
-    fraction: float = Field(ge=0, le=1, allow_inf_nan=False)
+    fraction: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
 
 
 type DemandConfig = Annotated[AdditiveDemandConfig | ReplacementDemandConfig, Field(discriminator="kind")]
@@ -298,7 +298,7 @@ class ExecutionConfig(_ConfigModel):
     root_seed: int = Field(default=42, strict=True, ge=0)
     replications: int = Field(default=200, strict=True, ge=1, le=_MAX_REPLICATIONS)
     trace_replications: tuple[int, ...] = Field(fail_fast=True, default=(), max_length=_MAX_TRACE_REPLICATIONS)
-    fixed_horizon_seconds: float = Field(default=86_400, gt=0, le=31_536_000, allow_inf_nan=False)
+    fixed_horizon_seconds: float = Field(default=86_400, strict=True, gt=0, le=31_536_000, allow_inf_nan=False)
     backlog_threshold: int = Field(default=0, strict=True, ge=0, le=1_000_000_000)
     calendars: tuple[CalendarConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_CALENDARS)
     reviewers: tuple[ReviewerConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_REVIEWERS)
@@ -321,8 +321,8 @@ class ExecutionConfig(_ConfigModel):
 
 
 class ReviewBypassConfig(_ConfigModel):
-    eligible_fraction: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
-    audit_fraction: float = Field(ge=0, le=1, allow_inf_nan=False)
+    eligible_fraction: float | None = Field(default=None, strict=True, ge=0, le=1, allow_inf_nan=False)
+    audit_fraction: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
 
 
 def _listed(value: object, info: ValidationInfo) -> object:
