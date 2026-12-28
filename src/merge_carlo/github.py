@@ -214,6 +214,11 @@ class GitHubTransport:
         with self._lock, _private_diagnostics():
             self._transport.close()
 
+    def reset_refusals(self) -> None:
+        """Start the counts of refused collections again. The wait that GitHub asked for stays."""
+        with self._lock:
+            self._refused = dict.fromkeys(self._refused, 0)
+
     def _delay(self, headers: httpx.Headers, fallback: float) -> float:
         delays: list[float] = []
         retry = headers.get("retry-after")
@@ -272,7 +277,7 @@ class GitHubTransport:
 
         After three REST collections in a row that a rate limit ended, this transport sends nothing
         more: every later collection and query is unavailable with `rate_limit_stop`. Three such
-        queries stop only later queries.
+        queries stop only later queries. `reset_refusals` ends the stop.
         """
         with self._lock, _private_diagnostics():
             return self._collect(path, etag, last_modified, single, records_key, stamp)
@@ -373,6 +378,9 @@ class GitHubTransport:
                 try:
                     response.request = request
                     status = response.status_code
+                    if _names_limit(response.headers):
+                        # Also for an answer that ends the collection without a retry, such as a 404.
+                        self._ready_at = self._clock() + self._delay(response.headers, 0)
                     if 300 <= status < 400 and status != 304:
                         if query:
                             return failed("unsafe_url")
@@ -449,8 +457,6 @@ class GitHubTransport:
                     pages += 1
                     if len(data) > room:
                         return failed("record_limit", partial=True)
-                    if response.headers.get("x-ratelimit-remaining") == "0":
-                        self._ready_at = self._clock() + self._delay(response.headers, 0)
                     next_page = cursor if query else response.links.get("next", {}).get("url")
                     if not next_page:
                         etag = response.headers.get("etag") if pages == 1 else None

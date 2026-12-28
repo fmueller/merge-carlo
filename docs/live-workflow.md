@@ -77,9 +77,25 @@ Neither step establishes intervention validity.
 
 If GitHub keeps refusing because of a rate limit, the collection of that repository [stops
 early](cohort-collection.md#when-github-keeps-refusing). The script prints how many parts were left
-out and goes on with the next repository, whose first request shows if the limit has ended. If it has
-not, that repository stops after this one request and its retries. `--resume` collects all named
-repositories again, but cannot continue one that GitHub never returned.
+out and goes on with the next repository. The limit belongs to your token, so the script first waits
+until the time that GitHub named in its last answer, or a minute if it named none. Calibration and
+simulation in between count toward this wait. The first request then shows if the limit has ended. If
+it has not, that repository stops after this one request and its retries.
+
+For each wait of 10 seconds or more, the script prints a line with the time in UTC when it goes on:
+
+```text
+Waiting until 14:32:10 UTC, because GitHub asked for a pause
+```
+
+**If GitHub asks for more than an hour, the script does not wait.** It sends nothing for the remaining
+repositories while more than an hour is left. The summary lists each of them as blocked in the
+collection stage, because GitHub asked for a wait of more than an hour. A wait without an end, such
+as `Retry-After: inf`, counts as one too and lasts for the rest of the run.
+
+`--resume` collects all named repositories again, but cannot continue one that GitHub never returned.
+This includes a repository for which nothing was sent in its first run. After the wait, start it with a
+new `--out`.
 
 ## What `--resume` replaces
 

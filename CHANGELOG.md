@@ -236,6 +236,11 @@ Notable user-facing changes are recorded here using
 
 ### Fixed
 
+- The live workflow script no longer sends a request for the next repository while GitHub still wants a
+  pause. It waits for the rest of the time and prints until when. If GitHub asks for more than an hour, the
+  remaining repositories are not requested and the summary says why. `collect` now also keeps a pause that
+  GitHub names in an answer other than a refusal, such as a `404`. See
+  [the live workflow](docs/live-workflow.md).
 - Calibrating a dataset collected after the training cutoff now uses its dated
   history from before the cutoff instead of finding no pull requests, and states
   this in its outputs. It fails without writing a model when none of its pull

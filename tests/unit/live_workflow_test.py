@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shlex
 import shutil
+import sys
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -78,17 +81,6 @@ def _projected_data(status: str = "complete") -> dict[str, object]:
     }
 
 
-class _FakeTransport:
-    def __init__(self, **_: Any) -> None:
-        pass
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        pass
-
-
 class _FakeStore:
     data: dict[str, object] = _projected_data()
     manifest = _manifest()
@@ -124,7 +116,6 @@ def _options(tmp_path: Path) -> workflow.RunnerOptions:
 def _patch_common(monkeypatch: pytest.MonkeyPatch, data: dict[str, object], tmp_path: Path) -> None:
     _FakeStore.data = data
     _FakeStore.manifest = _manifest()
-    monkeypatch.setattr(workflow, "GitHubTransport", _FakeTransport)
     monkeypatch.setattr(workflow, "ProjectedStore", _FakeStore)
     monkeypatch.setattr(workflow, "collect_cohort", lambda *_args, **_kwargs: _FakeStore.manifest)
 
@@ -164,7 +155,7 @@ def test_complete_collection_reaches_simulation_and_writes_safe_artifacts(
     _patch_common(monkeypatch, _projected_data(), tmp_path)
     key = WorkspaceKey.create(tmp_path / "private")
 
-    result = workflow._run_repository("example/repo", options, key)
+    result = workflow._run_repository("example/repo", options, key, GitHubTransport())
 
     assert result.status == "simulated"
     assert result.report is not None and result.report.is_file()
@@ -227,7 +218,9 @@ def test_runner_calibrates_a_late_collection_like_the_python_api(
         }
     )
 
-    result = workflow._run_repository("example/repo", options, WorkspaceKey.create(tmp_path / "private"))
+    result = workflow._run_repository(
+        "example/repo", options, WorkspaceKey.create(tmp_path / "private"), GitHubTransport()
+    )
 
     if message is None:
         calibrate(value, tmp_path / "api")
@@ -259,7 +252,7 @@ def test_partial_collection_blocks_calibration_without_fabricating_a_model(
     monkeypatch.setattr(workflow, "build_features", fail_if_called)
     key = WorkspaceKey.create(tmp_path / "private")
 
-    result = workflow._run_repository("example/repo", options, key)
+    result = workflow._run_repository("example/repo", options, key, GitHubTransport())
 
     assert result.status == "blocked"
     assert result.stage == "collection"
@@ -310,10 +303,34 @@ def test_resume_after_an_incomplete_collection_replaces_its_inspection(
     assert "Incomplete collections" not in inspection.read_text()
 
 
-def test_a_repository_that_github_keeps_refusing_stops_and_the_next_one_still_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("headers", "second_requested_at"),
+    [
+        # Three parts with four requests each, and the wait of each answer: 12 * 600, or 3 * (60 + 120 + 240 + 60).
+        ({"Retry-After": "600"}, 7200),
+        ({}, 1440),
+        # More than the script waits for.
+        ({"Retry-After": "7200"}, None),
+    ],
+)
+def test_the_next_repository_still_runs_after_a_refused_one_but_not_before_its_wait_is_over(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    headers: dict[str, str],
+    second_requested_at: int | None,
 ) -> None:
-    monkeypatch.setattr(workflow, "GitHubTransport", partial(GitHubTransport, sleep=lambda _: None))
+    now = 0.0
+    second_requests: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    # The script passes its own sleep. This one keeps the test from waiting if it does not.
+    transport = partial(GitHubTransport, sleep=sleep, clock=lambda: now, jitter=lambda: 0)
+    monkeypatch.setattr(workflow, "GitHubTransport", transport)
     monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
     created = "2026-04-05T00:00:00Z"
     pulls = [
@@ -324,7 +341,9 @@ def test_a_repository_that_github_keeps_refusing_stops_and_the_next_one_still_ru
     def respond(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path.startswith("/repos/first/repo/") and not path.endswith("/pulls"):
-            return httpx.Response(429)
+            return httpx.Response(429, headers=headers)
+        if path.startswith("/repos/second/repo"):
+            second_requests.append(now)
         if path.count("/") == 3:
             return httpx.Response(200, json={"id": 91})
         return httpx.Response(200, json=pulls if path.endswith("/pulls") else [])
@@ -333,13 +352,34 @@ def test_a_repository_that_github_keeps_refusing_stops_and_the_next_one_still_ru
     output = tmp_path / "out"
     arguments = ["--repo", "first/repo", "--repo", "second/repo", "--out", str(output)]
     assert workflow.main([*arguments, "--workspace", str(tmp_path / "private")]) == 3
-    assert "first/repo: Stopped early: GitHub kept refusing requests because of a rate limit. Parts left out: 3. " in (
-        capsys.readouterr().out
-    )
+    printed = capsys.readouterr().out
     first, second = json.loads((output / "summary.json").read_text())["repositories"]
+    if second_requested_at is None:
+        assert not second_requests
+        assert second["error"].startswith("GitHub asked for a wait of more than an hour because of a rate limit.")
+        assert "Waiting" not in printed
+        return
+    assert second_requests[0] == second_requested_at
+    # The last wait comes after the first repository has ended.
+    assert "Waiting until " in printed.partition("first/repo: blocked")[2]
+    assert "first/repo: Stopped early: GitHub kept refusing requests because of a rate limit. Parts left out: 3. " in (
+        printed
+    )
     assert "because of a rate limit, so the collection stopped early; inspection/report.md" in first["error"]
     # The pull requests of the second repository arrived, but none has a known readiness.
     assert (first["stage"], second["stage"]) == ("collection", "calibration")
+
+
+def test_a_wait_goes_on_when_its_message_cannot_be_printed(monkeypatch: pytest.MonkeyPatch) -> None:
+    class ClosedPipe(io.StringIO):
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    waits: list[float] = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    monkeypatch.setattr(sys, "stdout", ClosedPipe())
+    workflow._sleep(60)
+    assert waits == [60]
 
 
 class _FinishedRun:
@@ -613,7 +653,7 @@ def test_main_continues_after_a_blocked_repository_and_matches_generated_horizon
     calls: list[str] = []
 
     def run_repository(
-        repository: str, _options: workflow.RunnerOptions, _key: WorkspaceKey
+        repository: str, _options: workflow.RunnerOptions, _key: WorkspaceKey, _transport: GitHubTransport
     ) -> workflow.RepositoryResult:
         calls.append(repository)
         blocked = repository == "example/blocked"
@@ -868,7 +908,7 @@ def test_runner_rejects_symlinked_repository_output_and_workspace_inside_output(
     (output / "example__repo").symlink_to(outside, target_is_directory=True)
     key = WorkspaceKey.create(tmp_path / "private")
 
-    result = workflow._run_repository("example/repo", options, key)
+    result = workflow._run_repository("example/repo", options, key, GitHubTransport())
 
     assert result.status == "blocked"
     assert result.stage == "input"

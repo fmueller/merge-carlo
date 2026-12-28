@@ -510,7 +510,7 @@ def test_three_collections_in_a_row_that_end_in_a_rate_limit_stop_all_later_ones
 
 
 @pytest.mark.parametrize("refused_api", ["graphql", "rest"])
-def test_refused_queries_stop_only_queries_and_refused_rest_requests_stop_both(
+def test_refused_queries_stop_only_queries_and_refused_rest_requests_stop_both_until_the_reset(
     monkeypatch: pytest.MonkeyPatch, refused_api: str
 ) -> None:
     monkeypatch.setenv("GITHUB_TOKEN", "private-token")
@@ -539,10 +539,12 @@ def test_refused_queries_stop_only_queries_and_refused_rest_requests_stop_both(
             github.collect("/a")
         refusing = False
         query, rest = github.query("merge_queue_configuration", {}), github.collect("/a")
+        assert sent == {"graphql": 3, "rest": 3 if refused_api == "rest" else 4}
+        github.reset_refusals()
+        assert github.query("merge_queue_configuration", {}).status == github.collect("/a").status == "complete"
     stopped = ("unavailable", "rate_limit_stop")
     assert (query.status, query.reason) == stopped
     assert (rest.status, rest.reason) == (stopped if refused_api == "rest" else ("complete", None))
-    assert sent == {"graphql": 3, "rest": 3 if refused_api == "rest" else 4}
 
 
 @pytest.mark.parametrize(
@@ -655,19 +657,30 @@ def test_pagination_cycle() -> None:
         assert github.collect("/pulls").reason == "pagination_cycle"
 
 
-def test_primary_limit_on_success_delays_next_collection() -> None:
+@pytest.mark.parametrize(
+    "status,headers,reason",
+    [
+        (200, {}, None),
+        (404, {}, "unavailable"),
+        # Refused before its body is read, or before the redirect is followed.
+        (200, {"Content-Encoding": "gzip"}, "unsupported_encoding"),
+        (302, {"location": "https://example.com/"}, "unsafe_url"),
+    ],
+)
+@pytest.mark.parametrize("limit", [{"x-ratelimit-remaining": "0", "x-ratelimit-reset": "107"}, {"Retry-After": "7"}])
+def test_an_answer_that_names_a_limit_delays_the_next_collection_even_if_it_is_no_refusal(
+    status: int, headers: dict[str, str], reason: str | None, limit: dict[str, str]
+) -> None:
     waits: list[float] = []
     with GitHubTransport(
         transport=httpx.MockTransport(
-            lambda request: httpx.Response(
-                200, json=[], headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "107"}
-            )
+            lambda request: httpx.Response(status, stream=httpx.ByteStream(b"[]"), headers={**headers, **limit})
         ),
         clock=lambda: 100,
         sleep=waits.append,
     ) as github:
-        assert github.collect("/pulls").status == "complete"
-        assert github.collect("/reviews").status == "complete"
+        assert github.collect("/pulls").reason == reason
+        assert github.collect("/reviews").reason == reason
     assert waits == [7]
 
 

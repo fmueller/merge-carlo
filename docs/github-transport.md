@@ -100,8 +100,9 @@ is not retried.
 `Retry-After` seconds or HTTP dates and primary `x-ratelimit-reset` epoch seconds
 are honored; where both apply, the later deadline wins. Secondary limits without
 a deadline wait at least 60 seconds. Exponential fallback plus random jitter
-prevents synchronized retries. A primary limit exhausted on success delays the
-next request, including the next collection. Excessive waits stop with
+prevents synchronized retries. Any other answer with a readable `Retry-After`
+or `x-ratelimit-remaining: 0`, such as data, a redirect or a `404`, delays the next
+request too, including that of the next collection. Excessive waits stop with
 `wait_limit`, never retry early. Missing/malformed deadlines fall back
 conservatively; after a non-finite deadline, nothing more is sent.
 
@@ -126,8 +127,9 @@ following collections end with `wait_limit` and send nothing until it is short e
 After three collections in a row that a rate limit ended, the transport sends nothing more, because
 GitHub can [ban an integration that goes
 on](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#handle-rate-limit-errors-appropriately).
-Every later collection is `unavailable` with the reason `rate_limit_stop`. This lasts as long as the
-transport, so create a new one to try again. The number is fixed. The last answer that a collection
+Every later collection is `unavailable` with the reason `rate_limit_stop`. This lasts until you call
+`reset_refusals()`, for example before another repository. It starts both counts below again but keeps the
+wait that GitHub asked for, which a new transport would not know. The number is fixed. The last answer that a collection
 gets decides whether it counts:
 
 | Last answer | Effect on the count |

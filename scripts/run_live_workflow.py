@@ -13,7 +13,9 @@ import json
 import os
 import re
 import sys
+import time
 from collections import Counter
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import count
@@ -470,7 +472,19 @@ def _with_kept_results(error: BaseException, repo_dir: Path) -> BaseException:
     )
 
 
-def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) -> RepositoryResult:
+def _sleep(seconds: float) -> None:
+    """Wait for GitHub, and say so if it takes long enough to look like a hang."""
+    if seconds >= 10:
+        until = datetime.now(UTC) + timedelta(seconds=seconds)
+        # A full disk or a closed pipe must not end the collection that waits.
+        with suppress(OSError):
+            print(f"Waiting until {until:%H:%M:%S} UTC, because GitHub asked for a pause", flush=True)
+    time.sleep(seconds)
+
+
+def _run_repository(
+    repository: str, options: RunnerOptions, key: WorkspaceKey, transport: GitHubTransport
+) -> RepositoryResult:
     slug = _repo_slug(repository)
     repo_dir = options.output / slug
     dataset_dir = repo_dir / "dataset"
@@ -491,13 +505,11 @@ def _run_repository(repository: str, options: RunnerOptions, key: WorkspaceKey) 
     except (OSError, RunnerInputError) as error:
         return _blocked(repository, slug, "input", _with_kept_results(error, repo_dir), dataset=dataset_path)
 
+    transport.reset_refusals()
     try:
         with (
-            GitHubTransport(limits=options.limits) as transport,
-            _ResumedStore(dataset_path, key, repo_dir)
-            if options.resume
-            else ProjectedStore(dataset_path, key) as store,
-        ):
+            _ResumedStore(dataset_path, key, repo_dir) if options.resume else ProjectedStore(dataset_path, key)
+        ) as store:
             manifest = collect_cohort(
                 transport,
                 store,
@@ -778,19 +790,22 @@ def main(argv: list[str] | None = None) -> int:
         elif not options.scenarios.is_file():
             raise RunnerInputError("scenario file does not exist")
         key = _workspace(options.workspace)
+        # One for all repositories, because a rate limit belongs to the token: the next one must keep the wait.
+        transport = GitHubTransport(limits=options.limits, sleep=_sleep)
     except (RunnerInputError, OSError, SourceError, StoreError, ValueError) as error:
         print(f"ERROR: {_safe_error(error)}", file=sys.stderr)
         return 2
 
     results: list[RepositoryResult] = []
     repositories = namespace.repositories or list(DEFAULT_REPOSITORIES)
-    for repository in repositories:
-        try:
-            result = _run_repository(repository, options, key)
-        except (OSError, RunnerInputError, ValueError) as error:
-            result = _blocked(repository, _repo_slug(repository), "input", error)
-        results.append(result)
-        print(f"{repository}: {result.status} ({result.stage})")
+    with transport:
+        for repository in repositories:
+            try:
+                result = _run_repository(repository, options, key, transport)
+            except (OSError, RunnerInputError, ValueError) as error:
+                result = _blocked(repository, _repo_slug(repository), "input", error)
+            results.append(result)
+            print(f"{repository}: {result.status} ({result.stage})")
 
     try:
         json_path, markdown_path = _write_summary(options.output, options, results)
