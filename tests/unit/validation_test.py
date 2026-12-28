@@ -9,8 +9,10 @@ from pathlib import Path
 
 import pytest
 from pydantic import TypeAdapter
+from typer.testing import CliRunner
 
 from merge_carlo.calibration import ConstantDuration, EmpiricalDuration, LognormalDuration
+from merge_carlo.cli import app
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, TerminalReason, WorkOrigin
 from merge_carlo.simulation.engine import FIFOResult, Reviewer
@@ -247,6 +249,40 @@ def test_matching_49_hour_completed_review_passes_strict_validation(tmp_path: Pa
 
     assert result.exit_code == 0, result.output
     assert json.loads((tmp_path / "out" / "validation.json").read_text())["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("changes", "exit_code"),
+    [
+        # The replay counts merges by local day, so a day must follow the interval.
+        ({"validation_interval_end": "9999-12-31T23:59:59Z"}, 2),
+        ({"arrivals": [{"pr_id": "1", "author_id": "a", "origin": "human", "ready_at": "0001-01-01T00:00+01:00"}]}, 2),
+        (
+            {
+                "validation_interval_start": "9999-12-01T00:00:00Z",
+                "validation_interval_end": "9999-12-31T00:00:00Z",
+                "arrivals": [
+                    {"pr_id": "1", "author_id": "a", "origin": "human", "ready_at": "9999-12-02T00:00:00Z"},
+                ],
+            },
+            0,
+        ),
+    ],
+)
+def test_validate_says_where_a_date_out_of_range_can_be(
+    runner: CliRunner, tmp_path: Path, changes: dict[str, object], exit_code: int
+) -> None:
+    payload = TypeAdapter(ValidationInput).dump_python(replay_input(), mode="json")
+    source, out = tmp_path / "evidence.json", tmp_path / "out"
+    source.write_text(json.dumps({**payload, "schema_version": 1, **changes}), encoding="utf-8")
+
+    result = runner.invoke(app, ["validate", "--input", str(source), "--out", str(out)])
+
+    assert result.exit_code == exit_code, result.output
+    assert out.exists() == (exit_code == 0)
+    if exit_code:
+        assert "; in the evidence, check validation_interval_end first" in result.stderr
+        assert "the other interval times" in result.stderr
 
 
 def test_replay_first_changes_requested_completion_includes_off_duty_but_not_later_merge() -> None:

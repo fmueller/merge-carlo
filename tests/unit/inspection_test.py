@@ -18,6 +18,7 @@ from merge_carlo.store import Batch, Manifest, ProjectedStore, WorkspaceKey
 pytestmark = pytest.mark.unit
 STAMP = "2026-03-01T00:00:00Z"
 FIXTURES = Path(__file__).parent / "fixtures"
+LATEST = "9999-12-31T23:59:59-14:00"
 
 
 def _dataset(tmp_path: Path) -> Path:
@@ -205,13 +206,16 @@ def test_inspect_selects_one_of_several_extractions(runner: CliRunner, tmp_path:
         assert report["dataset_content_hash"] == _content_hash(tmp_path, extraction)
 
 
-@pytest.mark.parametrize("corruption", ["manifest", "payload", "status"])
+@pytest.mark.parametrize("corruption", ["manifest", "date", "payload", "status"])
 def test_inspect_rejects_unvalidated_content_without_publishing(
     runner: CliRunner, tmp_path: Path, corruption: str
 ) -> None:
     dataset = _dataset(tmp_path)
     with sqlite3.connect(dataset) as db:
-        if corruption == "manifest":
+        if corruption == "date":
+            # UTC cannot hold this time.
+            db.execute("UPDATE extractions SET manifest = json_set(manifest, '$.analysis_end', ?)", (LATEST,))
+        elif corruption == "manifest":
             manifest = json.loads(db.execute("SELECT manifest FROM extractions").fetchone()[0])
             manifest["api_version"] = "PRIVATE_EMAIL@example.invalid"
             db.execute("UPDATE extractions SET manifest = ?", (json.dumps(manifest),))

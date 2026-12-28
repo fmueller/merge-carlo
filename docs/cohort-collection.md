@@ -11,6 +11,9 @@ uv run merge-carlo collect --repo OWNER/REPO \
   --out out/cohort --workspace /private/path/merge-carlo-key
 ```
 
+Give `--start` and `--end` a UTC offset, such as `Z`. In UTC, both must be within the years 1 to 9999.
+If one is not, `collect` names it and exits with code 2 before it sends a request or creates anything.
+
 The workspace directory is created owner-only if absent, must have an existing
 parent, and must be outside the dataset. Keep it private and reuse it across
 extractions for stable actor pseudonyms. The dataset directory must be empty or

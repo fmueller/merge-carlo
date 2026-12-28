@@ -180,6 +180,14 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
     assert code == 2 and "unknown timezone: 'Nowhere/Land'" in output, output
 
     with sqlite3.connect(tmp_path / "data/dataset.sqlite") as database:
+        # In New York, this start would be in the year 0.
+        database.execute(
+            "UPDATE extractions SET manifest = json_set(manifest, '$.analysis_start', '0001-01-01T00:00Z')"
+        )
+    code, output = run("prepare-validation", *prepare, "--timezone", "America/New_York", "--out", tmp_path / "bad")
+    assert code == 2 and "choose another --cutoff or --timezone" in output, output
+
+    with sqlite3.connect(tmp_path / "data/dataset.sqlite") as database:
         database.execute("UPDATE pull_requests SET payload = '{}' WHERE id = 1")
     code, output = run("prepare-validation", *prepare, "--timezone", "UTC", "--out", tmp_path / "bad")
     assert code == 2, output

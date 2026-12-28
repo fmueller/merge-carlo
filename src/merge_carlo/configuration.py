@@ -53,7 +53,7 @@ from merge_carlo.simulation.runner import active_service_seconds
 from merge_carlo.yaml_files import invalid, read_yaml, validated
 
 _MAX_REPLICATIONS = 10_000
-_MAX_HORIZON_DAYS = 3_650
+MAX_HORIZON_DAYS = 3_650
 _MAX_TRACE_REPLICATIONS = 1_000
 _MAX_CALENDARS = 1_000
 _MAX_REVIEWERS = 10_000
@@ -293,8 +293,8 @@ class ExecutionConfig(_ConfigModel):
     """Persisted run inputs needed to reproduce a calibrated experiment."""
 
     observation_start: datetime | None = None
-    horizon_days: int = Field(default=7, strict=True, ge=1, le=_MAX_HORIZON_DAYS)
-    warmup_days: int = Field(default=7, strict=True, ge=0, le=_MAX_HORIZON_DAYS)
+    horizon_days: int = Field(default=7, strict=True, ge=1, le=MAX_HORIZON_DAYS)
+    warmup_days: int = Field(default=7, strict=True, ge=0, le=MAX_HORIZON_DAYS)
     root_seed: int = Field(default=42, strict=True, ge=0)
     replications: int = Field(default=200, strict=True, ge=1, le=_MAX_REPLICATIONS)
     trace_replications: tuple[int, ...] = Field(fail_fast=True, default=(), max_length=_MAX_TRACE_REPLICATIONS)

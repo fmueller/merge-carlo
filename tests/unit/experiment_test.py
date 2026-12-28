@@ -225,6 +225,21 @@ def test_simulate_rejects_unrepresentable_calendar_dates(
     assert not list(tmp_path.glob(".out-*"))
 
 
+def test_simulate_says_how_to_replace_a_start_from_a_cutoff_near_the_last_year(tmp_path: Path) -> None:
+    model_path, scenarios_path = tmp_path / "model.json", tmp_path / "scenarios.yaml"
+    write_model(model_path, replace(model(), training_cutoff=datetime(9999, 12, 28, tzinfo=UTC)))
+    scenarios_path.write_text("schema_version: 1\nscenarios: []\n", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        app,
+        ["simulate", "--model", str(model_path), "--scenarios", str(scenarios_path), "--out", str(tmp_path / "out")],
+    )
+
+    assert result.exit_code == 2
+    assert "; set execution.observation_start in the scenario file" in result.stderr
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize("stamp", ["0001-01-01T00:00:00", "0001-01-02T00:00:00", "9999-12-30T00:00:00"])
 @pytest.mark.parametrize("overnight", [False, True])
 def test_simulate_accepts_representable_nearby_calendar_dates(tmp_path: Path, stamp: str, overnight: bool) -> None:

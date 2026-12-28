@@ -42,13 +42,13 @@ from merge_carlo.completeness import (
     stop_summary,
     stopped_by,
 )
-from merge_carlo.configuration import ExecutionConfig, load_scenario_config
+from merge_carlo.configuration import MAX_HORIZON_DAYS, ExecutionConfig, load_scenario_config
 from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
 from merge_carlo.github import CredentialError, GitHubTransport, TransportLimits, github_token
 from merge_carlo.holdout import read_assumptions, read_human_reviewers
 from merge_carlo.inspection import write_inspection
-from merge_carlo.simulation.calendars import time_zone
+from merge_carlo.simulation.calendars import materialize_run_bounds, time_zone
 from merge_carlo.simulation.messages import quoted
 from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey
 
@@ -156,7 +156,10 @@ def _parse_datetime(value: str, label: str) -> datetime:
         raise RunnerInputError(f"invalid {label}; use an ISO-8601 timezone-aware datetime") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise RunnerInputError(f"invalid {label}; use an ISO-8601 timezone-aware datetime")
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError:
+        raise RunnerInputError(f"--{label} is outside the years 1 to 9999 in UTC; choose another date") from None
 
 
 def _repo_slug(repository: str) -> str:
@@ -171,6 +174,8 @@ def _safe_error(error: BaseException) -> str:
         # Fixed text. A token of one space would replace every space in it.
         return str(error)
     text = str(error).strip() or type(error).__name__
+    if isinstance(error, OverflowError):
+        text += "; choose another --start, --end, --cutoff or --timezone, or fewer --horizon-days"
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         text = text.replace(token, "[REDACTED]")
@@ -263,6 +268,35 @@ def _default_start(cutoff: datetime, timezone: str) -> datetime:
     return cutoff.astimezone(time_zone(timezone)).replace(tzinfo=None, microsecond=0) + timedelta(days=1)
 
 
+def _check_simulation(start: datetime, timezone: str, horizon_days: int, warmup_days: int) -> None:
+    """Raise an OverflowError if the simulation would leave the supported years."""
+    # A local time that a clock change skips or repeats is reported by the simulation.
+    with suppress(ValueError):
+        materialize_run_bounds(start, timezone, horizon_days=horizon_days, warmup_days=warmup_days)
+
+
+def _check_dates(start: datetime, cutoff: datetime, timezone: str, horizon_days: int, new_scenarios: bool) -> None:
+    """Refuse options that are sure to fail. The dates of the pull requests decide about the others."""
+    try:
+        # No pull request is older than the first supported date.
+        datetime.min + timedelta(days=horizon_days)
+    except OverflowError:
+        raise RunnerInputError("--horizon-days is longer than the years 1 to 9999; choose fewer days") from None
+    try:
+        # These only raise: training weeks are local, and counted from the start to past the end of the cutoff's week.
+        zone = time_zone(timezone)
+        start.astimezone(zone)
+        local = cutoff.astimezone(zone).date()
+        local + timedelta(days=7 - local.weekday())
+        if new_scenarios:
+            _check_simulation(_default_start(cutoff, timezone), timezone, horizon_days, horizon_days)
+    except OverflowError:
+        raise RunnerInputError(
+            "the training weeks or the default simulation would leave the years 1 to 9999; choose another --start, "
+            "--end, --cutoff or --timezone, or fewer --horizon-days"
+        ) from None
+
+
 def _cutoff_for(start: datetime | None, timezone: str) -> str | None:
     """Return a cutoff that gives this start, if any does: clock changes skip some local times and repeat others."""
     if start is None:
@@ -279,7 +313,8 @@ def _check_default_scenarios(path: Path, cutoff: datetime, timezone: str, horizo
     """Refuse an existing file for other dates. Its values count as the simulation reads them, with their defaults."""
     # Without `execution`, the simulation takes its start from the cutoff of the run, so only the days can differ.
     expected = _default_start(cutoff, timezone)
-    execution = load_scenario_config(path).execution or ExecutionConfig(observation_start=expected)
+    declared = load_scenario_config(path).execution
+    execution = declared or ExecutionConfig(observation_start=expected)
     start = execution.observation_start
     differences: list[str] = []
     repeat: list[str | None] = []
@@ -302,8 +337,14 @@ def _check_default_scenarios(path: Path, cutoff: datetime, timezone: str, horizo
     horizon, warmup = execution.horizon_days, execution.warmup_days
     if horizon != horizon_days or warmup != horizon_days:
         differences.append(f"horizon {horizon} and warm-up {warmup}, not {horizon_days} days (--horizon-days)")
-        repeat.append(f"--horizon-days {horizon}" if horizon == warmup else None)
+        repeat.append(f"--horizon-days {horizon}" if horizon == warmup <= MAX_HORIZON_DAYS // 2 else None)
     if not differences:
+        begin = (
+            expected
+            if declared
+            else datetime.combine(cutoff.astimezone(time_zone(timezone)).date(), datetime.min.time())
+        )
+        _check_simulation(begin, timezone, horizon, warmup)
         return
     options = [option for option in repeat if option is not None]
     advice = "Found no options that match it: "
@@ -502,7 +543,7 @@ def _run_repository(
                 raise RunnerInputError(f"{_safe_error(error)}. {_START_AGAIN}") from error
             data = store.export(manifest.id)
             dataset_hash = store.content_hash(manifest.id)
-    except (OSError, SourceError, StoreError, ValueError) as error:
+    except (OSError, SourceError, StoreError, ValueError, OverflowError) as error:
         return _blocked(repository, slug, "collection", _with_kept_results(error, repo_dir), dataset=dataset_path)
     for line in [*describe_stop(stop_summary(data)), *describe_unknown_dismissals(dismissal_counts(data))]:
         print(f"{repository}: {line}")
@@ -511,7 +552,7 @@ def _run_repository(
     try:
         _assert_safe_path(inspection_dir)
         write_inspection(dataset_path, inspection_dir)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, OverflowError) as error:
         return _blocked(repository, slug, "inspection", error, dataset=dataset_path)
 
     inputs_dir = repo_dir / "inputs"
@@ -525,7 +566,7 @@ def _run_repository(
         _write_json(candidates_path, _reviewer_candidates(data))
         _write_json(human_reviewers_path, sorted(options.reviewers))
         _write_json(inputs_dir / "calibration-assumptions.json", options.assumptions.model_dump(mode="json"))
-    except (OSError, TypeError, ValueError) as error:
+    except (OSError, TypeError, ValueError, OverflowError) as error:
         return _blocked(
             repository,
             slug,
@@ -565,7 +606,7 @@ def _run_repository(
         _assert_safe_path(model_dir)
         result = calibrate_model(features, options.assumptions, coverage)
         write_calibration(result, model_dir)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, OverflowError) as error:
         return _blocked(
             repository,
             slug,
@@ -582,7 +623,7 @@ def _run_repository(
     try:
         _assert_safe_path(experiment_dir)
         simulate(model_dir / "model.json", options.scenarios, experiment_dir)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, OverflowError) as error:
         return _blocked(
             repository,
             slug,
@@ -660,6 +701,11 @@ def _options(namespace: argparse.Namespace) -> RunnerOptions:
         raise RunnerInputError("cutoff must be inside the analysis interval")
     if namespace.horizon_days < 1:
         raise RunnerInputError("horizon-days must be positive")
+    if namespace.scenarios is None and namespace.horizon_days > MAX_HORIZON_DAYS // 2:
+        raise RunnerInputError(
+            f"--horizon-days must be at most {MAX_HORIZON_DAYS // 2} without --scenarios, because the default "
+            f"simulation has a warm-up of the same length and both together can last {MAX_HORIZON_DAYS} days"
+        )
     try:
         time_zone(namespace.timezone)
     except ValueError:
@@ -681,6 +727,8 @@ def _options(namespace: argparse.Namespace) -> RunnerOptions:
     else:
         attribution = AttributionConfig()
     scenarios = namespace.scenarios or output / "default-scenarios.yaml"
+    new_scenarios = namespace.scenarios is None and not scenarios.exists()
+    _check_dates(start, cutoff, namespace.timezone, namespace.horizon_days, new_scenarios)
     if namespace.assumptions:
         assumptions = read_assumptions(namespace.assumptions)
     else:
@@ -777,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
         key = _workspace(options.workspace)
         # One for all repositories, because a rate limit belongs to the token: the next one must keep the wait.
         transport = GitHubTransport(limits=options.limits, sleep=_sleep)
-    except (RunnerInputError, OSError, SourceError, StoreError, ValueError) as error:
+    except (RunnerInputError, OSError, SourceError, StoreError, ValueError, OverflowError) as error:
         print(f"ERROR: {_safe_error(error)}", file=sys.stderr)
         return 2
 

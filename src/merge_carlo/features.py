@@ -177,7 +177,10 @@ def _timestamp(value: object) -> datetime:
         raise ValueError("invalid projected feature input") from None
     if result.tzinfo is None or result.utcoffset() is None:
         raise ValueError("invalid projected feature input")
-    return result.astimezone(UTC)
+    try:
+        return result.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("the dataset holds a date outside the years 1 to 9999 in UTC; collect it again") from None
 
 
 def _optional_timestamp(value: object) -> datetime | None:
@@ -692,7 +695,13 @@ def build_features(
         merged_at = _optional_timestamp(pull.get("merged_at"))
         if merged_at is not None and not ready_at <= merged_at <= cutoff:
             merged_at = None
-        horizon_end = ready_at + outcome_horizon
+        try:
+            horizon_end = ready_at + outcome_horizon
+        except OverflowError:
+            raise ValueError(
+                f"the outcome horizon of {outcome_horizon.days} days ends after the year 9999 for a pull request; "
+                "choose a shorter horizon or an earlier cutoff"
+            ) from None
         # Reviews are stamped after their fetch, which alone could hide a review submitted meanwhile. They are
         # requested after the pull requests, so the first time also shows that this request followed the horizon.
         mature = (
@@ -704,8 +713,8 @@ def build_features(
         reviewed_within_horizon = None
         merged_within_horizon = None
         if mature:
-            reviewed_within_horizon = first_at is not None and first_at <= ready_at + outcome_horizon
-            merged_within_horizon = merged_at is not None and merged_at <= ready_at + outcome_horizon
+            reviewed_within_horizon = first_at is not None and first_at <= horizon_end
+            merged_within_horizon = merged_at is not None and merged_at <= horizon_end
         built.append(
             PullRequestFeatures(
                 pr_id=pr_id,

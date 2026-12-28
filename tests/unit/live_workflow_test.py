@@ -536,11 +536,17 @@ def test_resume_after_a_finished_run_replaces_the_results_with_the_dataset(
         ("simulate", "simulation", 2),
     ],
 )
+@pytest.mark.parametrize("error", [ValueError, OverflowError])
 def test_resume_that_stops_after_the_dataset_changed_shows_no_earlier_result(
-    finished: _FinishedRun, monkeypatch: pytest.MonkeyPatch, function: str, stage: str, code: int
+    finished: _FinishedRun,
+    monkeypatch: pytest.MonkeyPatch,
+    function: str,
+    stage: str,
+    code: int,
+    error: type[Exception],
 ) -> None:
     def fail(*_args: object, **_kwargs: object) -> None:
-        raise ValueError("synthetic failure")
+        raise error("synthetic failure")
 
     with monkeypatch.context() as patch:
         if function == "/reviews":
@@ -557,6 +563,7 @@ def test_resume_that_stops_after_the_dataset_changed_shows_no_earlier_result(
     assert (repository["artifacts"]["model"] is None) == (stage != "simulation")
     assert all((finished.output / path).exists() for path in repository["artifacts"].values() if path)
     assert "not replaced" not in repository["error"]
+    assert ("--horizon-days" in repository["error"]) == (error is OverflowError and function != "/reviews")
     has_inputs = function not in ("export", "write_inspection", "_coverage")
     assert (repository["artifacts"]["human_reviewers"] is not None) == has_inputs
     assert (finished.repo / "inputs/reviewer-candidates.json").exists() == has_inputs
@@ -566,6 +573,21 @@ def test_resume_that_stops_after_the_dataset_changed_shows_no_earlier_result(
 
     finished.failing = ""
     assert finished.resume()[0] == 0
+
+
+def test_a_horizon_that_only_the_data_rules_out_blocks_each_repository(finished: _FinishedRun, tmp_path: Path) -> None:
+    output = tmp_path / "second"
+    # With --scenarios, only the outcomes use the horizon, so the dates of the pull requests decide.
+    arguments = [*finished.arguments, "--repo", "example/other", "--out", str(output), "--horizon-days", "3000000"]
+
+    assert workflow.main(arguments) == 2
+
+    repositories = json.loads((output / "summary.json").read_text())["repositories"]
+    assert [(row["repository"], row["stage"]) for row in repositories] == [
+        ("example/repo", "calibration"),
+        ("example/other", "calibration"),
+    ]
+    assert all("horizon of 3000000 days ends after the year 9999" in row["error"] for row in repositories)
 
 
 def test_resume_that_cannot_collect_keeps_the_earlier_run_and_says_so(finished: _FinishedRun) -> None:
@@ -804,11 +826,11 @@ def generated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _DefaultScenar
             [
                 *("--cutoff", "2026-08-01T00:00:00Z"),
                 *("--timezone", "America/North_Dakota/New_Salem"),
-                *("--horizon-days", "3000"),
+                *("--horizon-days", "1000"),
             ],
-            {"timezone: UTC": "timezone: America/Argentina/Buenos_Aires", "_days: 7": "_days: 3650"},
+            {"timezone: UTC": "timezone: America/Argentina/Buenos_Aires", "_days: 7": "_days: 1825"},
             {"--cutoff", "--timezone", "--horizon-days"},
-            "--timezone 'America/Argentina/Buenos_Aires' --cutoff 2026-06-16T03:00:00Z --horizon-days 3650",
+            "--timezone 'America/Argentina/Buenos_Aires' --cutoff 2026-06-16T03:00:00Z --horizon-days 1825",
         ),
         # Both 00:30 and 01:30 UTC are 02:30 on the day the clocks go back; either gives this start.
         (
@@ -840,6 +862,8 @@ def generated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _DefaultScenar
         ),
         ([], {"warmup_days: 7": "warmup_days: 0"}, {"--horizon-days"}, None),
         ([], {"horizon_days: 7": "horizon_days: 14"}, {"--horizon-days"}, None),
+        # The script would refuse this option.
+        ([], {"_days: 7": "_days: 1826"}, {"--horizon-days"}, None),
         ([], {"  observation_start: '2026-06-17T00:00:00'\n": ""}, {"--cutoff"}, None),
     ],
 )
@@ -911,6 +935,12 @@ def test_resume_compares_only_what_is_left_in_default_scenarios(
     generated.path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
     assert generated.run("--resume") == 0
+    if removed == "execution":
+        # It starts at midnight of the cutoff, so it ends before a new default file would, but not always early enough.
+        for cutoff, code in (("9999-12-24T12:00:00Z", 0), ("9999-12-26T00:00:00Z", 2)):
+            generated.collected = 0
+            assert generated.run("--end", "9999-12-31T00:00:00Z", "--cutoff", cutoff, "--resume") == code
+            assert generated.collected == (code == 0)
     # Without `execution`, the simulation takes its start from the cutoff of the run.
     assert generated.run("--cutoff", "2026-08-01T00:00:00Z", "--resume") == (0 if removed == "execution" else 2)
     assert generated.run("--horizon-days", "14", "--resume") == 2
@@ -982,6 +1012,60 @@ def test_runner_refuses_a_bad_input_file_before_it_starts(
 
     assert capsys.readouterr().err == f"ERROR: invalid {problem}\n"
     assert list(tmp_path.iterdir()) == [config]
+
+
+_GIVEN = ("--scenarios", "scenarios.yaml")
+
+
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        (["--start", "0001-01-01T00:00:00+14:00"], "--start"),
+        (["--end", "9999-12-31T23:59:59-14:00"], "--end"),
+        (["--cutoff", "9999-12-31T23:59:59-14:00"], "--cutoff"),
+        # New York is behind UTC, so its local time would be in the year 0.
+        (["--start", "0001-01-01T00:00:00Z", "--timezone", "America/New_York", *_GIVEN], "--start"),
+        # The training weeks need the end of the week of the cutoff.
+        (["--end", "9999-12-30T00:00:00Z", "--cutoff", "9999-12-27T00:00:00Z", *_GIVEN], "--cutoff"),
+        # The default simulation starts a day after the cutoff and lasts for the horizon, after as long a warm-up.
+        (["--end", "9999-12-30T00:00:00Z", "--cutoff", "9999-12-26T00:00:00Z", "--horizon-days", "5"], "--cutoff"),
+        (["--start", "0001-01-01T00:00:00Z", "--cutoff", "0001-01-02T00:00:00Z", "--horizon-days", "3"], "--cutoff"),
+        (["--horizon-days", "3000000"], "--horizon-days"),
+        # The warm-up is as long, and both together may last 3650 days.
+        (["--horizon-days", "1826"], "at most 1825"),
+        (["--horizon-days", "10000000000", *_GIVEN], "--horizon-days"),
+    ],
+)
+def test_runner_refuses_dates_that_are_sure_to_fail_before_it_starts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    named: str,
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: pytest.fail("started to collect"))
+    paths = ["--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
+
+    assert workflow.main([*paths, *options]) == 2
+
+    error = capsys.readouterr().err
+    assert error.startswith("ERROR: ") and named in error
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--horizon-days", "1825"],
+        ["--horizon-days", "3000000", *_GIVEN],
+        ["--end", "9999-12-30T00:00:00Z", "--cutoff", "9999-12-26T00:00:00Z", "--horizon-days", "4"],
+        ["--start", "0001-01-01T00:00:00Z", "--cutoff", "0001-01-02T00:00:00Z", "--horizon-days", "2"],
+        ["--end", "9999-12-31T23:59:59Z", "--cutoff", "9999-12-26T23:59:59Z", *_GIVEN],
+    ],
+)
+def test_runner_accepts_dates_next_to_the_limits(options: list[str]) -> None:
+    workflow._options(workflow._parser().parse_args(["--timezone", "UTC", *options]))
 
 
 def test_runner_uses_the_declared_assumptions_and_every_declared_reviewer(tmp_path: Path) -> None:

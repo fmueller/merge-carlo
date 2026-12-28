@@ -1,11 +1,11 @@
 ---
 id: T-146-refuse-dates-out-of-range
 title: Refuse dates that leave the supported range
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#end-to-end-holdout-validation-preparation
 dependencies: []
-updated_at: "2026-12-28T04:50:02Z"
+updated_at: "2026-12-28T09:19:21Z"
 ---
 
 # T-146-refuse-dates-out-of-range Refuse dates that leave the supported range
@@ -38,3 +38,4 @@ Three places end in an `OverflowError` traceback and exit code 1 when a date cal
 ## Implementation Notes
 
 - Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `ab8fc9f`, and reproduced by the outer loop.
+- 2026-12-28T09:19:21Z: verification pass

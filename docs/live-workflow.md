@@ -55,6 +55,13 @@ cannot use one, it exits with code 2. **An assumptions file from version 0.1.1 m
 it sets a key twice in one object, such as `human`, delete one. Version 0.1.1 used only the last value,
 without a message. If that was not the value you meant, repeat the run.
 
+The dates that follow from your options must stay within the years 1 to 9999, in UTC and in `--timezone`.
+If they are sure to leave them, the script exits with code 2 and names the options to change, before it
+sends a request or creates anything. Without `--scenarios`, `--horizon-days` can be at most 1825: the
+default simulation warms up for as long, and both together can last 3650 days. With `--scenarios`, a
+longer horizon can fail because of the dates of the pull requests. The script then blocks that repository
+in the calibration stage, says why in the summary, and goes on with the next one.
+
 Each repository directory contains:
 
 - `dataset/dataset.sqlite`: the projected, allowlisted dataset;

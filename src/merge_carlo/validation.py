@@ -481,15 +481,13 @@ def load_validation_evidence(path: Path) -> HeldOutEvidence:
 
 def weekly_counts(event_seconds: tuple[float, ...], start: datetime, end: datetime, timezone: str) -> tuple[int, ...]:
     zone = time_zone(timezone)
-    keys: list[tuple[int, int]] = []
+    counts: dict[tuple[int, int], int] = {}
     day = start.astimezone(zone).date()
-    last = (end - timedelta(microseconds=1)).astimezone(zone).date()
-    while day <= last:
-        key = day.isocalendar()[:2]
-        if key not in keys:
-            keys.append(key)
+    # Computed first, so an interval up to the last supported day fails at once, not after a walk of thousands of years.
+    stop = (end - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)
+    while day < stop:
+        counts[day.isocalendar()[:2]] = 0
         day += timedelta(days=1)
-    counts = dict.fromkeys(keys, 0)
     for elapsed in event_seconds:
         key = (start + timedelta(seconds=elapsed)).astimezone(zone).date().isocalendar()[:2]
         if key in counts:

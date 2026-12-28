@@ -698,6 +698,24 @@ def test_collect_refuses_a_bad_attribution_file_before_it_starts(
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
+    ("option", "date"), [("--start", "0001-01-01T00:00:00+14:00"), ("--end", "9999-12-31T23:59:59-14:00")]
+)
+def test_collect_names_a_date_that_utc_cannot_hold_before_it_starts(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, date: str
+) -> None:
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: pytest.fail("started to collect"))
+    args = ["collect", "--repo", "example/repo", "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    args += ["--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
+
+    result = runner.invoke(app, [*args, option, date])
+
+    message = f"Cannot collect: {option} is outside the years 1 to 9999 in UTC; choose another date.\n"
+    assert (result.exit_code, result.stderr) == (2, message)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
     ("status", "headers", "message"),
     [
         (401, {}, "GitHub rejected your GITHUB_TOKEN. "),
@@ -1029,6 +1047,10 @@ def test_calibrate_says_that_a_stop_left_out_the_deployments(runner: CliRunner, 
         ("naive cutoff", 2, "cutoff must be timezone aware"),
         ("unknown timezone", 2, "unknown timezone: 'Nowhere/Land'"),
         ("zero horizon", 2, "--outcome-horizon-days"),
+        ("horizon past the last year", 2, "horizon of 3000000 days ends after the year 9999"),
+        ("cutoff outside UTC", 2, "--cutoff is outside the years 1 to 9999 in UTC"),
+        ("endless horizon", 2, "choose another --cutoff or --timezone, or fewer --outcome-horizon-days"),
+        ("date outside UTC", 2, "the dataset holds a date outside the years 1 to 9999 in UTC"),
         ("only later pull requests", 2, "known readiness and author from before the training cutoff"),
         ("refused events", 2, "incomplete_lifecycle 1); GitHub denied access to some of this data, which needs "),
         # Without a whole week before the cutoff, the events would not help either.
@@ -1078,6 +1100,18 @@ def test_calibrate_failures_name_the_cause_and_write_nothing(
             extra = ["--timezone", "Nowhere/Land"]
         case "zero horizon":
             extra = ["--outcome-horizon-days", "0"]
+        case "horizon past the last year":
+            extra = ["--outcome-horizon-days", "3000000"]
+        case "cutoff outside UTC":
+            extra = ["--cutoff", "9999-12-31T23:59:59-14:00"]
+        case "endless horizon":
+            extra = ["--outcome-horizon-days", "10000000000"]
+        case "date outside UTC":
+            with sqlite3.connect(dataset) as database:
+                database.execute(
+                    "UPDATE pull_requests SET payload = json_set(payload, '$.created_at', '0001-01-01T00:00:00+14:00')"
+                )
+            _update_coverage_hash(paths, dataset_hash)
         case "only later pull requests":
             # The only pull request was created exactly then.
             extra = ["--cutoff", "2026-08-04T09:00:00Z"]

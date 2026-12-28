@@ -109,7 +109,17 @@ class WorkspaceKey:
 Identifier = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
 DismissedState = Literal["approved", "changes_requested", "commented"]
 Count = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
-Timestamp = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezone(UTC))]
+
+
+def _utc(value: datetime) -> datetime:
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:
+        # Pydantic turns only a ValueError into its own error, which callers handle.
+        raise ValueError("is out of range") from None
+
+
+Timestamp = Annotated[AwareDatetime, AfterValidator(_utc)]
 Sha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")]
 Kind = Literal[
     "pull_requests",
@@ -552,7 +562,7 @@ def project_observation(kind: Kind, raw: dict[str, object]) -> dict[str, object]
     model = _CIRecord if kind == "ci_observations" and "source" in raw else _MODELS[kind]
     try:
         return model.model_validate(raw).model_dump(mode="json")
-    except (ValidationError, OverflowError):
+    except ValidationError:
         pass
     # Raised outside the handler, so the error does not reference the rejected input.
     raise StoreError("invalid projected observation")

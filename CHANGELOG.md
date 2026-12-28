@@ -201,6 +201,14 @@ Notable user-facing changes are recorded here using
   collection and after a finished run. It moves the earlier model and experiment to a `replaced-1`
   directory. It refuses a `default-scenarios.yaml` made for other dates, waits between repositories
   when GitHub asks for a pause, and says how to collect a repository that GitHub did not return.
+- Dates outside the years 1 to 9999 no longer end `collect`, `inspect`, `validate` or the live workflow
+  script in a traceback. The exit code is 2, and except for `inspect`, the message says what to change.
+  `collect` and the script refuse such options before they send a request or create anything. If only the
+  dates of the pull requests rule out a horizon, the script blocks that repository and goes on with the
+  next one.
+  **Without `--scenarios`, the script now refuses `--horizon-days` above 1825 at once.** Before, it
+  collected and calibrated, and then could not simulate. See
+  [the live workflow](docs/live-workflow.md).
 - A scenario with `bypass` but no `eligible_fraction` bypasses nothing. `simulate` and the report now
   say this and name the scenarios. **If you concluded from such a run that a bypass changes
   nothing**, set `eligible_fraction` and simulate again. See

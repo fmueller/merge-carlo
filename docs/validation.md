@@ -195,7 +195,9 @@ Unknown keys, scalar type coercions, naive timestamps, invalid counts, non-finit
 values, and malformed probabilities are rejected. A validation interval starting
 before the training cutoff is rejected unless `in_sample_diagnostic` is
 explicitly true; such a result is labeled as an in-sample diagnostic rather than
-held-out evidence.
+held-out evidence. All times must be within the years 1 to 9999 in UTC, and at least one
+day in the model's time zone must follow the validation interval. Otherwise `validate`
+exits with code 2 and names the fields to check.
 
 The four historical descriptive comparisons are:
 

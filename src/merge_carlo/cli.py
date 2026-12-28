@@ -2,7 +2,7 @@
 
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
 from uuid import UUID
@@ -98,6 +98,21 @@ def _print_version(ctx: typer.Context, parameter: object, value: bool) -> None:
         raise typer.Exit(code=0)
 
 
+class DateOptionError(ValueError):
+    """The message names the option, so every command can print it."""
+
+
+def _date(option: str, value: str) -> datetime:
+    """Read an ISO 8601 date and refuse one that UTC cannot hold."""
+    result = datetime.fromisoformat(value)
+    if result.tzinfo is not None:
+        try:
+            result.astimezone(UTC)
+        except OverflowError:
+            raise DateOptionError(f"{option} is outside the years 1 to 9999 in UTC; choose another date") from None
+    return result
+
+
 @app.callback()
 def main(
     ctx: typer.Context,
@@ -163,7 +178,12 @@ def simulate(
     """Run a persisted, offline experiment from model and scenario artifacts."""
     try:
         notices = run_simulation(model, scenarios, out, assumptions_path=assumptions, overwrite=overwrite)
-    except (OSError, ValueError, OverflowError) as exc:
+    except OverflowError as exc:
+        # Errors about the dates of a scenario file already name it. What is left starts at the cutoff of the model.
+        advice = "set execution.observation_start in the scenario file, or calibrate with another cutoff"
+        _emit(ctx, f"Cannot simulate: {exc}; {advice}.", 2)
+        raise typer.Exit(code=2) from exc
+    except (OSError, ValueError) as exc:
         _emit(ctx, f"Cannot simulate: {exc}", 2)
         raise typer.Exit(code=2) from exc
     _emit(ctx, f"Experiment: {out / 'report.md'}")
@@ -242,7 +262,7 @@ def collect(
                 raise ValueError
         elif out.exists() and (not out.is_dir() or any(out.iterdir())):
             raise ValueError
-        analysis_start, analysis_end = datetime.fromisoformat(start), datetime.fromisoformat(end)
+        analysis_start, analysis_end = _date("--start", start), _date("--end", end)
         if analysis_start.tzinfo is None or analysis_end.tzinfo is None or analysis_start >= analysis_end:
             raise ValueError
         try:
@@ -288,7 +308,7 @@ def collect(
             # A committed incomplete marker or any resumed extraction survives.
             if discard_empty:
                 (out / "dataset.sqlite").unlink()
-    except (CredentialError, DatasetVersionError) as exc:
+    except (CredentialError, DatasetVersionError, DateOptionError) as exc:
         _emit(ctx, f"Cannot collect: {exc}.", 2)
         raise typer.Exit(code=2) from None
     except SourceError as exc:
@@ -399,7 +419,7 @@ def calibrate(
             data,
             dataset_content_hash=content_hash,
             readiness_policy=record.readiness_policy,
-            cutoff=datetime.fromisoformat(cutoff),
+            cutoff=_date("--cutoff", cutoff),
             timezone=timezone,
             outcome_horizon=timedelta(days=outcome_horizon_days),
             declared_human_reviewers=reviewers,
@@ -419,7 +439,11 @@ def calibrate(
                 raise ValueError(f"{exc}; {cause}{INCOMPLETE_HINT}") from None
             raise
         write_calibration(result, out, overwrite=overwrite)
-    except (OSError, ValueError, OverflowError) as exc:
+    except OverflowError as exc:
+        advice = "choose another --cutoff or --timezone, or fewer --outcome-horizon-days"
+        _emit(ctx, f"Cannot calibrate: {exc}; {advice}.", 2)
+        raise typer.Exit(code=2) from None
+    except (OSError, ValueError) as exc:
         source_failure = isinstance(exc, InspectionError | StoreError | IncompleteCollectionError)
         exit_code = 3 if source_failure and not isinstance(exc, ExtractionError) else 2
         _emit(ctx, f"Cannot calibrate: {exc}.", exit_code)
@@ -465,7 +489,7 @@ def prepare_validation(
             data,
             dataset_content_hash=dataset_content_hash(data),
             retrieved_at=manifests[0].retrieved_at,
-            cutoff=datetime.fromisoformat(cutoff),
+            cutoff=_date("--cutoff", cutoff),
             timezone=timezone,
             human_reviewers=reviewers,
             assumptions=read_assumptions(assumptions),
@@ -475,7 +499,10 @@ def prepare_validation(
     except IncompleteCollectionError as exc:
         _emit(ctx, f"Cannot prepare validation: {exc}.", 3)
         raise typer.Exit(code=3) from None
-    except (OSError, ValueError, OverflowError) as exc:
+    except OverflowError as exc:
+        _emit(ctx, f"Cannot prepare validation: {exc}; choose another --cutoff or --timezone.", 2)
+        raise typer.Exit(code=2) from None
+    except (OSError, ValueError) as exc:
         _emit(ctx, f"Cannot prepare validation: {exc}.", 2)
         raise typer.Exit(code=2) from None
     _emit(ctx, f"Held-out evidence: {out / 'replay-evidence.json'}")
@@ -504,6 +531,13 @@ def validate(
     try:
         result = run_validation(load_validation_evidence(input))
         write_validation(result, out)
+    except OverflowError as exc:
+        advice = (
+            "in the evidence, check validation_interval_end first, then the other interval times, the timezone of "
+            "the model, and the times in arrivals, benchmark_observations and reviewer_duty"
+        )
+        _emit(ctx, f"Cannot validate: {exc}; {advice}.", 2)
+        raise typer.Exit(code=2) from None
     except (OSError, ValueError):
         _emit(ctx, "Cannot validate: invalid or inaccessible evidence/output.", 2)
         raise typer.Exit(code=2) from None

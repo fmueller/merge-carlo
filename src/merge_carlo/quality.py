@@ -6,15 +6,15 @@ No signal is ever counted in another tier, and nothing here estimates how often 
 import hashlib
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from statistics import median
 from typing import Annotated, Literal, Self, cast
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from merge_carlo.attribution import Origin, ProvenanceBasis
 from merge_carlo.completeness import ci_summary
-from merge_carlo.store import Identifier
+from merge_carlo.store import Identifier, Timestamp
 
 _MAX_SIGNALS = 10_000
 _MAX_EXAMINED = 100_000
@@ -35,14 +35,7 @@ def dated(value: object) -> object:
     return value
 
 
-def _utc(value: datetime) -> datetime:
-    try:
-        return value.astimezone(UTC)
-    except OverflowError:
-        raise ValueError("is out of range") from None
-
-
-_Time = Annotated[AwareDatetime, BeforeValidator(dated), AfterValidator(_utc)]
+_Time = Annotated[Timestamp, BeforeValidator(dated)]
 _Severity = Literal["critical", "high", "medium", "low", "unknown"]
 
 
