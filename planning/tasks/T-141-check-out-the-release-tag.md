@@ -1,11 +1,11 @@
 ---
 id: T-141-check-out-the-release-tag
 title: Check out the release tag, not a branch of the same name
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#goals
 dependencies: []
-updated_at: "2026-12-28T03:12:13Z"
+updated_at: "2026-12-28T03:17:33Z"
 ---
 
 # T-141-check-out-the-release-tag Check out the release tag, not a branch of the same name
@@ -32,3 +32,7 @@ To reproduce, run the Python script of the step as `tests/unit/release_test.py` 
 ## Implementation Notes
 
 - Found by the security review of T-139 on 2026-12-28. The weakness is older than T-139. Until this is settled, make sure that no branch is named like the release tag before publishing.
+- `release.yml` now uses the same reference and the same check as `test-index.yml`. One test covers both workflows.
+- Checked with the script of the step only: with `HEAD` one commit after the tag it passed before and stops now, and with
+  `HEAD` on the tag it passes. The real publishing workflow was not run.
+- 2026-12-28T03:17:33Z: verification pass

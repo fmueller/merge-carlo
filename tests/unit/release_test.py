@@ -208,6 +208,30 @@ def test_release_gate_requires_evidence_stated_for_the_tag(tmp_path: Path, notes
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("workflow", "step"),
+    [
+        ("release.yml", "Verify release identity and evidence notes"),
+        ("test-index.yml", "Verify tag, source identity, and package version"),
+    ],
+)
+def test_publishing_builds_only_the_commit_of_the_tag(tmp_path: Path, workflow: str, step: str) -> None:
+    # For a bare name, actions/checkout prefers a branch of that name.
+    checkout = _steps(_workflow(workflow)["jobs"]["build"])[0]
+    assert checkout["with"]["ref"].startswith("refs/tags/${{")
+
+    repository = _release_fixture(tmp_path)
+    _git(repository, "commit", "--allow-empty", "-m", "after the tag")
+    notes = "Live evidence for v0.1.0: None.\nHeld-out validation for v0.1.0: Not run.\n"
+    result = _run_gate(
+        _gate_script(workflow, step), repository, RELEASE_TAG="v0.1.0", RELEASE_PRERELEASE="false", RELEASE_NOTES=notes
+    )
+
+    assert result.returncode != 0
+    assert "the checkout is not the requested release tag" in result.stderr
+
+
+@pytest.mark.unit
 def test_test_index_identity_gate_rejects_a_tag_not_on_main(tmp_path: Path) -> None:
     repository = _release_fixture(tmp_path, tag_on_main=False)
     result = _run_gate(

@@ -23,7 +23,7 @@ jobs:
       - name: Check out the release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: refs/tags/${{ github.event.release.tag_name }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -51,6 +51,8 @@ jobs:
           version = tomllib.loads(source.decode("utf-8"))["project"]["version"]
           if tag != f"v{version}":
               raise SystemExit(f"release tag {tag} does not match package version {version}")
+          if tag_commit != subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip():
+              raise SystemExit("the checkout is not the requested release tag")
           if os.environ["RELEASE_PRERELEASE"] != "false":
               raise SystemExit(f"{tag} must be published as a stable release")
           notes = os.environ["RELEASE_NOTES"]
