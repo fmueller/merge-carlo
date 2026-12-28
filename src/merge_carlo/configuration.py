@@ -9,7 +9,6 @@ from dataclasses import fields
 from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self, TypeVar
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     BaseModel,
@@ -26,7 +25,7 @@ from pydantic import (
 
 from merge_carlo.calibration import Basis, DurationDistribution, LognormalDuration, service_distribution
 from merge_carlo.quality import QualitySignals, dated
-from merge_carlo.simulation.calendars import WeeklySchedule, WeeklyTime
+from merge_carlo.simulation.calendars import WeeklySchedule, WeeklyTime, time_zone
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import ReviewBypass
 from merge_carlo.simulation.friction import (
@@ -273,10 +272,7 @@ class CalendarConfig(_ConfigModel):
 
     @model_validator(mode="after")
     def valid_calendar(self) -> Self:
-        try:
-            ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("unknown timezone") from None
+        time_zone(self.timezone)
         names = tuple(window.name for window in self.windows)
         if len(set(names)) != len(names):
             raise ValueError("weekly window names must be unique")

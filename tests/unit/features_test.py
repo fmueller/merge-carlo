@@ -493,7 +493,7 @@ def test_incomplete_collections_cannot_certify_empty_weeks_or_first_reviews() ->
     [
         (datetime(2026, 1, 15), HORIZON, "UTC", "cutoff"),
         (CUTOFF, timedelta(0), "UTC", "horizon"),
-        (CUTOFF, HORIZON, "not/a-zone", "timezone"),
+        (CUTOFF, HORIZON, "not/a-zone", "unknown timezone: 'not/a-zone'"),
     ],
 )
 def test_invalid_feature_boundary_inputs(cutoff: datetime, horizon: timedelta, timezone: str, match: str) -> None:

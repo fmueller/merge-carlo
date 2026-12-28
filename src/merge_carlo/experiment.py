@@ -6,7 +6,6 @@ from dataclasses import dataclass, fields
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, cast
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, TypeAdapter, ValidationError
 
@@ -34,7 +33,13 @@ from merge_carlo.configuration import (
 )
 from merge_carlo.reporting import describe_unset_eligibility, render_report, write_report
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
-from merge_carlo.simulation.calendars import DutyCalendar, LocalAbsence, WeeklyWindow, materialize_run_bounds
+from merge_carlo.simulation.calendars import (
+    DutyCalendar,
+    LocalAbsence,
+    WeeklyWindow,
+    materialize_run_bounds,
+    time_zone,
+)
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import Abandonment, OriginOverride, RevisionLoops
 from merge_carlo.simulation.integration import QUEUE_OUTCOME_SOURCES
@@ -349,9 +354,9 @@ def _calibrated_pipeline_values(model: CalibratedModel, config: ScenarioConfig) 
 
 def _execution(model: CalibratedModel, config: ScenarioConfig) -> ExecutionConfig:
     try:
-        zone = ZoneInfo(model.timezone)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ValueError("model has an invalid timezone") from None
+        zone = time_zone(model.timezone)
+    except ValueError as exc:
+        raise ValueError(f"model has an {exc}") from None
     if config.execution is not None:
         return config.execution
     local_cutoff = model.training_cutoff.astimezone(zone)

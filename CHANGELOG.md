@@ -152,6 +152,14 @@ Notable user-facing changes are recorded here using
 
 ### Fixed
 
+- merge-carlo now runs where the operating system has no time-zone database, such as Windows and
+  some minimal containers. Before, `demo` stopped with `unknown timezone: UTC`, and `simulate`
+  refused valid scenario files. The package `tzdata` is now installed with it and supplies only
+  zones that the system does not have, so results on other systems stay the same. It was not
+  tested on Windows. See
+  [where time-zone rules come from](docs/calendars.md#where-time-zone-rules-come-from).
+- `calibrate`, `prepare-validation`, `simulate` and the live workflow script now name an unknown time
+  zone when they refuse it.
 - Calibrating a dataset collected after the training cutoff now uses its dated history from before
   the cutoff instead of finding no pull requests, and states this in its outputs. It fails without
   writing a model when no pull request is usable. This also holds for the Python API and the live

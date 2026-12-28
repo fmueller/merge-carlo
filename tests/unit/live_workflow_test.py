@@ -687,6 +687,17 @@ def test_runner_rejects_more_than_five_repositories() -> None:
         workflow._options(namespace)
 
 
+@pytest.mark.usefixtures("no_network")
+def test_runner_names_an_unknown_timezone_but_no_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token = "github_pat_" + "Zq7Xw9Kv" * 10
+    monkeypatch.setenv("GITHUB_TOKEN", token)
+    for name, shown in (("Europe", "Europe"), (token, "[REDACTED]")):
+        assert workflow.main(["--repo", "example/repo", "--out", str(tmp_path / "out"), "--timezone", name]) == 2
+        assert capsys.readouterr().err == f"ERROR: unknown timezone: '{shown}'\n"
+
+
 def test_main_continues_after_a_blocked_repository_and_matches_generated_horizon(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

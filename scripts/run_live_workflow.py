@@ -21,7 +21,6 @@ from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
 from typing import cast
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -48,6 +47,7 @@ from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
 from merge_carlo.github import CredentialError, GitHubTransport, TransportLimits, github_token
 from merge_carlo.inspection import write_inspection
+from merge_carlo.simulation.calendars import time_zone
 from merge_carlo.simulation.messages import quoted
 from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey
 
@@ -285,7 +285,7 @@ def _reviewer_candidates(data: dict[str, object]) -> list[str]:
 
 def _default_start(cutoff: datetime, timezone: str) -> datetime:
     """Return the local time one day after the cutoff, in the whole seconds that the scenario file holds."""
-    return cutoff.astimezone(ZoneInfo(timezone)).replace(tzinfo=None, microsecond=0) + timedelta(days=1)
+    return cutoff.astimezone(time_zone(timezone)).replace(tzinfo=None, microsecond=0) + timedelta(days=1)
 
 
 def _cutoff_for(start: datetime | None, timezone: str) -> str | None:
@@ -293,7 +293,7 @@ def _cutoff_for(start: datetime | None, timezone: str) -> str | None:
     if start is None:
         return None
     try:
-        cutoff = (start - timedelta(days=1)).replace(tzinfo=ZoneInfo(timezone)).astimezone(UTC)
+        cutoff = (start - timedelta(days=1)).replace(tzinfo=time_zone(timezone)).astimezone(UTC)
         matches = _default_start(cutoff, timezone) == start
     except OverflowError:
         return None
@@ -351,10 +351,7 @@ def _default_scenarios(
     replications: int = 50,
 ) -> Path:
     _assert_safe_path(path)
-    try:
-        local_start = _default_start(cutoff, timezone)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise RunnerInputError("invalid timezone") from None
+    local_start = _default_start(cutoff, timezone)
     config = {
         "schema_version": 1,
         "execution": {
@@ -689,9 +686,10 @@ def _options(namespace: argparse.Namespace) -> RunnerOptions:
     if namespace.horizon_days < 1:
         raise RunnerInputError("horizon-days must be positive")
     try:
-        ZoneInfo(namespace.timezone)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise RunnerInputError("invalid timezone") from None
+        time_zone(namespace.timezone)
+    except ValueError:
+        # The whole name, because _safe_error would not find a token in a shortened one.
+        raise RunnerInputError(f"unknown timezone: {namespace.timezone!r}") from None
     try:
         limits = TransportLimits(
             max_pages=namespace.max_pages,

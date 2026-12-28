@@ -1,11 +1,11 @@
 ---
 id: T-145-run-without-a-system-time-zone-database
 title: Run without a system time-zone database
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#goals
 dependencies: []
-updated_at: "2026-12-28T04:50:02Z"
+updated_at: "2026-12-28T07:35:13Z"
 ---
 
 # T-145-run-without-a-system-time-zone-database Run without a system time-zone database
@@ -35,3 +35,4 @@ To reproduce: `PYTHONTZPATH= merge-carlo demo --out d --replications 2`, in an e
 ## Implementation Notes
 
 - Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `ab8fc9f`, and reproduced by the outer loop.
+- 2026-12-28T07:35:13Z: verification pass

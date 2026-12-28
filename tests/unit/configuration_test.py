@@ -296,6 +296,9 @@ scenarios:
     with pytest.raises(ValueError, match=r"calendars\.0\.windows\.0\.start: Value error, write a local time in quotes"):
         load_scenario_config(path)
     text = path.read_text(encoding="utf-8").replace("12:00:00", '"12:00:00"')
+    path.write_text(text.replace("09:00:00+02:00", '"09:00:00"').replace("Europe/Berlin", "Europe"), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"calendars\.0: Value error, unknown timezone: 'Europe'"):
+        load_scenario_config(path)
     path.write_text(text.replace("09:00:00+02:00", '"09:00:00,5"'), encoding="utf-8")
     with pytest.raises(ValueError, match="without an offset"):
         load_scenario_config(path)

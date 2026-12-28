@@ -5,7 +5,8 @@ file](configuration.md#persisted-execution) and for the Python API
 `merge_carlo.simulation.calendars` behind them.
 
 - A `DutyCalendar` describes one reviewer's declared availability in an IANA
-  timezone understood by Python `zoneinfo` and the installed timezone database.
+  timezone, such as `Europe/Berlin`. [Where time-zone rules come from](#where-time-zone-rules-come-from)
+  says which names are known.
 - A `WeeklyWindow` has a unique name within the calendar, a weekday (Monday is
   0, Sunday is 6), and naive local start/end times. An end earlier than the
   start belongs to the following local date. Equal endpoints are rejected;
@@ -69,6 +70,26 @@ assert bounds.observation.seconds == 687600  # eight local days minus one hour
 
 These are declared duty seconds, not inferred service effort. No holidays are
 added automatically.
+
+## Where time-zone rules come from
+
+Python looks up each zone by its name, first in the time-zone database of the operating
+system. If the zone is not there, Python takes it from the package `tzdata`, which is
+installed with merge-carlo. Windows and some minimal containers have no database, so all
+their zones come from the package. Some Linux systems lack only older names, such as
+`US/Pacific`. If both know a zone, the rules of the system apply, even if the package is
+newer.
+
+Countries change their rules, and the databases follow at different times. Two computers
+can therefore turn the same local time into different UTC times, and the same inputs and
+seed can then give different results. To be sure that two computers use the same rules,
+install the same version of `tzdata` on both, and set the environment variable
+`PYTHONTZPATH` to an empty value for every command, including `calibrate`. Python then
+ignores the system's database. Results do not record which rules were used; see
+[what the artifacts leave out](artifacts.md#time-zone-rules-are-not-recorded).
+
+A name that neither knows is refused with `unknown timezone` and the name. So is a name
+that is only a region, such as `Europe`. `validate` refuses both without naming them.
 
 ## Capacity scenarios
 

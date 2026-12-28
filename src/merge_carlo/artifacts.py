@@ -87,6 +87,7 @@ _RUN_REASONS = (
 )
 # "When the model version changes" in docs/artifacts.md says when to raise this.
 MODEL_VERSION = "fifo-v0.1"
+# Without tzdata: "Time-zone rules are not recorded" in docs/artifacts.md says why.
 DEPENDENCY_NAMES = ("numpy", "simpy", "pydantic", "httpx", "pyyaml", "typer")
 # Every release so far has published these nine files. If that changes, overwrite must still accept this set.
 _BUNDLE = frozenset(

@@ -177,7 +177,7 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
     assert str(tmp_path).encode() not in published
 
     code, output = run("prepare-validation", *prepare, "--timezone", "Nowhere/Land", "--out", tmp_path / "bad")
-    assert code == 2, output
+    assert code == 2 and "unknown timezone: 'Nowhere/Land'" in output, output
 
     with sqlite3.connect(tmp_path / "data/dataset.sqlite") as database:
         database.execute("UPDATE pull_requests SET payload = '{}' WHERE id = 1")

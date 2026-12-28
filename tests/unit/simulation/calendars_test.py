@@ -1,4 +1,5 @@
-from collections.abc import Callable
+import zoneinfo
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
@@ -15,6 +16,7 @@ from merge_carlo.simulation.calendars import (
     WeeklyWindow,
     _local_to_utc,
     materialize_run_bounds,
+    time_zone,
 )
 
 
@@ -207,6 +209,45 @@ def test_run_increment_endpoints_are_validated() -> None:
         materialize_run_bounds(datetime(2026, 10, 26, 2, 30), "Europe/Berlin", horizon_days=1, warmup_days=1)
 
 
+@pytest.fixture
+def no_system_zones() -> Iterator[None]:
+    """Hide the system's time-zone database. zoneinfo caches zones, so forget them on both sides."""
+    paths = zoneinfo.TZPATH
+    zoneinfo.reset_tzpath(to=())
+    ZoneInfo.clear_cache()
+    yield
+    zoneinfo.reset_tzpath(to=paths)
+    ZoneInfo.clear_cache()
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("no_system_zones")
+def test_named_zones_work_without_a_system_database() -> None:
+    sundays = DutyCalendar("Europe/Berlin", (WeeklyWindow("Sunday", 6, time(9), time(17)),))
+    # Berlin's clocks change on the second Sunday.
+    duty = sundays.materialize(UTCInterval(utc("2026-03-22T00:00"), utc("2026-03-30T00:00")))
+    assert [interval.start for interval in duty] == [utc("2026-03-22T08:00"), utc("2026-03-29T07:00")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        # A folder of the tzdata package, two names that Python would import from it, and a file in it that is no zone.
+        ("Europe", "'Europe'"),
+        ("America.Argentina/Buenos_Aires", "'America.Argentina/Buenos_Aires'"),
+        ("America/__init__/New_York", "'America/__init__/New_York'"),
+        ("__init__.py", "'__init__.py'"),
+        ("a/" * 300 + "UTC", f"'{'a/' * 25}…{'a/' * 13}UTC'"),
+        ("Mars/\x1b[31m", r"'Mars/\x1b[31m'"),
+    ],
+)
+def test_a_name_that_is_no_zone_is_refused_and_named(name: str, shown: str) -> None:
+    with pytest.raises(ValueError) as refusal:
+        time_zone(name)
+    assert str(refusal.value) == f"unknown timezone: {shown}"
+
+
 @pytest.mark.unit
 def test_invalid_contracts_fail_clearly() -> None:
     for weekday in (-1, 7):
@@ -218,7 +259,7 @@ def test_invalid_contracts_fail_clearly() -> None:
         WeeklyWindow("empty", 0, time(9), time(9))
     with pytest.raises(ValueError, match="naive"):
         WeeklyWindow("aware", 0, time(9, tzinfo=UTC), time(17))
-    with pytest.raises(ValueError, match="timezone"):
+    with pytest.raises(ValueError, match="unknown timezone: 'Not/AZone'"):
         DutyCalendar("Not/AZone", ())
     with pytest.raises(ValueError, match="unique"):
         DutyCalendar("UTC", (WeeklyWindow("same", 0, time(9), time(17)),) * 2)

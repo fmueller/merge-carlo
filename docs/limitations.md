@@ -510,7 +510,10 @@ probability with the resulting AI share.
 Purpose-keyed streams provide deterministic pseudorandom draws, not a proof of
 statistical independence or cryptographic randomness. Reproducibility assumes
 the same key encoding, PCG64, NumPy environment, and sampling calls; arbitrary
-NumPy upgrades are not a promise of identical distribution samples. Callers
+NumPy upgrades are not a promise of identical distribution samples. Reproducibility
+also assumes the same time-zone rules, which come from the operating system or, if a zone is
+missing there, from the package `tzdata`. Artifacts do not record them; see
+[where time-zone rules come from](calendars.md#where-time-zone-rules-come-from). Callers
 must use stable proposal/revision/purpose identities and omit scenario IDs for
 shared latent variables. The factory cannot infer the semantic role of a string.
 The FIFO engine keys verification decisions by proposal ID and revision with
@@ -1533,7 +1536,7 @@ reviewer absences without changing arrivals. These are declared assumptions;
 more capacity is not a claim of productivity gain. Naive ambiguous and
 nonexistent local boundaries are rejected before simulation; offset-aware
 absence boundaries explicitly select UTC instants.
-UTC intervals depend on the installed IANA timezone database. See
+UTC intervals depend on the time-zone rules in use. See
 [calendar semantics](calendars.md) for the exact boundary and warm-up rules.
 
 ## Congestion

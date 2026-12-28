@@ -301,6 +301,17 @@ other. With 500 sets that added 6 to 14 seconds.
 A file that is valid JSON but not a summary can cost several gigabytes, because the reader collects an error of up to
 about 3 KB for every invalid value. Run `report` only on bundles that you trust.
 
+## Time-zone rules are not recorded
+
+`dependency_versions` in `manifest.json` and `model.json` leaves out `tzdata`. On most
+systems the rules come from the operating system, so the version of the package would
+suggest a source that was not used. If you want to compare runs later, note the versions of
+the system's database and of `tzdata` yourself. `resolved-scenarios.json` holds the bounds
+of the run in UTC, but duty, absences and weekly deployment times as declared, so it does
+not show every effect of different rules. The rules also decide where the training weeks in
+`model.json` begin and end. See
+[where time-zone rules come from](calendars.md#where-time-zone-rules-come-from).
+
 ## Reading older artifacts
 
 This rule covers the files that a later command reads: `model.json`,

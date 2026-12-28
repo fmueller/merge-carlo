@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import median
 from typing import Literal, Self
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
@@ -19,7 +18,7 @@ from pydantic.dataclasses import dataclass
 
 from merge_carlo.calibration import DurationDistribution, Unavailable, service_distribution
 from merge_carlo.reporting import markdown, wilson
-from merge_carlo.simulation.calendars import UTCInterval
+from merge_carlo.simulation.calendars import UTCInterval, time_zone
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.engine import Reviewer, RevisionLoops, run_fifo
 from merge_carlo.simulation.randomness import random_stream
@@ -481,10 +480,7 @@ def load_validation_evidence(path: Path) -> HeldOutEvidence:
 
 
 def weekly_counts(event_seconds: tuple[float, ...], start: datetime, end: datetime, timezone: str) -> tuple[int, ...]:
-    try:
-        zone = ZoneInfo(timezone)
-    except ZoneInfoNotFoundError:
-        raise ValueError("invalid replay timezone") from None
+    zone = time_zone(timezone)
     keys: list[tuple[int, int]] = []
     day = start.astimezone(zone).date()
     last = (end - timedelta(microseconds=1)).astimezone(zone).date()

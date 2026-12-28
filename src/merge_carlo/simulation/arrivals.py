@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 
-from merge_carlo.simulation.calendars import UTCInterval, _local_to_utc, _zone
+from merge_carlo.simulation.calendars import UTCInterval, _local_to_utc, time_zone
 from merge_carlo.simulation.domain import PullRequest, WorkOrigin
 from merge_carlo.simulation.randomness import random_stream
 
@@ -111,7 +111,7 @@ def generate_proposals(
         raise ValueError("training weeks must be unique")
     ordered = sorted(templates, key=lambda template: template.week_start)
     pool = tuple(arrival for template in ordered for arrival in template.arrivals)
-    zone = _zone(timezone)
+    zone = time_zone(timezone)
     local_start = span.start.astimezone(zone).date()
     monday = local_start - timedelta(days=local_start.weekday())
     local_end = span.end.astimezone(zone).replace(tzinfo=None)

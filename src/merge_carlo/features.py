@@ -5,11 +5,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal, cast
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from merge_carlo.attribution import AttributionConfig, resolve_attribution
 from merge_carlo.completeness import stopped_by
 from merge_carlo.simulation.arrivals import TemplateArrival, WeekTemplate
+from merge_carlo.simulation.calendars import time_zone
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.store import CISource, Status, known_from
 
@@ -605,10 +606,7 @@ def build_features(
     cutoff = cutoff.astimezone(UTC)
     if outcome_horizon <= timedelta(0):
         raise ValueError("outcome horizon must be positive")
-    try:
-        zone = ZoneInfo(timezone)
-    except ZoneInfoNotFoundError:
-        raise ValueError("invalid timezone") from None
+    zone = time_zone(timezone)
     manifest = data.get("manifest")
     if data.get("schema_version") != 1 or not isinstance(manifest, dict):
         raise ValueError("invalid projected feature input")

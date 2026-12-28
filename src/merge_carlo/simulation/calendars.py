@@ -10,12 +10,19 @@ from datetime import UTC, date, datetime, time, timedelta
 from datetime import timezone as FixedOffset
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from merge_carlo.simulation.messages import quoted
 
-def _zone(name: str) -> ZoneInfo:
+
+def time_zone(name: str) -> ZoneInfo:
+    """Return a zone by its IANA name, from the system's database or else from the `tzdata` package."""
+    folder = name.rpartition("/")[0]
     try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise ValueError(f"unknown timezone: {name[:80]}") from exc
+        # zoneinfo imports a folder of the package as a module, which would also find a.b/c and a/b/__init__/c.
+        if "." not in folder and "__init__" not in folder:
+            return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError, RecursionError):
+        pass  # An OSError if the name is a folder, such as Europe. A RecursionError if it has hundreds of folders.
+    raise ValueError(f"unknown timezone: {quoted(name)}")
 
 
 def _local_to_utc(local: datetime, zone: ZoneInfo) -> datetime:
@@ -115,7 +122,7 @@ class LocalAbsence:
 
     def materialize(self, timezone: str) -> UTCInterval:
         """Resolve each boundary, then validate elapsed ordering in UTC."""
-        zone = _zone(timezone)
+        zone = time_zone(timezone)
         start = self.start.astimezone(UTC) if self.start.tzinfo is not None else _local_to_utc(self.start, zone)
         end = self.end.astimezone(UTC) if self.end.tzinfo is not None else _local_to_utc(self.end, zone)
         return UTCInterval(start, end)
@@ -144,7 +151,7 @@ def materialize_run_bounds(
 
     if horizon_days <= 0 or warmup_days < 0:
         raise ValueError("horizon days must be positive and warmup days nonnegative")
-    zone = _zone(timezone)
+    zone = time_zone(timezone)
     start = _local_to_utc(observation_start, zone)
     end = _local_to_utc(observation_start + timedelta(days=horizon_days), zone)
     warmup_start = _local_to_utc(observation_start - timedelta(days=warmup_days), zone)
@@ -160,7 +167,7 @@ class DutyCalendar:
     absences: tuple[LocalAbsence, ...] = ()
 
     def __post_init__(self) -> None:
-        _zone(self.timezone)
+        time_zone(self.timezone)
         if len({window.name for window in self.windows}) != len(self.windows):
             raise ValueError("weekly window names must be unique within a calendar")
         for absence in self.absences:
@@ -173,7 +180,7 @@ class DutyCalendar:
         duty. Include the preceding local date for overnight carry-in shifts.
         """
 
-        zone = _zone(self.timezone)
+        zone = time_zone(self.timezone)
         intervals: list[UTCInterval] = []
         for day in _local_dates(span, zone):
             for window in self.windows:
@@ -240,13 +247,13 @@ class WeeklySchedule:
     times: tuple[WeeklyTime, ...]
 
     def __post_init__(self) -> None:
-        _zone(self.timezone)
+        time_zone(self.timezone)
         if not self.times or len(set(self.times)) != len(self.times):
             raise ValueError("a weekly schedule needs at least one weekly time, each only once")
 
     def materialize(self, span: UTCInterval) -> tuple[datetime, ...]:
         """Return the sorted UTC times within the half-open span, by the rules for duty boundaries."""
-        zone = _zone(self.timezone)
+        zone = time_zone(self.timezone)
         found = []
         for day in _local_dates(span, zone):
             for item in self.times:

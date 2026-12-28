@@ -889,7 +889,7 @@ def test_scenario_and_execution_resolution_preserve_demand_capacity_and_timezone
     )
     fallback = _execution(local_cutoff, ScenarioConfig(schema_version=1, scenarios=()))
     assert fallback.observation_start == datetime(2026, 8, 31)
-    with pytest.raises(ValueError, match="model has an invalid timezone"):
+    with pytest.raises(ValueError, match="model has an unknown timezone: 'not/a-zone'"):
         _execution(replace(model(), timezone="not/a-zone"), ScenarioConfig(schema_version=1, scenarios=()))
 
 
@@ -3278,7 +3278,7 @@ def test_an_error_from_the_model_names_no_file_of_scenarios_or_assumptions(tmp_p
     assert result.output.startswith("Cannot simulate: assumption set 'base': active service and its factors")
     write_model(tmp_path / "model.json", replace(model(), timezone="Mars/\x1b[31m"))
     result = CliRunner().invoke(app, args)
-    assert result.output == "Cannot simulate: model has an invalid timezone\n"
+    assert result.output == "Cannot simulate: model has an unknown timezone: 'Mars/\\x1b[31m'\n"
     # Without an execution, the run starts at the model's cutoff, here at a midnight that a time change skips.
     cutoff = datetime(2026, 9, 6, 12, tzinfo=UTC)
     write_model(tmp_path / "model.json", replace(model(), timezone="America/Santiago", training_cutoff=cutoff))
