@@ -117,7 +117,6 @@ def test_release_workflows_are_tokenless_and_gate_the_versioned_artifact() -> No
     assert "environment:\n      name: pypi" in release
     assert "environment:\n      name: testpypi" in test_index
     assert "RELEASE_TAG" in release and "RELEASE_TAG" in test_index
-    assert "Live GitHub integration has not been run." in release
     release_notes = (ROOT / "docs" / "release-notes-v0.1.0.md").read_text(encoding="utf-8")
     assert "Live GitHub integration has not been run." in release_notes
 
@@ -165,24 +164,47 @@ def test_release_workflows_are_tokenless_and_gate_the_versioned_artifact() -> No
         assert "SystemExit" in identity_run
         assert "origin/main" in identity_run
         assert "does not match package version" in identity_run
-        if name == "release.yml":
-            assert "Live GitHub integration has not been run." in identity_run
-            assert "No authorized dataset was" in identity_run
 
 
 @pytest.mark.unit
-def test_release_identity_gate_rejects_missing_evidence(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("notes", "missing"),
+    [
+        pytest.param(
+            "- **Live evidence for v0.1.0:** `helm/helm` was collected once.\n"
+            "- **Held-out validation for v0.1.0**: Failed four of five gates.\n",
+            None,
+            id="stated",
+        ),
+        pytest.param("## Live evidence for v0.1.0: None.\n", "Live evidence for v0.1.0:", id="heading-only"),
+        pytest.param("Live evidence for v0.1.0: None.\n", "Held-out validation for v0.1.0:", id="silent-on-validation"),
+        pytest.param(
+            "- **Live evidence for v0.1.0:**\n- **Held-out validation for v0.1.0:** Not run.\n",
+            "Live evidence for v0.1.0:",
+            id="empty-label",
+        ),
+        pytest.param(
+            "- **Live evidence for v0.0.9:** None.\n- **Held-out validation for v0.0.9:** Not run.\n",
+            "Live evidence for v0.1.0:",
+            id="copied-from-an-earlier-version",
+        ),
+    ],
+)
+def test_release_gate_requires_evidence_stated_for_the_tag(tmp_path: Path, notes: str, missing: str | None) -> None:
     repository = _release_fixture(tmp_path)
     result = _run_gate(
         _gate_script("release.yml", "Verify release identity and evidence notes"),
         repository,
         RELEASE_TAG="v0.1.0",
         RELEASE_PRERELEASE="false",
-        RELEASE_NOTES="missing evidence",
+        RELEASE_NOTES=notes,
     )
 
-    assert result.returncode != 0
-    assert "live integration was not run" in result.stderr
+    if missing is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert missing in result.stderr
 
 
 @pytest.mark.unit

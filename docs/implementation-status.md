@@ -141,10 +141,11 @@ counts (T-037).
   incomplete-collection safeguards plus one calibration-to-simulation contract
   defect, fixed before T-063. No authorized dataset was
   collected as evidence for the published releases.
-- **v0.2.0 is not validated.** T-048 collected the public repository `helm/helm` with a token and
-  completed one held-out validation, which [failed four of five
-  gates](research/merge-carlo-helm-findings.md#second-exercise-with-prepare-validation). No private repository
-  and no real team was collected or calibrated.
+- **v0.2.0 is not validated.** On 2026-12-23, T-048 collected the public repository `helm/helm` with a
+  token, using a development version, and completed one held-out validation, which [failed four of five
+  gates](research/merge-carlo-helm-findings.md#second-exercise-with-prepare-validation). Later changes to
+  collection were tested only with synthetic GitHub answers. No private repository and no real team
+  was collected or calibrated.
 - **CI checks, merge queue history, delivery history, messages about missing access, and the current
   handling of rate limits and [live workflow script](live-workflow.md) were tested only with synthetic GitHub answers.** The token
   permissions for merge queue history are [inferred from their names](cohort-collection.md#access).
@@ -202,8 +203,6 @@ publications still require maintainer approval.
 
 Open work, tracked against the active v0.2.0 spec unless noted, includes:
 
-- T-139 release notes that can state the live evidence of v0.2.0. The publishing workflow accepts
-  only notes that say live integration has not been run, so this comes before a v0.2.0 release.
 - T-102 mutation testing of decorated functions such as `@property` methods and
   Pydantic validators, which waits for a mutmut release.
 - T-036 Taskrail reopening support. Taskrail 0.4.0 can unblock blocked tasks

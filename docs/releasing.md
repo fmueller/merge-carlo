@@ -99,10 +99,11 @@ Verify TestPyPI metadata and install the exact version in an isolated
 environment; exercise `--version`, `--help`, and the offline demo. Index
 visibility alone is not installation evidence. Only after that rehearsal
 succeeds should a maintainer create the published GitHub release using the
-existing tag. Base the release body on
-[`release-notes-v0.1.1.md`](release-notes-v0.1.1.md), including the explicit
-statement that live GitHub integration was not run. Use the release wording
-finalized before tagging, without upgrading the model evidence claims:
+existing tag. The release body needs the two lines described in
+[Evidence lines in the release notes](#evidence-lines-in-the-release-notes).
+Use the release wording finalized before tagging, without upgrading the model
+evidence claims. The v0.1.1 notes in this example predate the rule and would not
+pass it now:
 
 ```bash
 gh release create v0.1.1 --repo fmueller/merge-carlo --verify-tag \
@@ -111,9 +112,7 @@ gh release create v0.1.1 --repo fmueller/merge-carlo --verify-tag \
 
 `release.yml` then requires the release tag to match the package version, point
 at the current `main` commit, be stable rather than a prerelease, and contain
-the release evidence text before PyPI trusted publishing can start. That text says that live
-GitHub integration has not been run, which is no longer true for v0.2.0. T-139 has to settle
-this before its release.
+both evidence lines before PyPI trusted publishing can start.
 
 After the PyPI workflow succeeds, verify both published distributions and their
 metadata, install `merge-carlo==0.1.1` from PyPI in a clean environment, and run
@@ -121,6 +120,29 @@ metadata, install `merge-carlo==0.1.1` from PyPI in a clean environment, and run
 Record the release/tag target, workflow runs, index URLs, and installation/demo
 outcomes in T-067. Only then describe the package install instructions as
 verified and confirm that the dated changelog's release/tag links resolve.
+
+## Evidence lines in the release notes
+
+The notes must state what live evidence and what held-out validation the release has. `release.yml`
+looks for one line for each, starting with a fixed label that contains the release tag. For v0.2.0
+these lines would be true:
+
+```markdown
+- **Live evidence for v0.2.0:** A development version collected core data of one public repository,
+  `helm/helm`, with a token on 2026-12-23. Later changes to collection, and all collection of CI
+  checks, merge queue history and delivery history, were tested only with synthetic GitHub answers.
+- **Held-out validation for v0.2.0:** One run with that development version, against
+  `helm/helm`, failed four of five gates.
+```
+
+The statement must begin on the same line as its label. A `-` or `*` list marker and `**` bold are optional,
+and a heading does not count. If a release has no such evidence, say so after the label, for example "None."
+or "Not run."
+
+**The workflow cannot check that a statement is true. A person must compare both lines with
+[implementation status](implementation-status.md) before publishing the release.** Labels
+copied from an earlier version do not pass, but they do once the version in them is changed, so
+read the statements again for each release. The published notes of v0.1.0 and v0.1.1 stay as they are.
 
 ## Failure and rollback behavior
 
