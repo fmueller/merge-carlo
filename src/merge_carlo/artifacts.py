@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import json
+import os
 import platform
 import shutil
 import tempfile
@@ -1077,21 +1078,29 @@ def rewrite_report_in_bundle(
     overwrite: bool = False,
     validation_status: Literal["not_performed", "pass", "fail", "insufficient_evidence"] | None = None,
 ) -> None:
-    """Replace an in-bundle report while keeping its manifest hash current."""
+    """Replace only report.md and manifest.json of a bundle, and never touch its other entries.
+
+    The manifest is replaced last. Until then, a failure or an interrupt restores the old report.
+    A process killed between the renames, or a failed restore, leaves a report that is missing or does
+    not match the manifest hash, and the old report in the sibling staging directory. Running it again
+    repairs both.
+    """
     if results.is_symlink() or not results.is_dir():
         raise ValueError("results must be a directory, not a symlink or file")
-    report = results / "report.md"
+    # The parent of "." is "." too, which would put the staging directory inside the bundle.
+    results = results.resolve()
+    report, manifest_path = results / "report.md", results / "manifest.json"
+    for path in (report, manifest_path):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"{path.name} in the results directory is not a regular file; put a regular file there")
     if report.exists() and not overwrite:
         raise FileExistsError("nonempty report output; explicitly request overwrite")
-    results.parent.mkdir(parents=True, exist_ok=True)
-    staging_root = Path(tempfile.mkdtemp(prefix=f".{results.name}-report-", dir=results.parent))
-    stage = staging_root / "bundle"
-    backup = staging_root / "previous"
+    stage = Path(tempfile.mkdtemp(prefix=f".{results.name}-report-", dir=results.parent))
+    new_report, new_manifest, previous = stage / "report.md", stage / "manifest.json", stage / "previous-report.md"
     try:
-        shutil.copytree(results, stage)
-        write_report(text, stage / "report.md", overwrite=True)
-        manifest_path = stage / "manifest.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        write_report(text, new_report, overwrite=True)
+        shutil.copy2(manifest_path, new_manifest)
+        manifest = json.loads(new_manifest.read_text(encoding="utf-8"))
         if (
             not isinstance(manifest, dict)
             or type(manifest.get("schema_version")) is not int
@@ -1099,17 +1108,29 @@ def rewrite_report_in_bundle(
             or not isinstance(manifest.get("content_hashes"), dict)
         ):
             raise ValueError("invalid results manifest contract")
-        hashes = manifest["content_hashes"]
-        hashes["report.md"] = hashlib.sha256((stage / "report.md").read_bytes()).hexdigest()
+        manifest["content_hashes"]["report.md"] = hashlib.sha256(new_report.read_bytes()).hexdigest()
         if validation_status is not None:
             manifest["validation_status"] = validation_status
-        _write(manifest_path, manifest)
-        results.rename(backup)
-        try:
-            stage.rename(results)
-        except OSError:
-            backup.rename(results)
-            raise
-    finally:
-        if staging_root.exists():
-            shutil.rmtree(staging_root)
+        _write(new_manifest, manifest)
+        if overwrite:
+            if report.exists():
+                report.rename(previous)
+            new_report.rename(report)
+        else:
+            # Unlike a rename, a link never replaces a report that appeared after the first check.
+            try:
+                os.link(new_report, report)
+            except FileExistsError:
+                raise FileExistsError("nonempty report output; explicitly request overwrite") from None
+        new_manifest.replace(manifest_path)
+    except BaseException:
+        # The staged manifest is gone only when both new files are in place.
+        if new_manifest.exists():
+            if previous.exists():
+                previous.replace(report)
+            elif not new_report.exists() or (report.exists() and report.samefile(new_report)):
+                report.unlink()
+        # Not in a finally block: a failed restore must leave the old report in the stage.
+        shutil.rmtree(stage)
+        raise
+    shutil.rmtree(stage)

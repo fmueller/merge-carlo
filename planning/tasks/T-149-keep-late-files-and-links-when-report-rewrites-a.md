@@ -1,11 +1,11 @@
 ---
 id: T-149-keep-late-files-and-links-when-report-rewrites-a
 title: Keep late files and links when report rewrites a bundle
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#goals
 dependencies: []
-updated_at: "2026-12-28T04:58:38Z"
+updated_at: "2026-12-28T12:59:31Z"
 ---
 
 # T-149-keep-late-files-and-links-when-report-rewrites-a Keep late files and links when report rewrites a bundle
@@ -41,3 +41,4 @@ Two cases go wrong:
 ## Implementation Notes
 
 - Found while T-143 checked which commands delete files they did not write.
+- 2026-12-28T12:59:31Z: verification pass

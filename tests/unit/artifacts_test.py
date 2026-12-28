@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import replace
@@ -15,7 +16,13 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from merge_carlo.artifacts import Evidence, _summary_bound, spreadsheet, write_experiment
+from merge_carlo.artifacts import (
+    Evidence,
+    _summary_bound,
+    rewrite_report_in_bundle,
+    spreadsheet,
+    write_experiment,
+)
 from merge_carlo.reporting import (
     BATCH_MEASURES,
     FRICTION_MEASURES,
@@ -26,6 +33,7 @@ from merge_carlo.reporting import (
     json_values,
     render_report,
     wilson,
+    write_report,
 )
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI, TemplateArrival, WeekTemplate
 from merge_carlo.simulation.calendars import (
@@ -372,6 +380,148 @@ def test_publication_rename_failure_restores_previous(
         write_experiment(experiment(1), evidence(), out, overwrite=True)
     assert tree(out) == before
     assert list(tmp_path.iterdir()) == [out]
+
+
+@pytest.mark.parametrize(
+    "add",
+    [
+        lambda path: None,
+        lambda path: path.symlink_to("../outside/file"),
+        lambda path: path.symlink_to(path.parent.parent / "outside"),
+        lambda path: path.symlink_to("nowhere"),
+        os.mkfifo,
+    ],
+    ids=["late file only", "relative link", "link to a directory", "dangling link", "fifo"],
+)
+def test_report_rewrite_leaves_every_other_entry_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, add: Callable[[Path], object]
+) -> None:
+    out = tmp_path / "out"
+    released_bundle(out)
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "file").write_text("outside")
+    (out / "notes").mkdir()
+    add(out / "notes" / "mine")
+    (out / "manifest.json").chmod(0o640)
+
+    def entries() -> dict[Path, tuple[int, int, int]]:
+        ours = {out, out / "report.md", out / "manifest.json"}
+        found = {path: path.lstat() for path in tmp_path.rglob("*") if path not in ours}
+        return {path: (stat.st_ino, stat.st_mode, stat.st_mtime_ns) for path, stat in found.items()}
+
+    def write(text: str, stage: Path, *, overwrite: bool) -> None:
+        write_report(text, stage, overwrite=overwrite)
+        add_file(out)
+
+    before = entries()
+    monkeypatch.setattr("merge_carlo.artifacts.write_report", write)
+    rewrite_report_in_bundle(out, "new", overwrite=True, validation_status="pass")
+    after = entries()
+    assert after.pop(out / "late.txt")
+    assert after == before
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert (out / "report.md").read_text() == "new"
+    assert manifest["content_hashes"]["report.md"] == hashlib.sha256(b"new").hexdigest()
+    assert manifest["validation_status"] == "pass"
+    assert (out / "manifest.json").stat().st_mode & 0o777 == 0o640
+
+
+def test_report_rewrite_keeps_a_report_that_appears_without_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    before = released_bundle(out)
+    (out / "report.md").unlink()
+    link = os.link
+
+    def link_after_the_last_check(source: Path, target: Path) -> None:
+        target.write_text("late")
+        link(source, target)
+
+    monkeypatch.setattr(os, "link", link_after_the_last_check)
+    with pytest.raises(FileExistsError, match="explicitly request overwrite"):
+        rewrite_report_in_bundle(out, "new")
+    assert tree(tmp_path) == {"out": b"dir"} | {f"out/{name}": data for name, data in before.items()} | {
+        "out/report.md": b"late"
+    }
+
+
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize(
+    ("had_report", "overwrite", "step"),
+    [(True, True, 1), (True, True, 2), (True, True, 3)]
+    + [(False, True, 1), (False, True, 2), (False, False, 1), (False, False, 2)],
+)
+def test_stopped_report_rewrite_leaves_the_old_or_the_new_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, had_report: bool, overwrite: bool, step: int, moved: bool
+) -> None:
+    out = tmp_path / "out"
+    released_bundle(out)
+    if not had_report:
+        (out / "report.md").unlink()
+    before = tree(tmp_path)
+    stops = iter(range(1, 10))
+
+    def stop(move: Callable[[Path, Path], object]) -> Callable[[Path, Path], None]:
+        def moving(path: Path, target: Path) -> None:
+            # write_report moves its own temporary file inside the staging directory.
+            now = out in (path.parent, target.parent) and next(stops) == step
+            if now and not moved:
+                raise OSError("stopped")
+            move(path, target)
+            if now:
+                raise KeyboardInterrupt("stopped")
+
+        return moving
+
+    monkeypatch.setattr(Path, "rename", stop(Path.rename))
+    monkeypatch.setattr(Path, "replace", stop(Path.replace))
+    monkeypatch.setattr(os, "link", stop(os.link))
+    with pytest.raises((OSError, KeyboardInterrupt), match="stopped"):
+        rewrite_report_in_bundle(out, "new", overwrite=overwrite)
+    if moved and step == (3 if had_report else 2):
+        hashes = json.loads((out / "manifest.json").read_text())["content_hashes"]
+        assert (out / "report.md").read_text() == "new"
+        assert hashes["report.md"] == hashlib.sha256(b"new").hexdigest()
+        assert list(tmp_path.iterdir()) == [out]
+    else:
+        assert tree(tmp_path) == before
+
+
+def test_report_rewrite_keeps_the_old_report_when_it_cannot_be_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    released_bundle(out)
+    replace = Path.replace
+
+    def fail(path: Path, target: Path) -> Path:
+        if target.parent == out:
+            raise PermissionError("no access")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail)
+    monkeypatch.chdir(out)
+    with pytest.raises(PermissionError, match="no access"):
+        rewrite_report_in_bundle(Path("."), "new", overwrite=True)
+    assert [path.read_text() for path in tmp_path.glob(".out-report-*/previous-report.md")] == ["old"]
+
+
+@pytest.mark.parametrize(
+    ("name", "replacement"),
+    [("report.md", Path.symlink_to), ("manifest.json", Path.symlink_to), ("report.md", lambda path, _: path.mkdir())],
+)
+def test_report_rewrite_refuses_a_link_or_directory_in_place_of_its_files(
+    tmp_path: Path, name: str, replacement: Callable[[Path, Path], object]
+) -> None:
+    out = tmp_path / "out"
+    released_bundle(out)
+    (out / name).rename(tmp_path / name)
+    replacement(out / name, tmp_path / name)
+    before = tree(tmp_path)
+    with pytest.raises(ValueError, match=f"{name} in the results directory is not a regular file"):
+        rewrite_report_in_bundle(out, "new", overwrite=True)
+    assert tree(tmp_path) == before
 
 
 def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(

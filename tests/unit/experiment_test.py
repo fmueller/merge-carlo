@@ -3,6 +3,7 @@
 import hashlib
 import html
 import json
+import os
 import re
 from collections import Counter
 from dataclasses import replace
@@ -1120,6 +1121,16 @@ def test_report_renders_saved_results_with_validation_and_atomic_overwrite(
     manifest = json.loads((results / "manifest.json").read_text())
     assert manifest["content_hashes"]["report.md"] == hashlib.sha256((results / "report.md").read_bytes()).hexdigest()
     assert manifest["validation_status"] == "pass"
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "summary.json", "resolved-scenarios.json"])
+def test_report_refuses_to_read_a_special_file(tmp_path: Path, name: str) -> None:
+    # Reading a FIFO would wait forever; the null device is refused by the same check and never blocks this test.
+    (tmp_path / name).symlink_to(os.devnull)
+    source = tmp_path / "validation.json"
+    source.write_text(validation("e" * 64).model_dump_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"{name} in the results directory is not a regular file"):
+        experiment_module.report(tmp_path, source, tmp_path / "out.md")
 
 
 def test_report_rejects_an_unbound_validation_model_hash(tmp_path: Path) -> None:

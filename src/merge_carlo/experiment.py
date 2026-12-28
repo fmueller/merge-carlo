@@ -613,6 +613,11 @@ def _check_lineage(results: Path, validation: ValidationResult) -> None:
 def report(results: Path, validation: Path, out: Path, *, overwrite: bool = False) -> None:
     """Render saved results and validation without running the simulation."""
     evidence = _validation(validation)
+    for name in ("manifest.json", "summary.json", "resolved-scenarios.json"):
+        path = results / name
+        # Reading a FIFO would wait forever.
+        if path.exists() and not path.is_file():
+            raise ValueError(f"{name} in the results directory is not a regular file; put a regular file there")
     _check_lineage(results, evidence)
     text = render_report(
         results,

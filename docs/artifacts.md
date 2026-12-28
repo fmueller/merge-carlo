@@ -462,3 +462,28 @@ partially written files. If the process crashes in that interval, or another pro
 takes the name in it, the old bundle stays under the sibling `-previous` name for
 recovery. This is not a concurrent writer protocol or a power-loss durability
 guarantee.
+
+### Rendering a report into its bundle
+
+`report --out <bundle>/report.md --overwrite` replaces `report.md` and `manifest.json`,
+which holds the hash of the report, and touches nothing else. Your own files,
+subdirectories and links in the bundle stay as they are, also those that appear while
+the command runs. If `report.md` or `manifest.json` is itself a link or a special file,
+the command refuses, so it never writes to the target of a link.
+A `report.md` that another program writes meanwhile is replaced too; without `--overwrite`,
+it is kept and the command refuses. Without `--overwrite`, the filesystem must support hard
+links; if it does not, use `--overwrite`.
+
+Both new files are complete in a temporary directory beside the bundle before the first
+rename, and the manifest is replaced last. What you find after the command stops early
+depends on how it stopped:
+
+| The command stops because of | The bundle holds |
+| --- | --- |
+| An error or Ctrl+C | The old report and the old manifest, or both new files if the manifest was already replaced. If restoring the old report fails too, or you interrupt it again, the next row applies |
+| A killed process or a crash | Usually one of these pairs. In the instant between the renames, `report.md` can be missing, or new while the manifest is old. Run the command again with `--overwrite` to repair both. The old report is `previous-report.md` in the sibling directory whose name starts with `.<bundle>-report-` |
+
+A killed process, or an interrupt at the wrong moment, can leave that sibling directory
+behind; delete it when you no longer need it. Do not run another `report` or
+`simulate --overwrite` on the same bundle at the same time, because the bundle could end
+up with files of one run and the manifest of the other.

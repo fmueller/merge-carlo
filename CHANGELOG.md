@@ -171,6 +171,12 @@ Notable user-facing changes are recorded here using
   zones that the system does not have, so results on other systems stay the same. It was not
   tested on Windows. See
   [where time-zone rules come from](docs/calendars.md#where-time-zone-rules-come-from).
+- **`report --overwrite` into a bundle no longer touches your own files there.** Before, it copied the
+  whole bundle: a link became a copy of its target, a dangling link stopped the command, and a file
+  added meanwhile could be lost. Ctrl+C at the wrong moment could delete the whole bundle. Now only
+  `report.md` and `manifest.json` change. If one of them is a link, put a regular file there. See
+  [rendering a report into its bundle](docs/artifacts.md#rendering-a-report-into-its-bundle).
+- `report` refuses a named pipe in place of a results file instead of waiting forever.
 - `calibrate`, `prepare-validation`, `simulate` and the live workflow script now name an unknown time
   zone when they refuse it.
 - Calibrating a dataset collected after the training cutoff now uses its dated history from before
