@@ -1035,7 +1035,7 @@ def test_report_renders_saved_results_with_validation_and_atomic_overwrite(
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("report must not execute simulation")
 
-    monkeypatch.setattr("merge_carlo.simulation.runner.run_experiment", forbidden)
+    monkeypatch.setattr("merge_carlo.simulation.runner.run_fifo", forbidden)
     written = runner.invoke(
         app,
         [
@@ -2951,7 +2951,9 @@ comparisons:
 """
 
 
-def test_the_scenario_suite_of_the_spec_shows_every_trade_off_over_the_same_work(tmp_path: Path) -> None:
+def test_the_scenario_suite_of_the_spec_shows_every_trade_off_over_the_same_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pairs = (
         *(("short", "long"), ("trunk", "long"), ("trunk", "short")),
         *(("trunk-queue", "trunk"), ("trunk-queue", "short-queue"), ("trunk", "short-queue")),
@@ -3029,6 +3031,10 @@ def test_the_scenario_suite_of_the_spec_shows_every_trade_off_over_the_same_work
     assert [draws(name, "verification", 0.3) for name in base] == [0, 0, 0, 2]
     assert [draws(name, "integration-conflict", 0.2) for name in base] == [0, 1, 0, 0]
     assert held["long"].keys() == pulls.keys() and len(traces["long"]["batches"]) == 2
+
+    for name in ("run_fifo", "run_integration"):
+        monkeypatch.setattr(f"merge_carlo.simulation.runner.{name}", lambda *args, **kwargs: pytest.fail("simulated"))
+    assert render_report(out) == (out / "report.md").read_text()
 
     report = html.unescape((out / "report.md").read_text())
     shown = report.split("### Trade-offs of each scenario\n")[1].split("\n#")[0]

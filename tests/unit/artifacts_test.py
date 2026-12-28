@@ -123,8 +123,7 @@ def test_publish_complete_reproducible_bundle(tmp_path: Path, monkeypatch: pytes
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("reporting must not execute simulation or network")
 
-    monkeypatch.setattr("merge_carlo.simulation.runner.run_experiment", forbidden)
-    monkeypatch.setattr("merge_carlo.simulation.engine.run_fifo", forbidden)
+    monkeypatch.setattr("merge_carlo.simulation.runner.run_fifo", forbidden)
     monkeypatch.setattr("socket.socket", forbidden)
     report = render_report(out)
     assert report == (out / "report.md").read_text()
@@ -955,9 +954,7 @@ def test_scenario_only_truncation_gates_comparison_and_keeps_diagnostics(
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("reporting must not execute simulation or network")
 
-    monkeypatch.setattr("merge_carlo.simulation.runner.run_experiment", forbidden)
-    monkeypatch.setattr("merge_carlo.artifacts.run_experiment", forbidden)
-    monkeypatch.setattr("merge_carlo.simulation.engine.run_fifo", forbidden)
+    monkeypatch.setattr("merge_carlo.simulation.runner.run_fifo", forbidden)
     monkeypatch.setattr("socket.socket", forbidden)
     assert render_report(out) == report
 

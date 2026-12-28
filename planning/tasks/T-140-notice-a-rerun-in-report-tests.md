@@ -1,11 +1,11 @@
 ---
 id: T-140-notice-a-rerun-in-report-tests
 title: Make report tests notice a rerun of the simulation
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#scenarios-and-verification
 dependencies: []
-updated_at: "2026-12-28T02:55:11Z"
+updated_at: "2026-12-28T03:20:01Z"
 ---
 
 # T-140-notice-a-rerun-in-report-tests Make report tests notice a rerun of the simulation
@@ -33,3 +33,8 @@ No report reruns a simulation today. This closes a gap in the tests, not a fault
 ## Implementation Notes
 
 - Found by the documentation review of v0.2.0 on 2026-12-28.
+- The guards now replace `run_fifo`, and for batches `run_integration`, in the runner's own module. The scenario suite of
+  the spec renders its report again under this guard. It has batches, a merge queue and deployment pipelines.
+- A rerun added to `render_report` for the check, through `artifacts.run_experiment` or through the runner, fails all four
+  tests. Before, only one of the four failed. `run_experiment` is lazy, so the added rerun must read its rows.
+- 2026-12-28T03:20:00Z: verification pass
