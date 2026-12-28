@@ -423,10 +423,31 @@ other versions.
 ## Publication
 
 Publication is a single-writer local operation. A sibling temporary directory
-holds the complete bundle before a rename exposes it. Nonempty destinations are
-refused unless `overwrite=True`; files and symlinks are rejected. Explicit
-overwrite first moves the old directory aside and restores it if publication
-fails. Readers can see a brief missing-directory interval during overwrite, but
-never partially written files. A process crash in that interval leaves the old
-bundle under the sibling `-previous` name for recovery. This is not a concurrent
-writer protocol or a power-loss durability guarantee.
+holds the complete bundle before a rename exposes it. The destination must be
+absent or empty; files and symlinks are rejected.
+
+`simulate --overwrite`, or `overwrite=True` in Python, also replaces an existing
+experiment bundle: a directory with exactly the nine files listed above, all
+regular files. Their content is not checked, so a bundle from an earlier release,
+one with a report rendered again and one with a damaged file can all be replaced.
+Everything else is refused before the simulation, and the directory stays as it is:
+
+| The directory holds | What to do |
+| --- | --- |
+| Anything else, such as your notes, a subdirectory or a link, with or without a bundle | Choose another directory, or move everything elsewhere that is not one of the nine files |
+| Only some of the nine files | Choose another directory, or move these files elsewhere. merge-carlo never publishes part of a bundle, and a lone `report.md` can be your own or one that `report` wrote |
+
+Overwrite first moves the old directory aside and checks it again, because files
+can appear during a long simulation. If the check or the publication fails, the
+old directory gets its name back, and the new results are discarded. After a
+successful publication, the nine old files are deleted by name, and nothing else.
+A complete bundle that another run published meanwhile is replaced too, and so is
+a change to one of the nine files. If only deleting the old files fails, the command
+exits 2 with the new bundle in place, and the rest of the old one stays under the
+sibling `-previous` name.
+
+Readers can see a brief missing-directory interval during overwrite, but never
+partially written files. If the process crashes in that interval, or another program
+takes the name in it, the old bundle stays under the sibling `-previous` name for
+recovery. This is not a concurrent writer protocol or a power-loss durability
+guarantee.

@@ -1,11 +1,11 @@
 ---
 id: T-143-keep-unrelated-files-on-overwrite
 title: Keep unrelated files when simulate overwrites
-status: todo
+status: completed
 priority: high
 spec_ref: specs/v0.2.0.md#goals
 dependencies: []
-updated_at: "2026-12-28T04:50:02Z"
+updated_at: "2026-12-28T05:39:39Z"
 ---
 
 # T-143-keep-unrelated-files-on-overwrite Keep unrelated files when simulate overwrites
@@ -36,3 +36,4 @@ To reproduce, put a file into `notes/` and run `simulate` with `--out notes --ov
 ## Implementation Notes
 
 - Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `ab8fc9f`, and reproduced by the outer loop.
+- 2026-12-28T05:39:39Z: verification pass

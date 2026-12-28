@@ -3,6 +3,8 @@
 import csv
 import hashlib
 import json
+import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from importlib.metadata import version
@@ -56,6 +58,7 @@ from merge_carlo.simulation.runner import (
     PairedRuns,
     RunName,
     Scenario,
+    run_experiment,
 )
 from tests.unit.simulation.runner_test import experiment
 
@@ -132,22 +135,121 @@ def test_publish_complete_reproducible_bundle(tmp_path: Path, monkeypatch: pytes
     assert "Policy ranking disabled" not in report
 
 
-def test_refuse_nonempty_and_rollback_failed_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    out = tmp_path / "result"
+def released_bundle(out: Path) -> dict[str, bytes]:
+    """Create the files that v0.1.1 published, by the names in its saved manifest, and return the whole tree."""
+    frozen = json.loads((Path(__file__).parent / "fixtures" / "bundle-v0.1.1.json").read_text())
     out.mkdir()
-    (out / "precious").write_text("keep")
-    with pytest.raises(FileExistsError):
-        write_experiment(experiment(), evidence(), out)
-    assert (out / "precious").read_text() == "keep"
+    for name in ("manifest.json", *json.loads(frozen["manifest.json"])["content_hashes"]):
+        (out / name).write_text(frozen.get(name, "old"), encoding="utf-8")
+    return tree(out)
 
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(root)): b"link" if path.is_symlink() else b"dir" if path.is_dir() else path.read_bytes()
+        for path in root.rglob("*")
+    }
+
+
+def test_overwrite_replaces_only_a_complete_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*args: object, **kwargs: object) -> None:
-        raise RuntimeError("failed simulation")
+        raise RuntimeError("started a simulation")
 
+    outs = {name: tmp_path / name for name in ("foreign", "extra", "nested", "linked", "partial", "bundle")}
+    for name, out in outs.items():
+        if name != "foreign":
+            released_bundle(out)
+    (outs["foreign"] / "drafts").mkdir(parents=True)
+    (outs["foreign"] / "drafts/idea.txt").write_text("keep")
+    for name in ("a\x1b.txt", "b.txt", "c.txt"):
+        (outs["foreign"] / name).write_text("keep")
+    (outs["extra"] / "notes.txt").write_text("keep")
+    for name in ("nested", "linked", "partial"):
+        (outs[name] / "report.md").unlink()
+    (outs["nested"] / "report.md").mkdir()
+    (outs["linked"] / "report.md").symlink_to(outs["bundle"] / "report.md")
+    before = tree(tmp_path)
+
+    refusals = {
+        "foreign": r"does not write: 'a\x1b.txt', 'b.txt', 'c.txt' and 1 more; choose another directory, or move",
+        "extra": "does not write: 'notes.txt'; choose another directory, or move",
+        "nested": "does not write: 'report.md' (not a regular file); choose another directory, or move",
+        "linked": "does not write: 'report.md' (not a regular file); choose another directory, or move",
+        "partial": "only part of a bundle: 'manifest.json', 'model-card.json', 'paired-deltas.jsonl' and 5 more, "
+        "but not 'report.md'; choose another directory, or move",
+    }
     monkeypatch.setattr("merge_carlo.artifacts.run_experiment", fail)
-    with pytest.raises(RuntimeError, match="failed simulation"):
-        write_experiment(experiment(), evidence(), out, overwrite=True)
-    assert list(tmp_path.iterdir()) == [out]
-    assert (out / "precious").read_text() == "keep"
+    for name, message in refusals.items():
+        for overwrite in (False, True):
+            with pytest.raises(FileExistsError, match=re.escape(message)):
+                write_experiment(experiment(1), evidence(), outs[name], overwrite=overwrite)
+    with pytest.raises(FileExistsError, match="already holds an experiment bundle; choose another directory"):
+        write_experiment(experiment(1), evidence(), outs["bundle"])
+    with pytest.raises(RuntimeError, match="started a simulation"):
+        write_experiment(experiment(1), evidence(), outs["bundle"], overwrite=True)
+    assert tree(tmp_path) == before
+
+    monkeypatch.undo()
+    write_experiment(experiment(1), evidence(), outs["bundle"], overwrite=True)
+    after = tree(outs["bundle"])
+    assert after.keys() == {name.removeprefix("bundle/") for name in before if name.startswith("bundle/")}
+    assert after["summary.csv"] != b"old"
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(outs)
+
+
+def add_file(out: Path) -> None:
+    out.mkdir(exist_ok=True)
+    (out / "late.txt").write_text("keep")
+
+
+def link_to_a_bundle(out: Path) -> None:
+    released_bundle(out.with_name("other"))
+    out.symlink_to(out.with_name("other"))
+
+
+@pytest.mark.parametrize(
+    ("appear", "overwrite", "message"),
+    [
+        (add_file, False, "'late.txt'; choose another directory"),
+        (add_file, True, "'late.txt'; choose another directory"),
+        (released_bundle, False, "already holds an experiment bundle"),
+        (link_to_a_bundle, True, "not a file or symlink"),
+    ],
+)
+def test_what_appears_during_the_simulation_is_not_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, appear: Callable[[Path], object], overwrite: bool, message: str
+) -> None:
+    out = tmp_path / "out"
+    if appear is add_file and overwrite:
+        released_bundle(out)
+    before = {}
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        appear(out)
+        before.update({name: data for name, data in tree(tmp_path).items() if not name.startswith(".")})
+        return run_experiment(*args, **kwargs)
+
+    monkeypatch.setattr("merge_carlo.artifacts.run_experiment", run)
+    with pytest.raises((OSError, ValueError), match=message):
+        write_experiment(experiment(1), evidence(), out, overwrite=overwrite)
+    assert tree(tmp_path) == before
+
+
+def test_a_file_that_appears_during_the_cleanup_is_not_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "out"
+    released_bundle(out)
+    rename = Path.rename
+
+    def publish(path: Path, target: Path) -> Path:
+        if target == out:
+            add_file(path.with_name(path.name + "-previous"))
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", publish)
+    with pytest.raises(OSError, match="-previous"):
+        write_experiment(experiment(1), evidence(), out, overwrite=True)
+    assert [path.read_text() for path in tmp_path.glob(".out-*-previous/*")] == ["keep"]
+    assert (out / "summary.csv").read_text() != "old"
 
 
 def test_wilson_finite_sample_not_certainty() -> None:
@@ -247,21 +349,28 @@ def test_overwrite_empty_baseline_only_and_escaped_exports(tmp_path: Path) -> No
     assert "&#124;&#60;script&#62;&#10;&#35; injected" in render_report(out)
 
 
-def test_publication_rename_failure_restores_previous(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("failure", "moved_aside"), [(OSError, False), (KeyboardInterrupt, False), (KeyboardInterrupt, True)]
+)
+def test_publication_rename_failure_restores_previous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException], moved_aside: bool
+) -> None:
     out = tmp_path / "out"
-    out.mkdir()
-    (out / "precious").write_text("keep")
+    before = released_bundle(out)
     rename = Path.rename
 
     def fail_stage(path: Path, target: Path) -> Path:
+        if moved_aside and path == out:
+            rename(path, target)
+            raise failure("publication failed")
         if path.name.startswith(".out-") and not path.name.endswith("-previous"):
-            raise OSError("publication failed")
+            raise failure("publication failed")
         return rename(path, target)
 
     monkeypatch.setattr(Path, "rename", fail_stage)
-    with pytest.raises(OSError, match="publication failed"):
+    with pytest.raises(failure, match="publication failed"):
         write_experiment(experiment(1), evidence(), out, overwrite=True)
-    assert (out / "precious").read_text() == "keep"
+    assert tree(out) == before
     assert list(tmp_path.iterdir()) == [out]
 
 

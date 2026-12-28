@@ -78,5 +78,5 @@ def test_demo_preserves_existing_output(tmp_path: Path) -> None:
     (tmp_path / "precious").write_text("keep")
     result = CliRunner().invoke(app, ["demo", "--out", str(tmp_path), "--replications", "1"])
     assert result.exit_code == 2
-    assert "nonempty output directory" in result.output
+    assert "'precious'; choose another directory" in result.output
     assert {p.name: p.read_text() for p in tmp_path.iterdir()} == {"precious": "keep"}

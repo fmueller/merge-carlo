@@ -767,7 +767,7 @@ def write_calibration(result: CalibrationResult, out: Path, *, overwrite: bool =
         (stage / "calibration.json").write_text(_json(calibration), encoding="utf-8")
         (stage / "model-card.md").write_text(render_model_card(result), encoding="utf-8")
         if entries:
-            publish_directory(stage, out)
+            publish_directory(stage, out, _BUNDLE, overwrite=True)
         else:
             # Fails instead of deleting what another writer has put there meanwhile.
             if out.exists():

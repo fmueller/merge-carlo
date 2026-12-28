@@ -149,12 +149,16 @@ def simulate(
     ctx: typer.Context,
     model: Annotated[Path, typer.Option(help="Versioned calibrated model.json artifact.")],
     scenarios: Annotated[Path, typer.Option(help="Versioned scenario and execution YAML.")],
-    out: Annotated[Path, typer.Option(help="Empty or absent directory for experiment artifacts.")],
+    out: Annotated[
+        Path, typer.Option(help="Directory for the experiment bundle; empty or absent without --overwrite.")
+    ],
     assumptions: Annotated[
         Path | None,
         typer.Option(help="Versioned YAML of named assumption sets; replaces the model's review effort."),
     ] = None,
-    overwrite: Annotated[bool, typer.Option(help="Replace an existing experiment bundle explicitly.")] = False,
+    overwrite: Annotated[
+        bool, typer.Option(help="Replace an existing experiment bundle; any other directory is refused.")
+    ] = False,
 ) -> None:
     """Run a persisted, offline experiment from model and scenario artifacts."""
     try:

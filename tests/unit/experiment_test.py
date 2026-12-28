@@ -1446,6 +1446,11 @@ def test_artifacts_written_by_v0_1_1_still_load(tmp_path: Path) -> None:
     simulated = CliRunner().invoke(app, args)
     assert simulated.exit_code == 0, simulated.output
     assert simulated.stdout == f"Experiment: {tmp_path / 'out' / 'report.md'}\n"  # nothing to notice
+    (tmp_path / "out" / "notes.txt").write_text("keep", encoding="utf-8")
+    refused = CliRunner().invoke(app, [*args, "--overwrite"])
+    assert refused.exit_code == 2 and "Cannot simulate: output directory holds" in refused.output
+    assert "'notes.txt'; choose another directory" in refused.output
+    assert (tmp_path / "out" / "notes.txt").read_text() == "keep"
     # The model version is unchanged, so every measurement v0.1.1 saved must come out the same.
     before, after = (
         {(row["scenario"], row["metric"]): row["summary"] for row in json.loads(text)["rows"]}

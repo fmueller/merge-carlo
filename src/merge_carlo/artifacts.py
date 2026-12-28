@@ -58,6 +58,7 @@ from merge_carlo.simulation.integration import (
     IntegrationMetrics,
     PostIntegrationReviewMetrics,
 )
+from merge_carlo.simulation.messages import quoted
 from merge_carlo.simulation.metrics import (
     HorizonShare,
     MergeQueueMetrics,
@@ -87,6 +88,20 @@ _RUN_REASONS = (
 # "When the model version changes" in docs/artifacts.md says when to raise this.
 MODEL_VERSION = "fifo-v0.1"
 DEPENDENCY_NAMES = ("numpy", "simpy", "pydantic", "httpx", "pyyaml", "typer")
+# Every release so far has published these nine files. If that changes, overwrite must still accept this set.
+_BUNDLE = frozenset(
+    (
+        "manifest.json",
+        "model-card.json",
+        "paired-deltas.jsonl",
+        "replications.jsonl",
+        "report.md",
+        "resolved-scenarios.json",
+        "summary.csv",
+        "summary.json",
+        "traces.jsonl",
+    )
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -951,24 +966,64 @@ def _bundle(
     _write(stage / "manifest.json", manifest)
 
 
-def publish_directory(stage: Path, out: Path) -> None:
-    """Give a complete stage its published name.
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def _check_replaceable(out: Path, files: frozenset[str], *, overwrite: bool) -> None:
+    """Accept an absent or empty directory, or with overwrite one that holds exactly these regular files."""
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise ValueError("output must be a directory, not a file or symlink")
+    entries = sorted(out.iterdir()) if out.exists() else []
+    if not entries:
+        return
+    foreign = [
+        quoted(path.name) + (" (not a regular file)" if path.name in files else "")
+        for path in entries
+        if path.name not in files or path.is_symlink() or not path.is_file()
+    ]
+    if foreign:
+        raise FileExistsError(
+            f"output directory holds something that this command does not write: {_some(foreign)}; "
+            "choose another directory, or move it elsewhere first"
+        )
+    present = [path.name for path in entries]
+    missing = sorted(files.difference(present))
+    if missing:
+        raise FileExistsError(
+            f"output directory holds only part of a bundle: {_some([*map(repr, present)])}, "
+            f"but not {_some([*map(repr, missing)])}; choose another directory, or move these files elsewhere first"
+        )
+    if not overwrite:
+        raise FileExistsError(
+            "output directory already holds an experiment bundle; choose another directory. "
+            "Only simulate --overwrite, or overwrite=True in Python, replaces a bundle"
+        )
+
+
+def publish_directory(stage: Path, out: Path, files: frozenset[str], *, overwrite: bool) -> None:
+    """Give a complete stage its published name, and delete only these files of a bundle that it replaces.
 
     Replacing a directory leaves a brief gap in its name but never exposes partial
-    files. A failed replacement restores the previous directory.
+    files. A refused or failed replacement restores the previous directory.
     """
     # Backup must be outside the published directory.
     backup = stage.with_name(stage.name + "-previous")
-    if out.exists():
-        out.rename(backup)
     try:
+        if out.exists():
+            out.rename(backup)
+        # Checked under the new name, where no other program that uses the published path can add a file.
+        _check_replaceable(backup, files, overwrite=overwrite)
         stage.rename(out)
-    except OSError:
-        if backup.exists():
+    except BaseException:
+        # An interrupt can also arrive when the stage is already published.
+        if backup.exists() and stage.exists():
             backup.rename(out)
         raise
     if backup.exists():
-        shutil.rmtree(backup)
+        for name in files:
+            (backup / name).unlink(missing_ok=True)
+        backup.rmdir()
 
 
 def write_experiment(
@@ -984,12 +1039,10 @@ def write_experiment(
 ) -> None:
     """Publish only a complete bundle; explicit overwrite stages before moving old data.
 
+    An overwrite replaces only an existing bundle: its nine files and nothing else.
     Single-writer local API.
     """
-    if out.is_symlink() or (out.exists() and not out.is_dir()):
-        raise ValueError("output must be a directory, not a file or symlink")
-    if out.exists() and any(out.iterdir()) and not overwrite:
-        raise FileExistsError("nonempty output directory; explicitly request overwrite")
+    _check_replaceable(out, _BUNDLE, overwrite=overwrite)
     try:
         check_summary_size(*(_summary_bound(experiment, evidence, measure) for measure in (len, json_values)))
     except ValueError as exc:
@@ -1010,7 +1063,7 @@ def write_experiment(
             merge_queue_provenance,
             calibrated_pipeline_values,
         )
-        publish_directory(stage, out)
+        publish_directory(stage, out, _BUNDLE, overwrite=overwrite)
     finally:
         if stage.exists():
             shutil.rmtree(stage)

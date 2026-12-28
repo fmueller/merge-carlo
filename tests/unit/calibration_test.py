@@ -348,12 +348,18 @@ def test_calibration_emits_model_record_and_model_card(tmp_path: Path) -> None:
     assert sorted(path.name for path in tmp_path.iterdir()) == ["extra", "linked", "model", "nested", "partial"]
 
 
-def test_a_file_that_appears_during_calibration_is_not_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("replaces", [False, True])
+def test_a_file_that_appears_during_calibration_is_not_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaces: bool
+) -> None:
     result = calibrate_model(features(), load_assumptions(assumptions()), coverage())
     out = tmp_path / "model"
+    if replaces:
+        write_calibration(result, out)
+    before = {path.name for path in tmp_path.rglob("*")} | {"model", "other.txt"}
 
     def render(result: CalibrationResult) -> str:
-        out.mkdir()
+        out.mkdir(exist_ok=True)
         (out / "other.txt").write_text("keep", encoding="utf-8")
         return ""
 
@@ -361,7 +367,7 @@ def test_a_file_that_appears_during_calibration_is_not_deleted(tmp_path: Path, m
 
     with pytest.raises(OSError):
         write_calibration(result, out, overwrite=True)
-    assert [path.name for path in tmp_path.rglob("*")] == ["model", "other.txt"]
+    assert {path.name for path in tmp_path.rglob("*")} == before
 
 
 def test_only_a_late_dataset_needs_a_usable_pull_request() -> None:

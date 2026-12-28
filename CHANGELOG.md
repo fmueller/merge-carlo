@@ -132,6 +132,11 @@ Notable user-facing changes are recorded here using
     [when a file version changes](docs/configuration.md#when-a-file-version-changes).
 - A local time that a clock change skips or repeats is refused before the first run. The
   message names the duty calendar and reviewer, or the scenario with its pipeline.
+- **`simulate --overwrite` now replaces only an experiment bundle**, also one from 0.1.1. Before, it
+  deleted any directory that you named, with everything in it. Now it refuses a directory that holds
+  anything else or only part of a bundle, so move files that you added to a bundle elsewhere first.
+  The same check protects files that appear while `simulate`, `demo` or `write_experiment` runs.
+  See [publication](docs/artifacts.md#publication).
 - `report` refuses results whose `resolved-scenarios.json` is damaged and names that file. Results
   without the file still give a report.
 - `build_features` in the Python API takes much less time on datasets with thousands of
