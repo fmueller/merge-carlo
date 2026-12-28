@@ -4,6 +4,7 @@ import json
 import re
 import stat
 import sys
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -54,6 +55,7 @@ from merge_carlo.store import (
     StoreError,
     WorkspaceKey,
     dataset_content_hash,
+    new_dataset,
 )
 from merge_carlo.validation import EvidenceError, load_validation_evidence, run_validation, write_validation
 
@@ -315,42 +317,34 @@ def collect(
             out.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise StorageError(f"the --out directory could not be created{_reason(exc)}") from None
-        discard_empty = False
-        try:
-            with (
-                GitHubTransport(
-                    api_version=api_version,
-                    limits=TransportLimits(
-                        max_pages=max_pages,
-                        max_requests=max_requests,
-                        max_records=max_records,
-                        max_payload_bytes=max_payload_bytes,
-                    ),
-                ) as transport,
-                ProjectedStore(out / "dataset.sqlite", key, existing_only=resume) as store,
-            ):
-                try:
-                    manifest = collect_cohort(
-                        transport,
-                        store,
-                        repo,
-                        analysis_start,
-                        analysis_end,
-                        resume=resume,
-                        attribution=attribution,
-                        ci=ci_checks,
-                        merge_queue=merge_queue,
-                        delivery=delivery_history,
-                        production=production_environment or (),
-                    )
-                    data = store.export(manifest.id)
-                finally:
-                    discard_empty = not resume and not store.manifests()
-        finally:
-            # Only discard our newly initialized database, after closing SQLite.
-            # A committed incomplete marker or any resumed extraction survives.
-            if discard_empty:
-                (out / "dataset.sqlite").unlink()
+        dataset = out / "dataset.sqlite"
+        with (
+            GitHubTransport(
+                api_version=api_version,
+                limits=TransportLimits(
+                    max_pages=max_pages,
+                    max_requests=max_requests,
+                    max_records=max_records,
+                    max_payload_bytes=max_payload_bytes,
+                ),
+            ) as transport,
+            nullcontext() if resume else new_dataset(dataset),
+            ProjectedStore(dataset, key, existing_only=resume) as store,
+        ):
+            manifest = collect_cohort(
+                transport,
+                store,
+                repo,
+                analysis_start,
+                analysis_end,
+                resume=resume,
+                attribution=attribution,
+                ci=ci_checks,
+                merge_queue=merge_queue,
+                delivery=delivery_history,
+                production=production_environment or (),
+            )
+            data = store.export(manifest.id)
     except (SourceError, StorageError) as exc:
         _emit(ctx, f"Cannot collect: {exc}.", 3)
         raise typer.Exit(code=3) from None

@@ -1,8 +1,10 @@
 """Projected-store contracts exercised with synthetic observations only."""
 
+import errno
 import hashlib
 import hmac
 import json
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -381,6 +383,8 @@ def test_parallel_initialization_and_writes(tmp_path: Path, key: WorkspaceKey) -
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         hashes = list(pool.map(write, range(1, 9)))
+        # A key too can be created outside the main thread, where Python handles no signals.
+        pool.submit(WorkspaceKey.create, tmp_path / "other").result()
     assert len(set(hashes)) == 8
     with ProjectedStore(path, key) as store:
         assert [store.content_hash(manifest(n).id) for n in range(1, 9)] == hashes
@@ -437,6 +441,19 @@ def test_key_create_never_overwrites_and_rejects_symlinks(tmp_path: Path, key: W
     (tmp_path / "private" / "actor.key").symlink_to(tmp_path / "private" / "original.key")
     with pytest.raises(StoreError, match="^invalid private workspace$"):
         WorkspaceKey(tmp_path / "private")
+
+
+def test_a_complete_key_stays_even_if_the_disk_does_not_confirm_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(descriptor: int) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(StorageError, match=r"^cannot create private workspace \(Input/output error\)$"):
+        WorkspaceKey.create(tmp_path / "private")
+    # Another run may already have used it.
+    WorkspaceKey(tmp_path / "private")
 
 
 def test_workspace_directory_permissions_and_missing_key(tmp_path: Path, key: WorkspaceKey) -> None:

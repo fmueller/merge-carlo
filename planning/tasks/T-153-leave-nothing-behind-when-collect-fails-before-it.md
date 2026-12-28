@@ -1,11 +1,11 @@
 ---
 id: T-153-leave-nothing-behind-when-collect-fails-before-it
 title: Leave nothing behind when collect fails before it stores anything
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#goals
 dependencies: []
-updated_at: "2026-12-28T10:42:43Z"
+updated_at: "2026-12-28T14:29:38Z"
 ---
 
 # T-153-leave-nothing-behind-when-collect-fails-before-it Leave nothing behind when collect fails before it stores anything
@@ -37,3 +37,4 @@ If reading the extractions fails after a first run stopped early, a `dataset.sql
 ## Implementation Notes
 
 - Found while implementing T-148 on 2026-12-28, with real full disks on small tmpfs mounts and a mocked GitHub.
+- 2026-12-28T14:29:38Z: verification pass

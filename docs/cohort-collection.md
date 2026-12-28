@@ -116,10 +116,24 @@ requests before it requests them. With `--ci-checks`, `--merge-queue` or `--deli
 twice if the dataset has none of this optional data yet, so new core data can already be stored. Correct the
 cause, then repeat the command with `--resume`.
 
-If a first run stops before it stored anything, there is nothing to resume. Delete `dataset.sqlite` in `--out`
-if its size is 0 bytes. Delete the workspace directory only if it is empty or holds nothing but an `actor.key`
-of 0 bytes, and never because of the message alone: a lost key cannot be restored. Then repeat the command
-without `--resume`.
+If a first run stops before it stored anything, `collect` removes the dataset it created, and a workspace
+whose key it could not finish. If `--out` holds no `dataset.sqlite` afterwards, correct the cause and repeat the
+same command without `--resume`. A complete key stays, and so does an empty `--out` directory. `collect` never
+removes a dataset that holds an extraction, that another program is using, or that this run did not create.
+
+Files can stay if the process was killed, the computer stopped, you pressed Ctrl+C while `collect` was already
+stopping, or it could not delete them. Version 0.1.1 also left some after a full disk. If the same command is
+then refused, make sure that no other `collect` is running and check by hand:
+
+1. If the message is `invalid private workspace`, delete the workspace directory only if it is empty or holds
+   nothing but an `actor.key` of fewer than 32 bytes. Never delete it because of the message alone: a lost key
+   cannot be restored.
+2. If `--out` must be empty, repeat the command with `--resume`. This continues a stored extraction and undoes
+   an unfinished write. Delete `dataset.sqlite` only in these two cases, then repeat the command without
+   `--resume`:
+   - `collect` says that the file holds no merge-carlo dataset, and its size is now 0 bytes.
+   - `collect` says that resume requires one existing extraction, and `inspect --dataset` with that file says that
+     the dataset holds 0 extractions.
 
 ## Access
 

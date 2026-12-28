@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import resource
+import signal
 import sqlite3
 from functools import partial
 from pathlib import Path
@@ -959,6 +961,121 @@ def test_collect_can_retry_after_pre_manifest_failure(
     failed = False
     args[2] = "example/repo"
     assert runner.invoke(app, args).exit_code == 0
+
+
+def _first_run(tmp_path: Path) -> list[str]:
+    args = ["collect", "--repo", "example/repo", "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    return [*args, "--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
+
+
+def _empty_repository(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"id": 91} if request.url.path == "/repos/example/repo" else [])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("has_key", "room", "message"),
+    [
+        (False, 31, "cannot create private workspace (File too large)"),
+        (True, 0, "cannot open projected store: a local file or directory could not be read or written"),
+    ],
+)
+def test_collect_can_be_repeated_after_a_file_could_not_be_written(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_key: bool, room: int, message: str
+) -> None:
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(_empty_repository))
+    if has_key:
+        WorkspaceKey.create(tmp_path / "private")
+    # No file can grow beyond the limit, not even the journal of SQLite. A full disk fails in the same places.
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (room, limits[1]))
+    try:
+        failed = runner.invoke(app, _first_run(tmp_path))
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+
+    assert (failed.exit_code, failed.output) == (3, f"Cannot collect: {message}.\n")
+    assert (tmp_path / "private" / "actor.key").exists() == has_key
+    assert runner.invoke(app, _first_run(tmp_path)).exit_code == 0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["actor.key", "dataset.sqlite"])
+def test_collect_can_be_repeated_after_an_interrupt_right_after_a_file_was_created(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    real_open = os.open
+
+    def interrupted_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        descriptor = real_open(path, *args, **kwargs)
+        if Path(path).name == name:
+            signal.raise_signal(signal.SIGINT)
+        return descriptor
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(_empty_repository))
+    # A test run in the background can inherit an ignored Ctrl+C.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "open", interrupted_open)
+            assert runner.invoke(app, _first_run(tmp_path)).exit_code != 0
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+    assert not (tmp_path / "out" / "dataset.sqlite").exists()
+    assert runner.invoke(app, _first_run(tmp_path)).exit_code == 0
+
+
+@pytest.mark.unit
+def test_a_first_run_leaves_the_dataset_of_another_first_run_alone(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = tmp_path / "out" / "dataset.sqlite"
+
+    def transport(**kwargs: object) -> httpx.MockTransport:
+        # The other run creates its dataset after this one found an empty --out. It has not stored anything yet.
+        ProjectedStore(dataset, WorkspaceKey(tmp_path / "private")).__exit__(None, None, None)
+        return httpx.MockTransport(lambda request: httpx.Response(403))
+
+    monkeypatch.setattr(httpx, "HTTPTransport", transport)
+    result = runner.invoke(app, _first_run(tmp_path))
+
+    assert (result.exit_code, result.output) == (
+        3,
+        "Cannot collect: cannot open projected store: another program is using the dataset.\n",
+    )
+    assert dataset.stat().st_size
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "statement",
+    ["INSERT INTO extractions VALUES ('other', '{}')", "DROP TABLE extractions", "BEGIN IMMEDIATE", None],
+    ids=["stored", "unreadable", "locked", "replaced"],
+)
+def test_a_failed_first_run_keeps_a_dataset_that_another_program_uses(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, statement: str | None
+) -> None:
+    dataset = tmp_path / "out" / "dataset.sqlite"
+    others: list[sqlite3.Connection] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if statement is None:
+            dataset.unlink()
+            dataset.touch()
+        else:
+            others.append(sqlite3.connect(dataset, isolation_level=None))
+            others[0].execute(statement)
+        return httpx.Response(401)
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    result = runner.invoke(app, _first_run(tmp_path))
+    for other in others:
+        other.close()
+
+    assert result.exit_code == 3
+    assert result.output.startswith("Cannot collect: GitHub ")
+    assert dataset.exists()
 
 
 def _calibrate_args(paths: dict[str, Path], out: Path) -> list[str]:

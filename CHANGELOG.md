@@ -217,6 +217,11 @@ Notable user-facing changes are recorded here using
   another program is using it, when it cannot create the workspace directory, and when GitHub sends an
   invalid repository ID. You can still continue a stored extraction with `--resume`. See
   [when the dataset cannot be stored](docs/cohort-collection.md#when-the-dataset-cannot-be-stored).
+- After a full disk or Ctrl+C stopped a first `collect` before it stored anything, you can repeat the same
+  command. Before, an empty `dataset.sqlite` or an unfinished workspace could stay and had to be deleted by
+  hand. If two first runs use the same `--out` at once, the second now stops instead of sharing the dataset.
+  Before, one could delete the dataset of the other. See
+  [when the dataset cannot be stored](docs/cohort-collection.md#when-the-dataset-cannot-be-stored).
 - `simulate` and `prepare-validation` name the scenario and the calendar or reviewer that `execution`
   does not declare.
 - The [live workflow script](docs/live-workflow.md) can continue with `--resume` after an incomplete

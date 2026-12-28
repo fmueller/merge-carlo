@@ -10,9 +10,12 @@ import json
 import os
 import re
 import secrets
+import signal
 import sqlite3
 import stat
-from collections.abc import Mapping
+import threading
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
@@ -69,6 +72,31 @@ def _database_error(message: str, error: sqlite3.Error) -> StoreError:
     return StoreError(message)
 
 
+@contextmanager
+def _interrupt_deferred() -> Iterator[None]:
+    """Let Ctrl+C take effect only after the block, so that it cannot separate creating a file from noting it."""
+    # Python handles signals only in the main thread. A signal mask is not enough, because NumPy starts threads.
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    interrupts: list[int] = []
+    previous = signal.signal(signal.SIGINT, lambda number, frame: interrupts.append(number))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        if interrupts:
+            signal.raise_signal(signal.SIGINT)
+
+
+def _is_open_file(path: Path, fd: int) -> bool:
+    """Whether the path still leads to the open file. While it is open, no other file can get its inode number."""
+    return os.path.samestat(path.lstat(), os.fstat(fd))
+
+
+_KEY_BYTES = 32
+
+
 class WorkspaceKey:
     """Local secret outside datasets; no reversible mapping of actors or check names is retained.
 
@@ -79,15 +107,33 @@ class WorkspaceKey:
     @classmethod
     def create(cls, directory: Path) -> Self:
         try:
-            directory.mkdir(mode=0o700)
-            fd = os.open(directory / "actor.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(secrets.token_bytes(32))
-                stream.flush()
-                os.fsync(stream.fileno())
+            with _interrupt_deferred():
+                directory.mkdir(mode=0o700)
+                try:
+                    cls._write(directory / "actor.key")
+                except BaseException:
+                    # Fails if the directory holds anything, such as a complete key.
+                    with suppress(OSError):
+                        directory.rmdir()
+                    raise
         except OSError as error:
             raise StorageError(f"cannot create private workspace ({error.strerror})") from None
         return cls(directory)
+
+    @staticmethod
+    def _write(path: Path) -> None:
+        """Write a new key. A failure removes the file, unless the key is complete: another run may already use it."""
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            try:
+                stream.write(secrets.token_bytes(_KEY_BYTES))
+                stream.flush()
+                os.fsync(fd)
+            except BaseException:
+                with suppress(OSError):
+                    if os.fstat(fd).st_size < _KEY_BYTES and _is_open_file(path, fd):
+                        path.unlink()
+                raise
 
     def __init__(self, directory: Path) -> None:
         try:
@@ -99,8 +145,8 @@ class WorkspaceKey:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
                     raise StoreError("invalid private workspace")
-                key = stream.read(33)
-            if len(key) != 32:
+                key = stream.read(_KEY_BYTES + 1)
+            if len(key) != _KEY_BYTES:
                 raise StoreError("invalid private workspace")
         except OSError:
             raise StoreError("invalid private workspace") from None
@@ -656,6 +702,49 @@ _MIGRATION_3 = (
     "INSERT INTO schema_migrations VALUES (3)",
 )
 SUPPORTED_VERSIONS = ([(1,)], [(1,), (2,)], [(1,), (2,), (3,)])
+
+
+@contextmanager
+def new_dataset(path: Path) -> Iterator[None]:
+    """Create an empty file for a ProjectedStore, and remove it if the block fails before an extraction is stored.
+
+    Nobody else can create the file at the same time, so a run never removes the dataset of another one.
+    The store must be closed when the block ends.
+    """
+    fd = None
+    try:
+        with _interrupt_deferred():
+            try:
+                # The mode that SQLite uses.
+                fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
+            except OSError as error:
+                code = sqlite3.SQLITE_BUSY if isinstance(error, FileExistsError) else sqlite3.SQLITE_CANTOPEN
+                raise StorageError(f"cannot open projected store: {_LOCAL_CAUSES[code]}") from None
+        yield
+    except BaseException:
+        if fd is not None:
+            # In doubt the file stays, and the first error is the one to report.
+            with _interrupt_deferred(), suppress(OSError, sqlite3.Error):
+                _remove_unused(path, fd)
+        raise
+    finally:
+        # Not earlier: closing any descriptor of the file also drops the locks of SQLite.
+        if fd is not None:
+            os.close(fd)
+
+
+def _remove_unused(path: Path, fd: int) -> None:
+    """Remove the open file unless it holds an extraction, is in use, or has lost its name."""
+    uri = path.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=0)) as db:
+        # A full disk has no room for the journal that locking an empty file would create.
+        db.execute("PRAGMA journal_mode = MEMORY")
+        # Nobody can store anything between the check and the removal. This also undoes an unfinished write.
+        db.execute("BEGIN EXCLUSIVE")
+        if db.execute("SELECT 1 FROM sqlite_master").fetchone() and db.execute("SELECT 1 FROM extractions").fetchone():
+            return
+        if _is_open_file(path, fd):
+            path.unlink()
 
 
 class ProjectedStore:
