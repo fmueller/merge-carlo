@@ -18,16 +18,24 @@ Some damaged or crafted datasets end a command in a traceback or in a message th
 - A `schema_migrations` table whose version is text raises `TypeError` in `collect --resume`.
 - An extremely deeply nested stored record raises `RecursionError` in `collect --resume --ci-checks`.
 
+Two neighboring refusals have the same fault:
+
+- On Python 3.12, `collect` ends in a traceback if `--out` or `--workspace` is a symlink that points to itself. Python 3.13 refuses it with a message.
+- `inspect` answers a missing dataset and a damaged one with the same sentence, "cannot read projected dataset".
+
 The commands behaved like this before T-148 too.
 
 ## Acceptance
 
 - `inspect` and `collect --resume` refuse each of these files with exit code 2 and a message that says that the dataset is damaged or cannot be read. `calibrate` and `prepare-validation` refuse them too, with the exit codes that are documented for them.
+- `collect` refuses a symlink loop in `--out` or `--workspace` without a traceback on every supported Python version.
+- `inspect` says whether the dataset is missing or cannot be read as a dataset.
 - No message contains content of the dataset, and the file stays unchanged.
 
 ## Verification Notes
 
 - Change single bytes of a synthetic dataset, and run each command on every variant.
+- Run `collect` with a symlink loop on Python 3.12.
 
 ## Main code
 
@@ -36,3 +44,4 @@ The commands behaved like this before T-148 too.
 ## Implementation Notes
 
 - Found by the independent review of T-148 on 2026-12-28: 2 of 634 damaged variants of one dataset ended `inspect` in a traceback.
+- The outer loop reproduced the symlink loop on Python 3.12 and added it and the missing dataset on 2026-12-28.
