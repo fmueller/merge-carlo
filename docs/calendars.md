@@ -1,8 +1,8 @@
 # Calendar semantics
 
-`merge_carlo.simulation.calendars` provides offline simulation primitives, not
-a CLI command or a YAML configuration loader. The scheduler and versioned
-configuration/result artifacts remain separate tracked work.
+These rules hold for the `calendars`, `reviewers` and `absences` of a [scenario
+file](configuration.md#persisted-execution) and for the Python API
+`merge_carlo.simulation.calendars` behind them.
 
 - A `DutyCalendar` describes one reviewer's declared availability in an IANA
   timezone understood by Python `zoneinfo` and the installed timezone database.
@@ -68,12 +68,12 @@ assert bounds.observation.seconds == 687600  # eight local days minus one hour
 ```
 
 These are declared duty seconds, not inferred service effort. No holidays are
-added automatically. This primitive does not schedule reviews or persist a
-result artifact.
+added automatically.
 
 ## Capacity scenarios
 
-`simulation.capacity.materialize_reviewers(calendars, reviewer_calendars,
+In a scenario file, `calendars` replaces named calendars and `absences` adds absences of
+single reviewers. In Python, `simulation.capacity.materialize_reviewers(calendars, reviewer_calendars,
 span=..., overrides=..., absences=...)` returns reviewers ready for `run_fifo`.
 `calendars` maps calendar names to `DutyCalendar` values; `reviewer_calendars`
 maps reviewer IDs to calendar names. Optional `overrides` replaces each named
@@ -88,5 +88,3 @@ removes duty while retaining reviewer identity; the engine still runs to the
 horizon. A no-op replacement produces identical duty and results with the same
 proposals and keyed draws. This API neither generates nor transforms arrivals.
 All capacity changes are declared assumptions, not measured staffing effects.
-CLI scenario configuration and persisted result contracts remain downstream
-v0.1.0 work.

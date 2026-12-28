@@ -472,19 +472,24 @@ references, and confidence-interval availability. Hand-entered assumptions have
 no confidence interval unless a future contract explicitly declares one; the
 current artifact records `null` with reason `not_declared`.
 
-The default evidence safeguards are fewer than 30 usable pull requests, fewer
-than 20 substantive decisions, fewer than eight complete local weeks, and more
-than 20% unknown readiness. Thresholds are recorded in `calibration.json`, with the minimum for
+These safeguards set an evidence flag by default:
+
+| Flag | Set if |
+| --- | --- |
+| `too_few_usable_pull_requests` | Fewer than 30 usable pull requests |
+| `too_few_substantive_decisions` | Fewer than 20 substantive decisions |
+| `insufficient_complete_weeks` | Fewer than eight complete local weeks |
+| `excessive_unknown_readiness` | More than 20% unknown readiness, or no readiness counts at all |
+| `incomplete_source_collections` | A partial or unavailable pull-request, review or lifecycle collection |
+
+Thresholds are recorded in `calibration.json`, with the minimum for
 [pipeline durations](#when-there-is-no-duration), which sets no flag. The
 Python API can replace them through `thresholds`; the command uses the defaults.
-Crossing any threshold adds its
-specific flag and labels the model `exploratory_only`; equality passes. Empty
-readiness coverage is excessive unknown evidence rather than a favorable zero.
-Partial or unavailable pull-request, review, or lifecycle collection also keeps
-the model exploratory; synthetic input is labeled `synthetic_demonstration`.
+Any flag labels the model `exploratory_only`, and none labels it `empirically_informed`, which is
+not a validation. Synthetic input is labeled `synthetic_demonstration`, with or without flags.
 
 The readiness policy, basis counts, origin coverage, collection statuses, and
-lifecycle exclusions are recorded in calibration outputs. Unsupported v0.1.0
+lifecycle exclusions are recorded in calibration outputs. Unsupported
 quantities — defect escape, security-risk change, and policy safety — remain
 `null` with reason `unsupported_in_v0_1`. Model construction does not perform
 held-out or intervention validation and makes no causal or productivity claim.

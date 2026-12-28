@@ -8,6 +8,10 @@ It is exploratory research evidence, separate from the v0.1.0 release
 evidence ledger; it does not retroactively establish live-integration support
 for that release.
 
+**The model did not pass either held-out validation of Helm.** The first exercise, described below, used
+v0.1.0 and its Python API. The [second exercise](#second-exercise-with-prepare-validation) used the commands added after
+v0.1.1.
+
 ## Question and workflow
 
 The exercise had two goals:
@@ -85,6 +89,28 @@ weekly merge count; the mechanistic model was closer for median first review.
 The benchmark is descriptive, not an intervention model: it resamples
 historical delay and completion categories without adding a capacity queue.
 
+## Second exercise with `prepare-validation`
+
+On 2026-12-23, `collect`, `prepare-validation` and `validate --strict` ran on a new collection of the same
+repository: 1,252 pull requests, 3,924 reviews and 1,903 lifecycle events, all complete. Fitting covered
+2026-01-01 to 2026-09-01, and validation 2026-09-01 to 2026-12-14 with 378 arrivals. The result was held out and
+**failed four of five gates**:
+
+| Gate | Observed | Simulated median | Passed |
+| --- | ---: | ---: | --- |
+| Reviewed within 48 hours | 35.5% | 89.6% | no |
+| Merged within 7 days | 30.7% | 100% | no |
+| Median first review | 14.3 h | 11.6 h | yes |
+| Weekly merges | 8 | 27 | no |
+| Initial backlog | 196 | 0 | no |
+
+The inputs were declared, not measured: `created_at_proxy` readiness, 218 review accounts of GitHub type `User`
+taken as human, lognormal effort with a median of 900 seconds, and one reviewer on weekdays from 09:00 to 17:00 UTC.
+Work origin was unknown for every pull request, and CI checks, merge queue and delivery history were not
+collected.
+
+The rest of this note is about the first exercise.
+
 ## What the run establishes
 
 The run shows that the CLI and artifact contracts can carry a real repository
@@ -115,38 +141,22 @@ service time until historical percentages match.
 
 ## Roadmap implications
 
-### v0.1.0
+### Done since the first exercise
 
-Keep the release boundary narrow. The immediate fixes are documentation and
-truthfulness improvements:
-
-- remove the stale `merge-carlo calibrate` CLI example; calibration remains a
-  Python API in v0.1.0 (T-049);
-- make fit diagnostics visibly distinguish a failed descriptive gate from
-  initialization and unsupported workflow semantics (T-050); and
-- retain the existing explicit `held_out` versus `in_sample_diagnostic`
-  protocol labels.
-
-These changes improve interpretation without changing the v0.1 simulator into
-an enterprise workflow engine.
-
-### v0.2.0
-
-The end-to-end holdout preparation gap belongs here (T-048). A supported
-workflow should create the chronological split, calibrate only on fitting data,
-check mature follow-up, and bind the dataset, model, and replay inputs with
-content hashes. The existing v0.2 quality contract also provides the correct
-place for optional CI/static-analysis evidence, with separate evidence tiers
-and no implicit defect labels.
+- Reports tell a failed descriptive gate from initialization and unsupported workflow semantics.
+- [`prepare-validation`](../validation.md#prepare-evidence-from-a-collected-dataset) makes the
+  chronological split, and [`calibrate`](../calibration.md#calibrate-from-the-command-line)
+  replaces the Python step.
+- Scenarios can use a [merge queue](../configuration.md#add-a-merge-queue) and [review after
+  integration](../configuration.md#choose-when-work-is-reviewed). The held-out replay uses neither.
+- [Quality signals](../quality-signals.md) are described in separate evidence tiers.
 
 ### v0.3.0 and later
 
-The non-blocking review model belongs in v0.3. It needs separate delivery and
-post-delivery review lifecycles, review debt, follow-up work, and explicit
-capacity accounting. Helm-like professional workflow dimensions should be
+Follow-up work after a review belongs here. Helm-like professional workflow dimensions should be
 declared in a workflow profile and either modeled or marked unavailable:
-approval count, reviewer routing, merge gating/queues, closure behavior,
-initial backlog, and audit rules. A first v0.3 slice should not silently treat
+approval count, reviewer routing, closure behavior,
+initial backlog, and audit rules. A first slice should not silently treat
 unsupported dimensions as absent.
 
 Full branch-protection emulation, arbitrary CODEOWNERS resolution, complex
@@ -159,13 +169,7 @@ and verification fixtures.
 The generated validation report, rendered experiment report, model card, and
 holdout metadata are the evidence for this note. Re-run the supported commands
 from the repository documentation with an authorized collection and preserve
-the resulting hashes. In the v0.1.0 interface used for this run, collection and
-inspection were CLI commands, but feature construction, calibration, and
-holdout-evidence preparation used Python APIs. The final `validate`, `simulate`, and
-`report` steps consume the persisted artifacts. After v0.1.1, T-048 added
-[`prepare-validation`](../validation.md#prepare-evidence-from-a-collected-dataset)
-for the holdout step, and T-071 added
-[`calibrate`](../calibration.md#calibrate-from-the-command-line). Do not commit
+the resulting hashes. Do not commit
 credentials, raw payloads, or generated SQLite datasets.
 
 When reading the results, use these labels precisely:

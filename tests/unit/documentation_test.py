@@ -711,7 +711,8 @@ def test_documented_path_from_a_collected_dataset_to_a_report_runs_as_written(
         assert Path("models/repository", path.name).read_bytes() == path.read_bytes()
 
     Path("out").rename("guide-out")
-    console += _run_documented("README.md", "### Calibrate, validate, and compare", key)
+    for heading in ("### Calibrate, validate, and compare", "### Unreleased version 0.2.0", "### Automation"):
+        console += _run_documented("README.md", heading, key)
     for heading, name in ((OVERRIDES, "origin"), (CROSS, "effort")):
         sets, document = documented_sets_and_scenarios(heading)
         document["execution"]["replications"] = 1

@@ -1,8 +1,8 @@
 # Read-only GitHub transport
 
-`merge_carlo.github.GitHubTransport` is a serial, read-only Python API: REST GETs
-and two fixed GraphQL queries. It does not collect a cohort, persist raw payloads, or
-provide an ingestion CLI yet.
+`merge_carlo.github.GitHubTransport` is the serial, read-only Python API that
+[`collect`](cohort-collection.md) uses: REST GETs and two fixed GraphQL queries. It stores
+nothing itself.
 Only use it with a repository you are authorized to read. It reads
 `GITHUB_TOKEN` from the environment; never put a token in a URL or command line.
 An absent or empty token permits unauthenticated public reads. Creating the transport with a
@@ -17,7 +17,7 @@ with GitHubTransport(limits=TransportLimits(max_pages=10)) as github:
 ```
 
 The approved origin is fixed to `https://api.github.com`; enterprise and custom
-origins are outside v0.1.0. Initial URLs, redirects, and Link `rel=next` targets
+origins are not supported. Initial URLs, redirects, and Link `rel=next` targets
 must have that exact scheme, host, and port, without user information or
 fragments. All requests use the GitHub JSON
 Accept header, `merge-carlo` User-Agent, and configurable `api_version`
@@ -154,7 +154,7 @@ they take up to eleven such waits. The stop does not limit a run in which GitHub
 Server errors with a long `Retry-After` do not stop it either: each collection still waits for its retries.
 
 Injected clock, sleep, jitter and `httpx.MockTransport` support deterministic offline
-tests.
+tests. The rate-limit rules and the GraphQL queries were tested only this way.
 
 The adapter emits no remote diagnostics. It also suppresses the current thread's
 httpcore HTTP/1.1 and connection traces during transport work, because DEBUG

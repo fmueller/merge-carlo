@@ -1,7 +1,7 @@
 # Projected observation store
 
-`merge_carlo.store` is an offline Python API. It does not collect a cohort or
-provide `collect --resume`; those are downstream v0.1.0 work.
+`merge_carlo.store` is the offline Python API behind the `dataset.sqlite` that
+[`collect`](cohort-collection.md) writes.
 
 Create `WorkspaceKey.create(Path("private-workspace"))` once, outside any
 shareable artifact directory. Reopen with `WorkspaceKey(Path("private-workspace"))`.

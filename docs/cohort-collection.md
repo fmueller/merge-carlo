@@ -162,8 +162,11 @@ head commit:
 ```bash
 uv run merge-carlo collect --repo OWNER/REPO \
   --start 2026-01-01T00:00:00Z --end 2026-02-01T00:00:00Z \
-  --out out/cohort --workspace /private/path/merge-carlo-key --ci-checks
+  --out out/cohort-checks --workspace /private/path/merge-carlo-key --ci-checks
 ```
+
+To add the checks to an existing dataset instead, use its `--out` and add `--resume`. The same
+holds for the options below.
 
 This takes two more requests per pull request, or more for long lists, sent after all other
 data. Only the head commit in the stored pull request is read, not earlier commits or trunk.
@@ -225,7 +228,7 @@ with `--ci-checks`:
 ```bash
 uv run merge-carlo collect --repo OWNER/REPO \
   --start 2026-01-01T00:00:00Z --end 2026-02-01T00:00:00Z \
-  --out out/cohort --workspace /private/path/merge-carlo-key --merge-queue
+  --out out/cohort-queue --workspace /private/path/merge-carlo-key --merge-queue
 ```
 
 This needs a token, also for a public repository, because GitHub documents the history of queue
@@ -338,7 +341,7 @@ Add `--delivery-history` to also read deployments with their statuses, how the d
 ```bash
 uv run merge-carlo collect --repo OWNER/REPO \
   --start 2026-01-01T00:00:00Z --end 2026-02-01T00:00:00Z \
-  --out out/cohort --workspace /private/path/merge-carlo-key \
+  --out out/cohort-delivery --workspace /private/path/merge-carlo-key \
   --delivery-history --production-environment live --production-environment live-eu
 ```
 
@@ -583,8 +586,11 @@ dataset with `fetched_at`.
 
 ## Verification status
 
-Automated verification uses synthetic HTTP fixtures only. One live collection, of
-the public repository `helm/helm`, completed after v0.1.1. Inspection and
-[calibration](calibration.md#calibrate-from-the-command-line) are available through
-the CLI. The persisted `simulate` and `report` commands consume the resulting
-model and scenario artifacts.
+Automated tests use synthetic GitHub answers only. Core data (pull requests, reviews and
+lifecycle events) was also collected twice from the public repository `helm/helm`; the
+[case study](research/merge-carlo-helm-findings.md) has the results.
+
+**These parts were tested only with synthetic answers:** CI checks, merge queue history, delivery
+history, the messages about missing access, and the handling of rate limits. Their rules follow
+GitHub's documentation. The permissions for merge queue events and settings are [inferred from
+their names](#access), because GitHub does not document them.

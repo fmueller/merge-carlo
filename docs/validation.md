@@ -6,28 +6,18 @@ model, or rerun reporting artifacts. The producer fixes the model and
 chronological split without using held-out outcomes, and supplies only attributes
 known when each arrival occurred. `validate` then replays those arrivals.
 
-```bash
-uv run merge-carlo validate --input out/replay-evidence.json --out out/validation
-uv run merge-carlo validate --input out/replay-evidence.json --out out/validation --strict
-```
+The usual way to get the file is [`prepare-validation`](#prepare-evidence-from-a-collected-dataset). One
+that you write yourself must follow the [evidence contract](#evidence-contract). With `--strict`, a failed
+gate exits 4 instead of 0.
 
 ## Prepare evidence from a collected dataset
 
 `merge-carlo prepare-validation` splits one dataset from `collect` at an explicit
 cutoff, calibrates on the earlier part, and writes the replay evidence. It is
 offline and needs no `GITHUB_TOKEN`, but it does need the private workspace key
-used for the collection.
-
-```bash
-uv run merge-carlo prepare-validation \
-  --dataset data/cohort/dataset.sqlite --workspace /private/path/merge-carlo-key \
-  --cutoff 2026-07-01T00:00:00Z --timezone Europe/Berlin \
-  --human-reviewers configs/human-reviewers.json \
-  --assumptions configs/calibration-assumptions.json --scenarios configs/scenarios.yaml \
-  --out out/prepared
-uv run merge-carlo validate --input out/prepared/replay-evidence.json \
-  --out out/validation --strict
-```
+used for the collection. The [calibration guide](calibration.md#with-held-out-validation) has the
+commands, from the dataset to a report with the validation, and the
+[input files](calibration.md#prepare-the-input-files).
 
 The reviewer file is a JSON array of [dataset pseudonyms](calibration.md#human-reviewers)
 that you declare human.
@@ -258,8 +248,8 @@ initialization discrepancy. A failed descriptive gate is shown as a fit
 discrepancy, not as an engine diagnosis or a productivity, safety, defect, or
 policy conclusion.
 
-The section names v0.1 workflow semantics that are not modeled—multiple required
-approvals, reviewer routing, merge queues, and full branch protection—as
+The section names workflow semantics that the replay does not model (multiple required
+approvals, reviewer routing, merge queues, and full branch protection) as
 structural-fit limitations to investigate. They are not measured causes, and
 the report does not silently treat them as favorable zero behavior. This describes the
 historical replay, which never uses a merge queue or an integration policy, even when a scenario

@@ -16,18 +16,9 @@ write_experiment(
 text = render_report(Path("out/experiment"))
 ```
 
-The persisted workflow is as follows, with the model and evidence of
-[`prepare-validation`](calibration.md#with-held-out-validation). Add
-`--assumptions examples/assumptions.yaml` to `simulate` to run
-[named assumption sets](configuration.md#simulate-named-assumption-sets):
-
-```bash
-merge-carlo simulate --model out/prepared/model/model.json \
-  --scenarios configs/scenarios.yaml --out out/experiment
-merge-carlo report --results out/experiment \
-  --validation out/validation/validation.json \
-  --out out/experiment/report.md --overwrite
-```
+On the command line, `simulate` writes the same bundle from a saved model, and `report` renders it
+again, for example with a validation. The [calibration
+guide](calibration.md#from-a-collected-dataset-to-a-report) has the commands.
 
 `simulate` validates the model and scenario contracts, resolves the immutable
 runner inputs, and carries model/dataset hashes and parameter provenance into
@@ -63,10 +54,11 @@ No objects are pickled. Artifacts are:
 | `traces.jsonl` | Only explicitly requested sampled engine diagnostics; empty by default, not a full transition log. Each pull request includes its ready, first-review-start and end times and its time in the reported stages, so the ready-to-merge split can be checked. The time of the first decision is not saved. A run with a merge queue adds every queue entry and build in `merge_queue`. A run with an integration policy instead lists its batches, with the increments and drawn limits of each and whether it bypassed review. An increment's `bypass_eligible` is the operator's label, not the drawn eligibility; the batch's `review_bypassed` gives the outcome. With review after integration, it also lists every review item: when it was created, started and completed, its reviewer, its findings, and whether it was unfinished at the end. With a pipeline, `pipeline` lists every deployment run (trigger, start, batches, attempts, end, outcome, the increments that failed it, and whether it was unfinished at the end) and every integrated increment (when it was ready, integrated and deployed, its attempts, and whether it was censored). If the run reached the deployment limit, this log is unfinished and has its own `engine_truncated: true`, while that of the run is `false`. A run that was truncated before the pipeline has no such entry. With friction, `friction` lists every verification attempt (batch, number, start, end, outcome), every conflict (batch, time, the increments that conflicted, the end of the delay) and every value read from a response curve (batch, time, parameter, input, value, and whether it was `extrapolated`). With the gate `merge_queue`, the batches also have `merge_queue`, whose entries name a batch, and `friction` lists no attempts |
 
 The manifest hashes every other file, including the report; it does not hash
-itself. `dataset_content_hash` currently identifies the canonical serialized
-training templates, not a SQLite file or an upstream collected dataset. Templates
-must be normalized by the caller; template arrival order is part of proposal
-identity. A future dataset pipeline must supply its own normalized source lineage.
+itself. After `simulate`, `dataset_content_hash` and `source_dataset_content_hash` both hold the
+content hash of the collected dataset, as `inspect` prints it, and `template_content_hash`
+that of the serialized training templates. A bundle published from Python without a model, like that of
+`demo`, has only `dataset_content_hash`, and there it is the hash of the templates. Such templates
+must be normalized by the caller; template arrival order is part of proposal identity.
 Resolved dataclass JSON is an audit record. To reproduce a run without manual
 dataclass reconstruction, rerun `simulate` from the same persisted `model.json`,
 scenario YAML and, if one was used, assumptions YAML; `demand_kinds` records whether each intervention was

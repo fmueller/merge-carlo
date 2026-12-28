@@ -7,9 +7,10 @@ under T-067. Its TestPyPI rehearsal, PyPI distribution checks, clean installatio
 offline demo and actual package-page rendering passed. The v0.1.0 GitHub release
 and TestPyPI files remain available; its PyPI workflow
 was cancelled before upload and T-064 is superseded. Do not rewrite that tag
-or reuse its immutable distribution filenames. No authorized live GitHub
-dataset, real-team calibration, or real-data validation is verified.
-See [implementation status](implementation-status.md) for the evidence.
+or reuse its immutable distribution filenames. Neither release has evidence from an
+authorized live GitHub dataset, a real team or real-data validation.
+See [implementation status](implementation-status.md) for the evidence, including that for
+the unreleased v0.2.0.
 
 Trusted publishers and protected environments are configured for both indexes.
 Each future candidate still needs its own TestPyPI and PyPI checks.
@@ -65,7 +66,8 @@ uv run twine check "$dist_dir"/*
 Review README and affected public documentation as part of independent candidate
 review. Check the packaged long description, clean-install and first-run
 commands, CLI options, links/images outside GitHub, status accuracy, and
-synthetic/live-integration caveats. Inspect the rendered description locally
+synthetic/live-integration caveats. The README marks what is unreleased and links to the tag of the
+published version, so both change with each release. Inspect the rendered description locally
 and again on TestPyPI before publishing to PyPI. A metadata check alone does
 not verify readable output or working resource links.
 
@@ -109,7 +111,9 @@ gh release create v0.1.1 --repo fmueller/merge-carlo --verify-tag \
 
 `release.yml` then requires the release tag to match the package version, point
 at the current `main` commit, be stable rather than a prerelease, and contain
-the release evidence text before PyPI trusted publishing can start.
+the release evidence text before PyPI trusted publishing can start. That text says that live
+GitHub integration has not been run, which is no longer true for v0.2.0. T-139 has to settle
+this before its release.
 
 After the PyPI workflow succeeds, verify both published distributions and their
 metadata, install `merge-carlo==0.1.1` from PyPI in a clean environment, and run

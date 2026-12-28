@@ -56,17 +56,16 @@ For a locked development environment, see the
 
 ## Status and limits
 
-**Pre-alpha.** The offline demo, read-only collection, dataset inspection,
-Python API calibration, held-out descriptive validation, and persisted
-simulation/reporting are implemented. In 0.1.1, calibration is a Python API;
-unreleased versions add the `merge-carlo calibrate` command, and
-`prepare-validation` calibrates the fitting interval of a held-out split. See [implementation status](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/implementation-status.md)
-for evidence and remaining gaps.
+**Pre-alpha.** Version 0.1.1 on PyPI has the offline demo, read-only collection, dataset
+inspection, calibration from Python, validation of a prepared evidence file, and saved
+simulations and reports. The next version, 0.2.0, is **not released**; its commands are
+[listed separately](#unreleased-version-020). See the
+[implementation status](https://github.com/fmueller/merge-carlo/blob/main/docs/implementation-status.md) for evidence and gaps.
 
-**Authorized live GitHub integration has not been completed.** No authorized
-dataset was collected for release evidence. Live collection, real-team
-calibration, and real-data validation remain unverified; synthetic fixtures and
-anonymous failure-path probes do not establish them.
+**Authorized live GitHub integration has not been completed** for version 0.1.1, and no
+authorized dataset was collected as its release evidence. The development version collected the
+public repository `helm/helm` once and ran a held-out validation, which **failed four of five
+gates**. The model is not validated for Helm or for any team.
 
 - No developer productivity scores, rankings, or inferred work hours.
 - No AI-authorship classifier; unknown work origin stays unknown.
@@ -81,12 +80,10 @@ before interpreting a scenario comparison.
 
 ## Work with repository data
 
-The supported path is `collect` → `inspect` → calibration →
-`simulate` → `report`. For held-out evidence, `prepare-validation` splits a
-collected dataset at a cutoff and `validate` checks the result.
+The path is `collect` → `inspect` → calibration → `simulate` → `report`.
 Collection needs authorized GitHub access; subsequent analysis uses local
 artifacts. Reviewer, effort and scenario inputs must be declared explicitly;
-no command infers them.
+no command infers them. This section works with version 0.1.1 unless it says otherwise.
 
 ### Collect and inspect
 
@@ -105,23 +102,15 @@ The cohort includes PRs created in `[start, end)` and older PRs whose open or
 closing evidence overlaps that interval. `--end 2026-09-01T00:00:00Z` excludes
 PR creations at or after September 1; it does not truncate retained PRs' review
 or lifecycle history. Repeat with `--resume` to reconcile from page one.
-Incomplete core collections exit 3 and retain explicit statuses. Unreleased versions
-after 0.1.1 also name what is missing and say when `--resume` can help. Readiness defaults
+Incomplete core collections exit 3 and retain explicit statuses. Readiness defaults
 to strict evidence handling; work origin stays unknown unless locally declared.
 
 Inspect the dataset without the private key. This writes `inspection.json`
-and `report.md` with coverage, missingness, censoring, and extraction limitations.
-Unreleased versions after 0.1.1 also show the dataset content hash that calibration
-asks for:
+and `report.md` with coverage, missingness, censoring, and extraction limitations:
 
 ```bash
 merge-carlo inspect --dataset data/cohort/dataset.sqlite --out out/inspection
 ```
-
-Unreleased versions after 0.1.1 can also describe static-analysis findings, confirmed defects, incidents,
-reverts and remediation that you list in a file, beside failed CI checks. Each kind of evidence stays separate,
-and none becomes a defect rate; see
-[quality signals](https://github.com/fmueller/merge-carlo/blob/main/docs/quality-signals.md).
 
 ### Calibrate, validate, and compare
 
@@ -130,11 +119,7 @@ to prepare coverage, reviewer, and effort-assumption inputs and write
 `models/repository/model.json`, `calibration.json`, and `model-card.md`.
 Active review effort is an explicit assumption, **never inferred from elapsed
 review delay**. Version 0.1.1 finds no usable pull requests in a dataset collected after
-the training cutoff, which is the usual case; unreleased versions do.
-
-Unreleased versions after 0.1.1 can write these files with `merge-carlo calibrate`. The
-[step-by-step guide](https://github.com/fmueller/merge-carlo/blob/main/docs/calibration.md#from-a-collected-dataset-to-a-report)
-has an example of every input file and says where each value comes from.
+the training cutoff, which is the usual case. The unreleased version does.
 
 Then simulate the model. Start `configs/scenarios.yaml` from the
 [example](https://github.com/fmueller/merge-carlo/blob/v0.1.1/examples/scenarios.yaml),
@@ -149,13 +134,51 @@ merge-carlo simulate --model models/repository/model.json \
 Version 0.1.1 can validate only a replay-evidence file that you prepare by hand; see
 [validation](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/validation.md)
 for the evidence contract and the `validate` command. Then pass its `validation.json` to
-`merge-carlo report --validation`.
+`merge-carlo report --validation`. `report` never reruns the simulation. By default, failed
+validation gates are warnings; `validate --strict` exits 4 when a declared criterion fails.
 
-Unreleased versions after 0.1.1 prepare the evidence from the collected dataset. Run them
-from a [checkout](https://github.com/fmueller/merge-carlo#development), with `uv run`
-before each command. For one report with the scenarios and the validation, simulate the
-model that `prepare-validation` writes.
-These versions reject that validation for results of a separately calibrated model:
+Export the configuration schemas before authoring files:
+
+```bash
+merge-carlo schema --out out/schemas
+```
+
+Use the [configuration guide](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/configuration.md)
+and [data-only examples](https://github.com/fmueller/merge-carlo/tree/v0.1.1/examples).
+For collection through reporting across selected repositories, see the
+[authorized local workflow](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/live-workflow.md).
+It reports blocked results when evidence is incomplete.
+
+### Unreleased version 0.2.0
+
+**These commands and options are not in the PyPI package.** Run them from a
+[checkout](#development), with `uv run` before each command. A checkout still reports version 0.1.1.
+
+- `merge-carlo calibrate` writes the model without Python. The
+  [step-by-step guide](https://github.com/fmueller/merge-carlo/blob/main/docs/calibration.md#from-a-collected-dataset-to-a-report)
+  leads from a collected dataset to a report, with an example of every input file.
+- `merge-carlo prepare-validation` makes [held-out
+  evidence](https://github.com/fmueller/merge-carlo/blob/main/docs/validation.md#prepare-evidence-from-a-collected-dataset) from a collected dataset.
+- `collect --ci-checks`, `--merge-queue` and `--delivery-history` read [CI
+  checks](https://github.com/fmueller/merge-carlo/blob/main/docs/cohort-collection.md#ci-checks), merge queue events and deployments.
+  They were tested only with synthetic GitHub answers.
+- `inspect --quality-signals` describes [findings, defects, incidents and
+  reverts](https://github.com/fmueller/merge-carlo/blob/main/docs/quality-signals.md) that you list. None becomes a defect rate.
+- `simulate --assumptions` runs [named assumption
+  sets](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#simulate-named-assumption-sets) and names the measures whose direction
+  reverses between them.
+- A scenario file can [choose which runs are
+  compared](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#compare-chosen-runs) and add a [merge
+  queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-a-merge-queue).
+- It can also take the same work to trunk in [batches of different
+  sizes](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#compare-integration-policies), with [review before or after
+  integration](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#choose-when-work-is-reviewed), and on through a [deployment
+  pipeline](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-a-deployment-pipeline).
+  Batches can go through a [merge queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#put-batches-through-a-merge-queue) and meet [flaky
+  checks and conflicts](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-verification-retries-and-conflicts).
+
+For one report with the scenarios and a held-out validation, simulate the model that
+`prepare-validation` writes. `report` rejects this validation for results of any other model:
 
 ```bash
 merge-carlo prepare-validation \
@@ -172,39 +195,6 @@ merge-carlo report --results out/validated-experiment \
   --out out/validated-experiment/report.md --overwrite
 ```
 
-`report` never reruns the simulation. By default, failed validation gates are warnings;
-`validate --strict` exits 4 when a declared criterion fails. See the
-[workflow and split semantics](https://github.com/fmueller/merge-carlo/blob/main/docs/validation.md#prepare-evidence-from-a-collected-dataset).
-
-Unreleased versions after 0.1.1 can add `--assumptions` with a file of named
-assumption sets. The report then shows each set and names the measures, such as merges,
-waiting time or open work, whose direction reverses between them; see
-[named assumption sets](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#simulate-named-assumption-sets).
-They also let a scenario file
-[choose which runs are compared](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#compare-chosen-runs),
-for example to [separate added demand from changed review effort](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#cross-added-demand-with-changed-effort),
-simulate a [merge queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-a-merge-queue)
-between approval and merge, and compare
-[short-lived with long-lived pull requests](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#compare-integration-policies)
-or [review before integration with review after it](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#choose-when-work-is-reviewed)
-over the same work. A scenario that integrates work this way can also follow it through a
-[deployment pipeline](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-a-deployment-pipeline)
-to production, add [flaky verification and merge conflicts](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#add-verification-retries-and-conflicts),
-or send its batches through a [merge queue](https://github.com/fmueller/merge-carlo/blob/main/docs/configuration.md#put-batches-through-a-merge-queue).
-
-Export the assumption, scenario and quality-signal schemas before authoring configuration:
-
-```bash
-merge-carlo schema --out out/schemas
-```
-
-Use the [configuration guide](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/configuration.md)
-and [data-only examples](https://github.com/fmueller/merge-carlo/tree/v0.1.1/examples).
-For collection through reporting across selected repositories, see the
-[authorized local workflow](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/live-workflow.md).
-It reports blocked results when evidence is incomplete; it does not establish
-that live integration has already succeeded.
-
 ### Automation
 
 Exit codes: `0` success, `2` invalid input, `3` source or access failure,
@@ -213,11 +203,11 @@ Exit codes: `0` success, `2` invalid input, `3` source or access failure,
 Add global `--json` before a command for machine-readable console output:
 
 ```bash
-merge-carlo --json schema --out out/schemas
+merge-carlo --json schema --out out/schemas-json
 ```
 
-Each operational result or error is one JSON object containing `status`,
-`exit_code`, and `message`. Errors move from stderr to stdout in this mode;
+Each line is one JSON object containing `status`, `exit_code`, and `message`. A command can print
+several. Errors move from stderr to stdout in this mode;
 help remains human-readable. Exit codes and artifact contents are unchanged.
 
 ## Development
@@ -237,6 +227,9 @@ manager network access. See [contributing](https://github.com/fmueller/merge-car
 coding agents read [AGENTS.md](https://github.com/fmueller/merge-carlo/blob/v0.1.1/AGENTS.md) first.
 
 ## Documentation
+
+These links are for version 0.1.1. The pages for the unreleased version are in
+[`docs/`](https://github.com/fmueller/merge-carlo/tree/main/docs).
 
 - [Configuration and scenarios](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/configuration.md)
 - [Calibration](https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/calibration.md)

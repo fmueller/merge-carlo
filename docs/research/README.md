@@ -8,9 +8,9 @@ generalize to every repository.
 ## Workflow and review systems
 
 - [Non-blocking continuous reviews](non-blocking-continuous-reviews.md) — a
-  case study and future workflow-model framing.
-- [Merge-carlo on Helm](merge-carlo-helm-findings.md) — a real-data pipeline
-  exercise, proper holdout results, and model-fit implications.
+  case study and the framing of the workflow model.
+- [Merge-carlo on Helm](merge-carlo-helm-findings.md) — two real-data pipeline
+  exercises, failed holdout results, and model-fit implications.
 
 ## Quality and defect prediction
 

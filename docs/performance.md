@@ -154,7 +154,7 @@ A `cProfile` run of `write_experiment` on the same workload at 50 replications
 | 2.0 s | constructing a new pydantic `TypeAdapter` for each serialized row (1,001 constructions) |
 | 0.9 s | purpose-keyed random stream construction (29,978 streams) |
 
-Parallel workers are not added in v0.1.0. The profile does not show a bottleneck
+merge-carlo has no parallel workers. The profile does not show a bottleneck
 that workers are the first remedy for: the default demo completes in about
 15 seconds on the recorded machine, the dominant costs are serial per-run and
 per-row overheads, and workers would require an ordered merge of streamed rows to

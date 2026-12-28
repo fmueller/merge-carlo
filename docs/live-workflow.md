@@ -2,12 +2,12 @@
 
 Use [`scripts/run_live_workflow.py`](../scripts/run_live_workflow.py) on a
 machine where a read-only `GITHUB_TOKEN` is available. The script runs the
-existing collect, inspect, Python feature/calibration, and persisted simulate
-interfaces for up to five repositories. It never accepts a token as a command
+same steps as `collect`, `inspect`, `calibrate` and `simulate` for up to five
+repositories. It never accepts a token as a command
 argument and never writes the token to an artifact.
 
 ```bash
-export GITHUB_TOKEN='token kept in the shell environment'
+export GITHUB_TOKEN='YOUR_TOKEN'
 uv run python scripts/run_live_workflow.py \
   --repo markupsafe/markupsafe \
   --repo helm/helm \
@@ -45,8 +45,8 @@ repeat `--human-reviewer`. If none are supplied, the run still produces a
 valid but exploratory model with zero declared human decisions. Each repository
 also gets `inputs/reviewer-candidates.json`; select IDs from that file and use a
 fresh output directory for a rerun with an explicit reviewer roster. The
-default private key is `~/.local/share/merge-carlo/workspace/actor.key` (or the
-path supplied to `--workspace`); keep it private because it stabilizes actor
+private key is `actor.key` in the directory `~/.local/share/merge-carlo/workspace`, or in the
+one you pass as `--workspace`; keep it private because it stabilizes actor
 pseudonyms across extractions.
 
 Each repository directory contains:
@@ -185,6 +185,7 @@ reviewers, duty windows and other values never stop a run, but the file must sta
 
 ## Authorization
 
-The runner is intended for authorized local release testing. Do not publish the
+The runner is intended for authorized local testing. Its automated tests use synthetic GitHub
+answers, and no run against live GitHub is recorded for this version. Do not publish the
 dataset, private workspace, reviewer roster, or repository-specific model
 artifacts without the repository owner's authorization.

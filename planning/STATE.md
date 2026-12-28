@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-28T02:05:41Z"
+updated_at: "2026-12-28T02:47:10Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -11,7 +11,7 @@ blockers:
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
 next_action: Resolve blocker on T-102-adopt-mutmut-decorated-functions
-last_verification_result: pass for T-138-say-how-to-continue-an-unreturned-repository at 2026-12-28T02:05:34Z
+last_verification_result: pass for T-092-align-public-documentation-with-v0-2-0 at 2026-12-28T02:47:09Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -39,7 +39,7 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-138-say-how-to-continue-an-unreturned-repository at 2026-12-28T02:05:34Z
+- pass for T-092-align-public-documentation-with-v0-2-0 at 2026-12-28T02:47:09Z
 
 ## Next Action
 
@@ -57,6 +57,6 @@ continuation_notes:
 
 - todo: 2
 - in_progress: 0
-- completed: 133
+- completed: 134
 - blocked: 3
 - cancelled: 0

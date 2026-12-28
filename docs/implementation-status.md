@@ -1,12 +1,28 @@
 # Implementation status
 
-This is the v0.1 scope evidence ledger: what is implemented, what was verified, what
-is limited or unsupported, and what remains. “Implemented” does not imply that a
-model is validated for a real workflow or that the release is ready to publish.
+This page says what is implemented, what was verified, what is limited or unsupported, and what
+remains, for the released version 0.1.1 and for v0.2.0, which is **not released**. “Implemented” does
+not imply that a model is validated for a real workflow or that a release is ready to publish.
 
-Last updated: 2026-10-31 (T-067 first PyPI release, v0.1.1, published and verified).
+Last updated: 2026-12-28.
 
-## Milestones
+## v0.2.0, not released
+
+Everything here needs a [checkout](../CONTRIBUTING.md#setup). `merge-carlo --version` still prints 0.1.1 there.
+
+| Scope of the [spec](../specs/v0.2.0.md) | Status |
+| --- | --- |
+| Review workload: [assumption sets](configuration.md#simulate-named-assumption-sets), [overrides by origin](configuration.md#override-assumptions-by-declared-origin), [chosen comparisons](configuration.md#compare-chosen-runs), [review clocks and open work](limitations.md#review-clocks-and-open-work) | Implemented |
+| [Merge queue](configuration.md#add-a-merge-queue) for pull requests | Implemented |
+| [Integration policies](configuration.md#compare-integration-policies), [review after integration](configuration.md#choose-when-work-is-reviewed), [friction](configuration.md#add-verification-retries-and-conflicts), [merge queue for batches](configuration.md#put-batches-through-a-merge-queue), [deployment pipeline](configuration.md#add-a-deployment-pipeline) | Implemented |
+| [`calibrate`](calibration.md#calibrate-from-the-command-line) | Implemented |
+| Collection of [CI checks](cohort-collection.md#ci-checks), [merge queue history](cohort-collection.md#merge-queue-history) and [delivery history](cohort-collection.md#delivery-history) | Implemented; tested only with synthetic GitHub answers |
+| [Quality signals](quality-signals.md) by evidence tier | Implemented; described, not simulated |
+| [`prepare-validation`](validation.md#prepare-evidence-from-a-collected-dataset) | Implemented; the one real run failed its gates |
+| Mutation testing of dataclass methods | Implemented; [decorated functions](mutation-policy.md#discovery-limitations) wait for a mutmut release (T-102) |
+| Reopening completed tracked work | Waits for a Taskrail release (T-036) |
+
+## v0.1 milestones
 
 | Milestone | Scope | Status |
 | --- | --- | --- |
@@ -14,16 +30,15 @@ Last updated: 2026-10-31 (T-067 first PyPI release, v0.1.1, published and verifi
 | M1 | Domain contracts, duty calendars and deterministic FIFO engine | Complete |
 | M2 | Keyed randomness, revisions, abandonment, demand/capacity scenarios and bypass | Complete |
 | M3 | Replication runner, metrics, artifacts, report and synthetic demo | Complete; persisted simulate/report CLI added |
-| M4 | Read-only transport/store, cohort collection, attribution and inspection | Implemented; optional CI checks, merge queue and delivery history, and quality signals by evidence tier, added after v0.1.1 |
-| M5 | Frozen features, provenance-tagged calibration and descriptive validation/benchmark | Complete through Python APIs and offline calibration and validation CLIs |
+| M4 | Read-only transport/store, cohort collection, attribution and inspection | Complete |
+| M5 | Frozen features, provenance-tagged calibration and descriptive validation/benchmark | Complete through Python APIs and an offline validation CLI |
 | M6 | Schemas, release evidence, performance benchmark, weekly mutation checks and publishing | Complete; v0.1.1 published and verified on PyPI |
 
 ## Implemented command surface
 
-`merge-carlo` exposes `schema`, `demo`, `collect`, `inspect`, `calibrate`,
-`prepare-validation`, `validate`, `simulate`, and `report`, plus
-`--help`, `--version`, and global `--json` console output. Every implemented
-command has option help. Human errors are concise and machine mode emits one
+`merge-carlo` exposes `schema`, `demo`, `collect`, `inspect`, `validate`, `simulate` and `report`, plus
+`--help`, `--version`, and global `--json` console output. v0.2.0 adds `calibrate` and
+`prepare-validation`. Human errors are concise and machine mode emits one
 JSON object per console message with `status`, `exit_code`, and `message`, so one
 result can span several lines; help remains human-readable.
 
@@ -32,10 +47,13 @@ Stable process exit codes are:
 - `0`: success, including an exploratory validation report with warnings;
 - `2`: invalid or inaccessible input/output;
 - `3`: source/access failure, explicitly incomplete collection, or a dataset or
-  workspace key that `calibrate` cannot read; and
+  workspace key that `calibrate` cannot read (`prepare-validation` exits `2` for these); and
 - `4`: a failed validation gate when `validate --strict` was requested.
 
 ## Verification evidence
+
+This section is about the published versions. For v0.2.0, the acceptance points and their evidence are
+in the notes of [T-092](../planning/tasks/T-092-align-public-documentation-with-v0-2-0.md).
 
 The v0.1.0 [TestPyPI rehearsal](https://github.com/fmueller/merge-carlo/actions/runs/41189333111)
 published wheel and sdist, followed by clean-install and offline-demo verification
@@ -122,13 +140,14 @@ counts (T-037).
   anonymous probes exercised five public repositories and found the expected
   incomplete-collection safeguards plus one calibration-to-simulation contract
   defect, fixed before T-063. No authorized dataset was
-  collected for release evidence, so authorized collection, real-team
-  calibration, and real-data validation remain unverified. Use the local
-  [authorized-repository workflow](live-workflow.md) for the next run.
-  This describes the evidence for the published releases. After v0.1.1, T-048
-  collected the public repository `helm/helm` with a token and completed one
-  held-out validation. It failed four of five gates and does not validate the model
-  for Helm or any team.
+  collected as evidence for the published releases.
+- **v0.2.0 is not validated.** T-048 collected the public repository `helm/helm` with a token and
+  completed one held-out validation, which [failed four of five
+  gates](research/merge-carlo-helm-findings.md#second-exercise-with-prepare-validation). No private repository
+  and no real team was collected or calibrated.
+- **CI checks, merge queue history, delivery history, messages about missing access, and the current
+  handling of rate limits and [live workflow script](live-workflow.md) were tested only with synthetic GitHub answers.** The token
+  permissions for merge queue history are [inferred from their names](cohort-collection.md#access).
 - The [performance benchmark](performance.md) is recorded for the synthetic demo
   workload on one machine (T-027). It supports no universal runtime, throughput,
   memory, or scalability claim, and summary memory grows with replication count.
@@ -148,11 +167,13 @@ counts (T-037).
   timezone and SQLite URI gaps were addressed by completed T-043; that old
   survivor table is not a current defect inventory.
 - The weekly mutation run is split into ten parallel jobs, because the v0.2.0 code
-  is not expected to finish in one (T-117). The two hosted runs so far took 38 to
-  84 minutes per job, and every module was above the floor; see the
+  is not expected to finish in one (T-117). The three hosted runs so far took 38 to
+  117 minutes per job, and every module was above the floor; see the
   [mutation policy](mutation-policy.md#weekly-run-in-ten-parts-t-117).
 
 ## Unsupported in v0.1.0
+
+These limits hold for v0.2.0 too, except where noted.
 
 - Productivity gain, business value, individual performance, safe
   auto-approval, causal intervention effects, exact future backlog, and a
@@ -163,7 +184,11 @@ counts (T-037).
   operator assumption and is never sampled from elapsed latency.
 - The workflow model is CI-before-review with one required review and one FIFO
   queue; it is not GitHub branch-protection, CODEOWNERS, merge-queue, or
-  multi-repository capacity emulation.
+  multi-repository capacity emulation. v0.2.0 adds a declared merge queue, review after
+  integration and a deployment pipeline, which emulate no product either.
+
+[What no run models](limitations.md#what-no-run-models) lists what v0.2.0 leaves out, such as trunk
+breakage, remediation, runner capacity and rollback.
 
 See [limitations](limitations.md) and the limitations section in every generated
 experiment report for the complete qualifications.
@@ -173,15 +198,15 @@ experiment report for the complete qualifications.
 T-064 is blocked and superseded after the v0.1.0 PyPI upload was cancelled.
 T-067 delivered v0.1.1 with independent README/docs review, TestPyPI rehearsal,
 and PyPI publication plus clean-install and offline-demo verification. Future
-publications still require maintainer approval. No authorized live dataset or verified
-real-team calibration/real-data validation is included.
+publications still require maintainer approval.
 
 Open work, tracked against the active v0.2.0 spec unless noted, includes:
 
+- T-139 release notes that can state the live evidence of v0.2.0. The publishing workflow accepts
+  only notes that say live integration has not been run, so this comes before a v0.2.0 release.
 - T-102 mutation testing of decorated functions such as `@property` methods and
   Pydantic validators, which waits for a mutmut release.
 - T-036 Taskrail reopening support. Taskrail 0.4.0 can unblock blocked tasks
   but cannot reopen completed work; completed T-028/T-029 history is preserved,
   with preparation and publication tracked separately in T-063/T-064.
-- T-051 professional-workflow compatibility profiles under v0.3.0. The current
-  simulator remains limited to its documented workflow assumptions.
+- T-051 professional-workflow compatibility profiles under v0.3.0.

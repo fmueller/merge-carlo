@@ -6,14 +6,7 @@ must be readable alongside it.
 
 ## GitHub ingestion
 
-The [cohort collector](cohort-collection.md) exposes `collect --resume` using the
-[read-only transport](github-transport.md) and
-[projected SQLite store](projected-store.md). Inspection is available through the
-CLI; frozen-cutoff features are available through a Python API, and calibration
-through a Python API and the offline `calibrate` command. Persisted
-`simulate`/`report` consume their saved artifacts. `calibrate` fits one model
-without validating it; `prepare-validation` calibrates for a held-out split.
-Enumeration is not a point-in-time GitHub transaction; later
+[`collect`](cohort-collection.md) does not read GitHub at one point in time, and later
 snapshots cannot establish earlier draft, size or review state. The conservative
 historical reader excludes such snapshots. [Optional CI checks](cohort-collection.md#ci-checks) cover only the last known
 head commit. They show neither which attempt a result came from nor whether GitHub
@@ -33,17 +26,16 @@ workspace-scoped actor pseudonyms and [check codes](projected-store.md#check-cod
 API-version metadata accompanies every transport result for the extraction writer. Raw
 responses must not be stored as datasets. Conditional `304` results require a caller-held prior
 representation. Collection limits and failures are explicit, not evidence of
-complete history. Tests use synthetic responses, not live repository data.
+complete history. Automated tests use synthetic responses, and some parts were [tested only with
+these](cohort-collection.md#verification-status).
 
 ## Release evidence status
 
-Authorized end-to-end GitHub integration has not been completed. Bounded
-anonymous probes of five public repositories exercised collection limits,
-partial-data inspection, closed-failure behavior, and one successful small
-calibration path; they did not establish API compatibility under an authorized
-token, dataset fitness, real-team calibration, or held-out validation. The
-local [authorized-repository workflow](live-workflow.md) is the reproducible
-next step. The release mutation gate result is recorded in the mutation policy;
+**No held-out validation has passed.** The one run with the current preparation, on the public repository
+`helm/helm`, failed four of five gates. The model is therefore not validated for Helm or for any team;
+the [case study](research/merge-carlo-helm-findings.md) has the numbers. No private repository or real
+team has been collected or calibrated, and the released version 0.1.1 claims no live run at all; see
+[implementation status](implementation-status.md#limited-or-unverified). The release mutation gate result is recorded in the mutation policy;
 a passing floor is test-efficacy evidence for discovered functions only, not a
 release readiness or model validity claim. Mutation scores cover only the
 functions mutmut instruments. Decorated validators, CLI command bodies, and
@@ -72,7 +64,7 @@ is a modeling assumption, and active review effort is a **declared assumption**,
 never an inference from elapsed latency.
 
 Different combinations of effort, staffing, and coordination delay reproduce
-similar latencies. v0.1.0 deliberately ships no optimizer that picks one of
+similar latencies. merge-carlo deliberately has no optimizer that picks one of
 them.
 
 ## Calibration
@@ -140,8 +132,7 @@ Experiment artifacts carry the same gate comparison-wide: `summary.json` and the
 report expose requested, usable and engine-truncated counts per
 assumption/scenario, and any truncation marks the whole comparison incomplete. So does a replication at the
 [deployment limit](#deployment-pipeline), which stays usable without its pipeline measures
-(see [artifacts](artifacts.md)). Additional validity gates remain downstream
-work. Passing this truncation gate alone does not justify ranking.
+(see [artifacts](artifacts.md)). Passing this truncation gate alone does not justify ranking.
 
 The run is half-open: arrivals at or beyond the horizon are excluded and a
 completion exactly at the horizon is censored, with all preceding active
@@ -174,12 +165,26 @@ the waits total 0 + 10 + 20 = 30 PR-seconds, so the time-average queue lengths
 are 30/21 and 30/22. Reproduce both comparisons from a checkout with
 `uv run pytest -q tests/unit/simulation/metrics_test.py::test_saturated_fifo_cutoff`.
 
-v0.1.0 models a **CI-before-review, one-required-review** workflow with a single
-central FIFO queue. It does not reproduce repositories that review in parallel
-with CI, require several approvals, route by CODEOWNERS, share review capacity
-across repositories, or use a merge queue. Unreleased versions add an optional
-[merge queue](#merge-queue). The model is not an emulation of
-GitHub branch protection.
+A pull-request run models a **CI-before-review, one-required-review** workflow with a
+single central FIFO queue and an optional [merge queue](#merge-queue). A scenario with an
+[integration policy](#integration-policies) instead takes batches of work to trunk, with review before
+integration, after it or not at all, and optionally [to production](#deployment-pipeline). Neither reproduces
+repositories that review in parallel with CI, require several approvals, route by CODEOWNERS, or share
+review capacity across repositories. The model is not an emulation of GitHub branch protection.
+
+### What no run models
+
+- **Trunk breakage.** The model leaves out the main benefit of a merge queue, and the risk of a gate
+  without one.
+- **Work after a finding.** A finding of a review after integration is counted, but its remediation costs
+  nothing.
+- **Runner capacity.** Checks, queue builds and deployments take time but never wait for a runner.
+  Only the declared build slots limit the builds of a queue.
+- **Rollback, staged rollouts and several deployment environments.** A failed deployment only waits for
+  its fix-forward delay.
+- **Feature activation.** Deployed work has reached production, which does not mean that users have it.
+- **Batched, paired or mixed review policies**, and declared profiles of professional workflows.
+- **Coding time, task selection and the work in progress of developers.**
 
 Reopened pull requests and repeated draft/ready lifecycles are excluded from the
 mechanistic-fit cohort unless their lifecycle is unambiguous; they remain in
@@ -500,8 +505,7 @@ firm-level or elapsed-delay figures do not supply them. Abandonment stays shared
 and overrides cover single pull requests only.
 The returned `ProposalSchedule.cohort_mix` exposes realized counts for every
 origin after clipping, including zeros, rather than equating the replacement
-probability with the resulting AI share. CLI result serialization and
-cohort-specific effort distributions remain outside the v0.1.0 contract.
+probability with the resulting AI share.
 
 Purpose-keyed streams provide deterministic pseudorandom draws, not a proof of
 statistical independence or cryptographic randomness. Reproducibility assumes
@@ -545,9 +549,7 @@ including work later abandoned or censored during coordination or in a merge que
 paired baseline effort saved and does not invent counterfactual repeat visits.
 Truncated runs are rejected. `render_bypass_report(summary)` renders these
 aggregates and the qualifications below without rerunning the simulation.
-These are whole-run Python API diagnostics; measurement windows, mature-cohort
-metrics and persisted CLI reports are now covered by the experiment workflow;
-the calibration and release gates remain separate.
+These are whole-run diagnostics of the Python API. Saved reports measure the window instead.
 
 The simulated bypass scenario reduces modeled human-review demand and increases
 unreviewed merges. The model does not estimate escaped defects and does not
@@ -575,7 +577,8 @@ A pull request enters the queue after review or bypass and the coordination dela
   while no build slot is free.
 - **Builds.** Up to `max_concurrent_builds` groups build at once, each on trunk plus every
   earlier unmerged group. A group that passed holds no slot while it waits. Members
-  that passed in one build merge together, once every earlier entry has merged or left.
+  that passed in one build merge together, once every earlier entry has merged or left. If an
+  entry of an earlier group leaves, they build again first.
   Durations are equally weighted samples of `build_seconds`. Each build draws anew, keyed
   by replication, its first entry, how many builds that entry has headed, and purpose
   (`queue-build`). Never use observed enqueue-to-merge delay as a build duration.
@@ -1294,8 +1297,8 @@ demands its effort when it is created.
 Each run with an integration policy saves these measures once, as `friction.*`, with or without declared friction,
 because verification can also fail without it. The window rule is the one [above](#integration-measures). A pull-request
 run gives the reason `no_integration_policy` for all but the first, and a truncated run gives `engine_truncated`. A
-measure of something that the scenario does not declare gives a reason, never a zero. A zero means that it could have
-happened and did not. With a merge queue, [some definitions differ](#queue-and-friction-measures-of-batches).
+measure of something that the scenario does not declare gives a reason, never a zero. A zero means that it did not
+happen, which includes a declared probability of zero. With a merge queue, [some definitions differ](#queue-and-friction-measures-of-batches).
 
 | Measure | What it covers | Undefined |
 | --- | --- | --- |
@@ -1511,13 +1514,13 @@ changes one of them alone. A reversal ranks no policy, and no reversal does not 
 
 Implementation verification, historical descriptive validation, and intervention
 validation are separate gates. Passing a baseline fit is not causal validation.
-v0.1.0 does not establish that simulated policy effects match the outcomes of
+Nothing here establishes that simulated policy effects match the outcomes of
 actual changes.
 
 ## Initialization
 
 Warm-up starts from empty. A warm-up length is a configuration choice, not a
-guarantee of steady state, especially under overload. v0.1.0 does not claim a
+guarantee of steady state, especially under overload. merge-carlo does not claim a
 faithful forecast initialized from a team's exact partially completed reviews.
 
 ## Duty calendars

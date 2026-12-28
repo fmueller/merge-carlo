@@ -14,8 +14,12 @@ never defaulted to a favorable value.
 
 ## Evidence status
 
-One of: synthetic demonstration, `exploratory_only`, or held-out descriptive
-pass, with the date and scope of that determination.
+One of these, at the training cutoff:
+
+- `synthetic_demonstration`: the coverage declares synthetic data.
+- `exploratory_only`: at least one evidence flag is set.
+- `empirically_informed`: no flag is set. This is not a validation. `validate` gives
+  its own result, which the model card does not contain.
 
 ## Data coverage
 
@@ -53,9 +57,11 @@ scheme.
 
 ## Evidence flags
 
-Any triggered safeguard: too few usable pull requests, too few substantive
-decisions for a cohort estimate, insufficient complete weeks, or excessive
-unknown readiness.
+Any triggered [safeguard](calibration.md#inputs-and-evidence), by its code.
+
+## Unsupported quantities
+
+Defect escape, security-risk change and policy safety, each `null` with its reason.
 
 ## Limitations
 

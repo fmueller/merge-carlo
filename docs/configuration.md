@@ -13,9 +13,10 @@ The matching data-only examples are [`examples/assumptions.yaml`](../examples/as
 [`examples/review-policies.yaml`](../examples/review-policies.yaml) with
 [its assumptions](../examples/review-policies-assumptions.yaml),
 [`examples/verification-friction.yaml`](../examples/verification-friction.yaml) with
-[its assumptions](../examples/verification-friction-assumptions.yaml), and
+[its assumptions](../examples/verification-friction-assumptions.yaml),
 [`examples/batch-merge-queue.yaml`](../examples/batch-merge-queue.yaml) with
-[its assumptions](../examples/batch-merge-queue-assumptions.yaml). Configuration is
+[its assumptions](../examples/batch-merge-queue-assumptions.yaml), and
+[`examples/quality-signals.yaml`](../examples/quality-signals.yaml). Configuration is
 limited to one megabyte, loaded with PyYAML's safe loader, and validated by
 strict Pydantic models. Unknown keys, Python object tags, invalid schema
 versions, non-finite numbers, and values outside their declared domains are
@@ -25,7 +26,7 @@ class or shell command to invoke.
 ## How a file is checked
 
 An invalid file exits with code 2 before anything is simulated or written. The message names the
-file, the key or line, and what to write instead. These rules catch mistakes that plain YAML hides:
+file, the key or line, and the problem. These rules catch mistakes that plain YAML hides:
 
 - **Write each key once.** YAML would keep only the last value, so a second `assumptions:` block
   would drop every set of the first. This applies at every level.
@@ -228,6 +229,10 @@ merge-carlo never infers it, and `unknown` is its own origin. Collected work sta
 effect when no pull request has its origin. Pull requests that `additive_ai` adds,
 or that `replacement_ai` reassigns, use the `ai` override. Replacement can then
 change effort and rework, not only the label.
+
+`model-card.json` marks each override field as `assumptions_file` if you wrote it in the
+override, and as `default` otherwise. `default` therefore does not mean a built-in number:
+a probability you left out has the value of your `loops`.
 
 Overrides keep the random draws. Changing only `repeat_change_probability` keeps the
 draw and the probability of each first visit, so a first visit that finishes in both
@@ -1021,12 +1026,21 @@ execution:
 
 `observation_start` is a naive local time in the calibrated model timezone;
 the command rejects offset-bearing values rather than guessing. The runner
-records the resulting UTC bounds and elapsed seconds. `root_seed`, replication
-counts, sampled trace indexes, fixed-horizon seconds, and backlog threshold are
-also versioned inputs. A scenario calendar replaces the named base calendar;
-an absence names one of the declared reviewers. Missing execution metadata uses
-conservative defaults for compatibility, but production runs should declare
-capacity explicitly.
+records the resulting UTC bounds and elapsed seconds. A scenario calendar replaces
+the named base calendar; an absence names one of the declared reviewers.
+
+| Key | If you leave it out |
+| --- | --- |
+| `observation_start` | An error. Only without the whole `execution` section does the run start at midnight of the day of the training cutoff. |
+| `horizon_days`, `warmup_days` | 7 each |
+| `root_seed`, `replications` | 42 and 200 |
+| `trace_replications`, the replications whose traces are saved | None |
+| `fixed_horizon_seconds`, the deadline of the fixed-horizon shares | 86,400, one day |
+| `backlog_threshold`, for the share of runs that exceed it | 0 |
+| `calendars` | The calendars that the scenarios declare. Without any, nobody is on duty. |
+| `reviewers` | The reviewers named in scenario absences, or else one `reviewer`, on the first calendar by name |
+
+Declare calendars and reviewers yourself, because they decide the review capacity.
 
 ## When a file version changes
 

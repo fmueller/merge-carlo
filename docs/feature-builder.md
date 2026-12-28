@@ -28,7 +28,7 @@ named `completion_conditioned_ready_to_merge_elapsed`; they are not an
 uncensored population distribution. Fixed-horizon reviewed and merged outcomes
 are defined only for mature rows whose review observations and PR snapshot cover
 the horizon endpoint and are known by the cutoff. Empty review collections lack
-an observation timestamp in v0.1.0, so they cannot certify a negative outcome.
+an observation timestamp, so they cannot certify a negative outcome.
 Size fields retain the time by which their snapshot was known and are descriptive
 metadata only; snapshots first observed later are omitted entirely, including their
 author and derived origin attribution, unless the dataset is

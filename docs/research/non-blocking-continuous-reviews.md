@@ -3,8 +3,12 @@
 This note records ideas from Thierry de Pauw's [case-study
 article](https://thinkinglabs.io/articles/2023/05/02/non-blocking-continuous-code-reviews-a-case-study.html)
 and [slide deck](https://thinkinglabs.io/talks/2024/02/06/non-blocking-continuous-code-reviews-a-case-study.html).
-It is inspiration for a future merge-carlo workflow model, not evidence that the
+It is inspiration for merge-carlo's workflow model, not evidence that the
 practice is effective for every team or repository.
+
+The first part of this idea is implemented: a scenario can [review work after
+integration](../configuration.md#choose-when-work-is-reviewed) and shows the review debt. Follow-up
+work, daily review batches and mixed policies are not modeled. The rest of this note is older than that implementation.
 
 ## Case-study idea
 

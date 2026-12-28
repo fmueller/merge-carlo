@@ -8,7 +8,7 @@ merge-carlo inspect --dataset data/cohort/dataset.sqlite --out out/quality \
   --quality-signals configs/quality-signals.yaml
 ```
 
-`report.md` then has a section "Quality signals", and `inspection.json` has the same content in
+[Write that file](#write-the-file) first. `report.md` then has a section "Quality signals", and `inspection.json` has the same content in
 `quality_signals`. Without the option, both files are as before. An invalid file, or one of another
 repository, exits with code 2 and writes nothing.
 
@@ -38,13 +38,14 @@ The contract uses these terms:
 | Introduced defect | A `confirmed_defect` whose `pull_request` names the change that introduced it |
 | Detection | The time `at` which it was found, and `detected_by`: `test`, `review`, `static_analysis`, `monitoring`, `user_report`, `other` or `unknown` |
 | Escape | An introduced defect that was detected at or after the merge. The report counts it as `after_merge` in `timing` and never as a rate. |
-| Severity | Your own judgment: `critical`, `high`, `medium`, `low` or `unknown`, for defects and incidents only |
+| Severity | `severity`, your own judgment: `critical`, `high`, `medium`, `low` or `unknown`, for defects and incidents only |
 | Detection delay | The time from the merge to the detection, only for defects and incidents found at or after the merge |
 | Remediation work | `active_work` of a `remediation_change`: seconds of active work, never the time that passed |
 
 ## Write the file
 
-Start from [`examples/quality-signals.yaml`](../examples/quality-signals.yaml). Its values are synthetic.
+Copy [`examples/quality-signals.yaml`](../examples/quality-signals.yaml) to `configs/` and replace its
+values, which are synthetic, and its `repository_id`.
 `merge-carlo schema` exports its JSON Schema as `quality-signals.schema.json`.
 
 `repository_id` is GitHub's numeric ID, shown as `dataset.repository_id` in `inspection.json`. It must match
