@@ -3105,6 +3105,8 @@ def test_the_scenario_suite_of_the_spec_shows_every_trade_off_over_the_same_work
         assert column(scenario, costs) == ["1.66667", "5", "133.333"]
     assert column("baseline", costs)[1:] == ["no value (no_merge_queue)", "no value (no_integration_policy)"]
     assert "Trunk breakage is not modeled, with or without a merge queue." in shown
+    pipeline = report.split("### Deployment pipeline\n")[1].split("\n#")[0]
+    assert "Trunk breakage is not modeled, with or without a merge queue." in pipeline
     # Attempts leave out rework that is not modeled, and count something else for a batch in a queue.
     assert "Rework after a post-integration finding is not modeled" in shown
     assert "With the gate merge_queue, they are the builds with a result" in shown

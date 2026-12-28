@@ -1547,7 +1547,8 @@ def _pipeline(summary: Summary, resolved: Mapping[str, _ResolvedIntegration]) ->
 
     return (
         "\n\n### Deployment pipeline\n\n"
-        "After a batch integrates, a deployment run takes it to production. Integration and deployment are separate "
+        + (_trunk_breakage(summary) or _batch_trunk_breakage(summary))
+        + "After a batch integrates, a deployment run takes it to production. Integration and deployment are separate "
         "events, and no deployment changes an integration. One run is in progress at a time, and it carries every "
         "integrated batch that is not yet deployed when it starts. Deployed work has reached production. That does "
         "not mean that users received it.\n\n"
