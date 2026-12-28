@@ -447,7 +447,8 @@ def test_report_names_reversals_between_assumption_sets(tmp_path: Path) -> None:
     # A comparison can also be incomplete because of deployments, which leaves no merge out.
     path.write_text(steady.model_copy(update={"comparison_incomplete": True}).model_dump_json())
     assert "Truncated runs are missing" not in render_report(tmp_path)
-    truncated = compared({"steady": {"high": None, "low": 3}}).model_dump(mode="json") | {"comparison_incomplete": True}
+    truncated = compared({"steady": {"high": None, "low": 3}}).model_dump(mode="json")
+    truncated["comparison_incomplete"] = True
     truncated["replication_counts"][1].update(usable=0, engine_truncated=10)
     path.write_text(json.dumps(truncated))
     assert "Truncated runs are missing, so a direction can rest on few pairs" in render_report(tmp_path)

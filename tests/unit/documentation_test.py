@@ -182,7 +182,7 @@ def run_shipped_example(tmp_path: Path, heading: str, name: str) -> tuple[dict[s
 def test_documented_merge_queue_scenarios_run_as_shipped(tmp_path: Path) -> None:
     shipped, summary = run_shipped_example(tmp_path, "## Add a merge queue", "merge-queue")
     # Each comparison changes only the queue, whose parts are all covered.
-    scenarios = {item["name"]: item for item in shipped["scenarios"]} | {"baseline": {}}
+    scenarios: dict[str, Any] = {item["name"]: item for item in shipped["scenarios"]} | {"baseline": {}}
     for pair in summary["comparisons"]:
         run, other = (
             {key: value for key, value in scenarios[name].items() if key not in ("name", "merge_queue")}
