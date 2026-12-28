@@ -138,27 +138,71 @@ def test_mapping_conflicts_use_strongest_basis_and_ties_stay_unknown() -> None:
     )
 
 
-def test_config_loads_safe_bounded_yaml_and_rejects_unknown_keys(tmp_path: Path) -> None:
+def test_config_loads_anchors_and_merges_and_an_empty_file_means_the_defaults(tmp_path: Path) -> None:
     path = tmp_path / "origins.yaml"
     path.write_text(
-        "readiness_policy: strict\nactor_origins:\n  - actor_id: 42\n    origin: ai\n    basis: assumed\n",
+        "readiness_policy: created_at_proxy\nactor_origins:\n"
+        "  - &first {actor_id: 42, origin: ai, basis: assumed}\n  - *first\n"
+        "  - {<<: *first, actor_id: 43}\n  - {actor_id: 44, <<: [{origin: human}, *first]}\n",
         encoding="utf-8",
     )
 
-    config = AttributionConfig.from_yaml(path)
+    assert AttributionConfig.from_yaml(path) == AttributionConfig(
+        readiness_policy="created_at_proxy",
+        actor_origins=(
+            OriginDeclaration(actor_id=42, origin="ai", basis="assumed"),
+            OriginDeclaration(actor_id=42, origin="ai", basis="assumed"),
+            OriginDeclaration(actor_id=43, origin="ai", basis="assumed"),
+            OriginDeclaration(actor_id=44, origin="human", basis="assumed"),
+        ),
+    )
+    for text in ("", "# only a comment\n"):
+        path.write_text(text, encoding="utf-8")
+        assert AttributionConfig.from_yaml(path) == AttributionConfig()
 
-    assert config.actor_origins == (OriginDeclaration(actor_id=42, origin="ai", basis="assumed"),)
-    path.write_text("readiness_policy: strict\nai_generated_ratio: 1\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="invalid attribution config"):
+
+_ENTRY = "actor_origins:\n  - {actor_id: 987654, origin: ai, basis: assumed}\n"
+_KNOWN = "the known ones are actor_id, actor_origins, basis, origin, readiness_policy"
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (_ENTRY * 2, "the key actor_origins is set on line 1 and again on line 3; join them or delete one"),
+        ("PRIVATE: 1\nPRIVATE: 2", "a key is set on line 1 and again on line 2; join them or delete one"),
+        ("readiness_policy: !!bool maybe", "not valid YAML"),
+        ("readiness_policy: !!timestamp soon", "not valid YAML"),
+        ('readiness_policy: !!int ""', "not valid YAML"),
+        ("actor_origins: " + "[" * 3_000 + "]" * 3_000, "nested too deeply"),
+        ("PRIVATE: ai", f"unknown key; {_KNOWN}"),
+        (_ENTRY.replace("}", ", PRIVATE: 1}"), f"actor_origins.0: unknown key; {_KNOWN}"),
+        ("actor_id: 987654", "actor_id: Extra inputs are not permitted"),
+        ("987654: ai", "line 1: a key is not text, and every known key is; remove it"),
+        (
+            _ENTRY.replace("ai", "PRIVATE"),
+            "actor_origins.0.origin: Input should be 'human', 'ai' or 'non_ai_automation'",
+        ),
+        (_ENTRY.replace("987654", "'987654'"), "actor_origins.0.actor_id: Input should be a valid integer"),
+    ],
+)
+def test_config_says_what_is_wrong_without_repeating_the_file(tmp_path: Path, text: str, problem: str) -> None:
+    path = tmp_path / "origins.yaml"
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError) as caught:
         AttributionConfig.from_yaml(path)
+
+    assert str(caught.value) == f"invalid configuration origins.yaml: {problem}"
 
 
 def test_oversized_config_is_rejected_without_unbounded_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "origins.yaml"
+    path.write_bytes(b" " * 1_000_000)
+    assert AttributionConfig.from_yaml(path) == AttributionConfig()
     path.write_bytes(b" " * 1_000_001)
     monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("unbounded config read"))
 
-    with pytest.raises(ValueError, match="invalid attribution config"):
+    with pytest.raises(ValueError, match="^invalid configuration origins.yaml: exceeds one megabyte$"):
         AttributionConfig.from_yaml(path)
 
 

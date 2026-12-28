@@ -4,8 +4,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypedDict, cast
 
-import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
+
+from merge_carlo.yaml_files import printable, read_yaml, validated
 
 Origin = Literal["human", "ai", "non_ai_automation", "unknown"]
 ProvenanceBasis = Literal["observed", "derived", "proxy", "assumed", "synthetic"]
@@ -37,22 +38,18 @@ class AttributionConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     readiness_policy: ReadinessPolicy = "strict"
-    actor_origins: tuple[OriginDeclaration, ...] = ()
+    # Only the first error is reported, and a file has room for hundreds of thousands.
+    actor_origins: tuple[OriginDeclaration, ...] = Field(fail_fast=True, default=())
 
     @classmethod
     def from_yaml(cls, path: Path) -> "AttributionConfig":
-        """Load a small data-only local configuration with static diagnostics."""
+        """Load a small data-only local file. It lists accounts of people, so messages repeat only known keys of it."""
+        names = frozenset((*cls.model_fields, *OriginDeclaration.model_fields))
         try:
-            with path.open("rb") as stream:
-                raw = stream.read(1_000_001)
-            if len(raw) > 1_000_000:
-                raise ValueError
-            data = yaml.safe_load(raw.decode("utf-8"))
-            if data is None:
-                data = {}
-            return cls.model_validate(data)
-        except (OSError, UnicodeError, yaml.YAMLError, ValidationError, ValueError):
-            raise ValueError("invalid attribution config") from None
+            data = read_yaml(path, names=names)
+        except OSError:
+            raise ValueError(f"cannot read the attribution file {printable(path.name)}") from None
+        return validated(path, {} if data is None else data, cls, names=names)
 
 
 class Attribution(TypedDict):

@@ -245,7 +245,11 @@ def collect(
         analysis_start, analysis_end = datetime.fromisoformat(start), datetime.fromisoformat(end)
         if analysis_start.tzinfo is None or analysis_end.tzinfo is None or analysis_start >= analysis_end:
             raise ValueError
-        attribution = AttributionConfig.from_yaml(attribution_config) if attribution_config else AttributionConfig()
+        try:
+            attribution = AttributionConfig.from_yaml(attribution_config) if attribution_config else AttributionConfig()
+        except ValueError as exc:
+            _emit(ctx, f"Cannot collect: {exc}.", 2)
+            raise typer.Exit(code=2) from None
         key = WorkspaceKey(workspace) if workspace.exists() else WorkspaceKey.create(workspace)
         out.mkdir(parents=True, exist_ok=True)
         discard_empty = False

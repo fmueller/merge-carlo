@@ -940,6 +940,21 @@ def test_resume_refuses_unusable_default_scenarios_before_it_collects(
     assert message in error
 
 
+def test_runner_refuses_a_bad_attribution_file_before_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: pytest.fail("started to collect"))
+    config = tmp_path / "origins.yaml"
+    config.write_text("actor_origins: " + "[" * 3_000 + "]" * 3_000, encoding="utf-8")
+    paths = ["--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
+
+    assert workflow.main([*paths, "--attribution-config", str(config)]) == 2
+
+    assert capsys.readouterr().err == "ERROR: invalid configuration origins.yaml: nested too deeply\n"
+    assert list(tmp_path.iterdir()) == [config]
+
+
 def test_runner_rejects_symlinked_repository_output_and_workspace_inside_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

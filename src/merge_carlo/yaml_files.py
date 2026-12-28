@@ -35,11 +35,15 @@ type _Merging = dict[yaml.Node, dict[Hashable, _Pair]]
 
 
 class _FileError(yaml.YAMLError):
-    """A problem whose message tells the author what to change; `unquoted` says it without text from the file."""
+    """A problem whose message tells the author what to change; `unquoted` says it without text from the file.
 
-    def __init__(self, cause: str, unquoted: str | None = None) -> None:
+    `key` is the only text from the file in the message, if a contract can know it.
+    """
+
+    def __init__(self, cause: str, unquoted: str | None = None, key: str | None = None) -> None:
         super().__init__(cause)
         self.unquoted = unquoted or cause
+        self.key = key
 
 
 class _Loader(yaml.SafeLoader):
@@ -126,7 +130,9 @@ class _Loader(yaml.SafeLoader):
                 lines = f"line {_line(own[key][0])} and again on line {_line(pair[0])}"
                 fix = "write one list, as in <<: [*first, *second]" if is_merge else "join them or delete one"
                 raise _FileError(
-                    f"the key {_name(pair[0])} is set on {lines}; {fix}", f"a key is set on {lines}; {fix}"
+                    f"the key {_name(pair[0])} is set on {lines}; {fix}",
+                    f"a key is set on {lines}; {fix}",
+                    _name(pair[0]),
                 )
             if key is None and not pair[0].value and not is_set:
                 raise _FileError(f"line {_line(pair[0])}: {_EMPTY_KEY}")
@@ -252,8 +258,8 @@ def invalid(path: Path, cause: str) -> ValueError:
     return ValueError(printable(message[:500]))
 
 
-def read_yaml(path: Path, *, quote: bool = True) -> Any:
-    """Read one file. Without `quote`, messages hold no key or value of it."""
+def read_yaml(path: Path, *, names: frozenset[str] | None = None) -> Any:
+    """Read one file. With `names`, messages hold no value of it, and no key but these."""
     with path.open("rb") as stream:
         raw = stream.read(_MAX_FILE_BYTES + 1)
     if len(raw) > _MAX_FILE_BYTES:
@@ -263,14 +269,19 @@ def read_yaml(path: Path, *, quote: bool = True) -> Any:
     except RecursionError:
         raise invalid(path, "nested too deeply") from None
     except _FileError as exc:
-        raise invalid(path, str(exc) if quote else exc.unquoted) from None
+        raise invalid(path, str(exc) if names is None or exc.key in names else exc.unquoted) from None
     # PyYAML leaks lookup, attribute and arithmetic errors for a tag whose value does not fit.
     except (yaml.YAMLError, ValueError, LookupError, AttributeError, ArithmeticError):
         raise invalid(path, "not valid YAML") from None
 
 
-def validated[ModelT: BaseModel](path: Path, value: object, model: type[ModelT], *, quote: bool = True) -> ModelT:
-    """Check what `read_yaml` returned. Without `quote`, messages hold only the names the contract knows."""
+def validated[ModelT: BaseModel](
+    path: Path, value: object, model: type[ModelT], *, names: frozenset[str] | None = None
+) -> ModelT:
+    """Check what `read_yaml` returned. With `names`, messages hold no value of the file, and no unknown key but these.
+
+    An unknown key can be one of `names` that is in the wrong place.
+    """
     try:
         return model.model_validate(value)
     except ValidationError as exc:
@@ -280,11 +291,18 @@ def validated[ModelT: BaseModel](path: Path, value: object, model: type[ModelT],
         if first["type"] == "union_tag_invalid" and end > cut:
             cause = f"{cause[:cut]}…{cause[end:]}"
         is_empty_key = first["loc"][-1:] == ("",)
-        if first["type"] == "extra_forbidden" and (is_empty_key or not quote):
+        if first["type"] == "extra_forbidden" and (
+            is_empty_key or (names is not None and first["loc"][-1] not in names)
+        ):
             # The last part of the location is the unknown key itself.
             location = _location(first["type"], first["loc"][:-1])
-            cause = _EMPTY_KEY if is_empty_key else "unknown key; merge-carlo schema exports the known ones"
-        number = _number_as_text(first["type"], first["input"]) if quote else None
+            known = (
+                f"the known ones are {', '.join(sorted(names))}"
+                if names
+                else "merge-carlo schema exports the known ones"
+            )
+            cause = _EMPTY_KEY if is_empty_key else f"unknown key; {known}"
+        number = _number_as_text(first["type"], first["input"]) if names is None else None
         if number is not None:
             cause = f"write {_short(number)} without quotes; YAML reads {_short(first['input'].strip())} as text"
         raise invalid(path, f"{location}: {cause}" if location else cause) from None

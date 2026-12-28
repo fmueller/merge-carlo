@@ -669,6 +669,35 @@ def test_collect_accepts_explicit_attribution_config(
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (
+            "actor_origins: []\nactor_origins: []\n",
+            "invalid configuration origins.yaml: the key actor_origins is set on line 1 and again on line 2; "
+            "join them or delete one",
+        ),
+        (None, "cannot read the attribution file origins.yaml"),
+    ],
+)
+def test_collect_refuses_a_bad_attribution_file_before_it_starts(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str | None, message: str
+) -> None:
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: pytest.fail("started to collect"))
+    config = tmp_path / "origins.yaml"
+    if text is not None:
+        config.write_text(text, encoding="utf-8")
+    before = list(tmp_path.iterdir())
+    args = ["collect", "--repo", "example/repo", "--start", "2026-01-01T00:00:00Z", "--end", "2026-02-01T00:00:00Z"]
+    args += ["--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
+
+    result = runner.invoke(app, [*args, "--attribution-config", str(config)])
+
+    assert (result.exit_code, result.stderr) == (2, f"Cannot collect: {message}.\n")
+    assert list(tmp_path.iterdir()) == before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
     ("status", "headers", "message"),
     [
         (401, {}, "GitHub rejected your GITHUB_TOKEN. "),

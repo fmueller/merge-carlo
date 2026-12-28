@@ -36,6 +36,8 @@ and repeated draft/ready lifecycles remain in totals but are explicitly
 ineligible for mechanistic fitting. Incomplete lifecycle history is also
 ineligible.
 
+### The attribution file
+
 The optional `--attribution-config PATH` loads bounded, data-only YAML. It can
 select the explicit created-at proxy and declare work origin by immutable GitHub
 actor ID:
@@ -56,6 +58,23 @@ also stay unknown. Account kind is retained independently: a `Bot` is never
 treated as evidence of AI-assisted work. The local mapping is not copied into
 the dataset; only each PR's resolved origin and basis are exported. No detector
 or `ai_generated_ratio` exists.
+
+`collect` and the [local workflow script](live-workflow.md) check this file before they send a request
+or create anything. If they cannot read or use it, they exit with code 2 and name the file and the problem,
+but no account ID or other value from it. An empty file means the defaults. The [rules for other YAML
+files](configuration.md#how-a-file-is-checked) apply here too: write each key once, and write several merged
+blocks as one list, `<<: [*first, *second]`, of which the first one wins.
+
+A file from version 0.1.1 may need a change:
+
+- Two `actor_origins` lists: join them. Version 0.1.1 kept only the last one, without a message.
+- Two `<<` in one block: write one list.
+- Merged blocks that set the same key: write that key beside `<<`, with the value you want. Which block won
+  before depended on the PyYAML version.
+
+Then repeat `collect` with `--resume` to correct the origins in an existing dataset.
+
+### Reviews and lifecycle events
 
 Reviews and issue lifecycle events are paginated for every selected PR. This is
 the issue-events endpoint, not the non-archival repository activity Events API.

@@ -130,6 +130,14 @@ Notable user-facing changes are recorded here using
   - A base-60 number, such as `1:30`, of more than 10,000 characters: write the plain number.
   - Some rare YAML forms, listed in
     [when a file version changes](docs/configuration.md#when-a-file-version-changes).
+- The file for `collect --attribution-config` is now checked like the other YAML files. A key set
+  twice, such as a second `actor_origins:`, is refused: join both or delete one. Before, the first
+  list was dropped without a message, so its pull requests became `unknown`. If your file has two,
+  correct it and repeat `collect` with `--resume`. Two `<<` in one block are refused as well. Write
+  one list, and if its blocks set the same key, write that key beside `<<` with the value you want:
+  the first block wins now, but which one won before depended on the PyYAML version. Messages now
+  name the file and the problem, also for values that ended in a traceback, but no account ID. See
+  [the attribution file](docs/cohort-collection.md#the-attribution-file).
 - A local time that a clock change skips or repeats is refused before the first run. The
   message names the duty calendar and reviewer, or the scenario with its pipeline.
 - **`simulate --overwrite` now replaces only an experiment bundle**, also one from 0.1.1. Before, it

@@ -40,6 +40,11 @@ file, the key or line, and the problem. These rules catch mistakes that plain YA
   most six decimals. Duty windows accept more, as version 0.1.1 did, but ignore the rest.
 - **Write absences as dates, not numbers.** A number would count as seconds since 1970.
 
+The first two rules also cover the [attribution file](cohort-collection.md#the-attribution-file) of `collect`,
+and so do the limits on file size and aliases and the refusal of the rare forms listed
+[below](#when-a-file-version-changes). That file has no `schema_version`. Because it lists accounts of people,
+messages about it show no value from it, and a key only if merge-carlo knows it.
+
 Some problems show only when `simulate` combines the files with the model, such as two different calendars
 with one name. The message then starts with the name of the file that declares the cause, or of both files.
 Problems in the model name no file. Neither do the limits on the work and the summary of a whole run, which

@@ -1,11 +1,11 @@
 ---
 id: T-144-check-attribution-files-like-other-yaml
 title: Check attribution files like other YAML files
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#calibration-command
 dependencies: []
-updated_at: "2026-12-28T04:50:02Z"
+updated_at: "2026-12-28T06:45:20Z"
 ---
 
 # T-144-check-attribution-files-like-other-yaml Check attribution files like other YAML files
@@ -35,3 +35,4 @@ updated_at: "2026-12-28T04:50:02Z"
 ## Implementation Notes
 
 - Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `ab8fc9f`, and reproduced by the outer loop.
+- 2026-12-28T06:45:20Z: verification pass

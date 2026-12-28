@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-28T05:39:39Z"
+updated_at: "2026-12-28T06:45:20Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -11,7 +11,7 @@ blockers:
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
 next_action: Resolve blocker on T-102-adopt-mutmut-decorated-functions
-last_verification_result: pass for T-143-keep-unrelated-files-on-overwrite at 2026-12-28T05:39:39Z
+last_verification_result: pass for T-144-check-attribution-files-like-other-yaml at 2026-12-28T06:45:20Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -39,7 +39,7 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-143-keep-unrelated-files-on-overwrite at 2026-12-28T05:39:39Z
+- pass for T-144-check-attribution-files-like-other-yaml at 2026-12-28T06:45:20Z
 
 ## Next Action
 
@@ -57,6 +57,6 @@ continuation_notes:
 
 - todo: 7
 - in_progress: 0
-- completed: 139
+- completed: 140
 - blocked: 3
 - cancelled: 0

@@ -872,15 +872,16 @@ class ScenarioConfig(_ConfigModel):
         return self
 
 
-def _load_config[ConfigT: BaseModel](path: Path, model: type[ConfigT], *, quote: bool = True) -> ConfigT:
-    """Load one file. Without `quote`, messages hold no key or value of it, only the names the contract knows."""
+def _load_config[ConfigT: BaseModel](
+    path: Path, model: type[ConfigT], *, names: frozenset[str] | None = None
+) -> ConfigT:
     try:
-        value = read_yaml(path, quote=quote)
+        value = read_yaml(path, names=names)
     except OSError:
         raise invalid(path, "cannot read the file") from None
     if not isinstance(value, dict) or type(value.get("schema_version")) is not int or value["schema_version"] != 1:
         raise invalid(path, "schema_version must be 1")
-    return validated(path, value, model, quote=quote)
+    return validated(path, value, model, names=names)
 
 
 def load_assumption_config(path: Path) -> AssumptionConfig:
@@ -895,7 +896,7 @@ def load_scenario_config(path: Path) -> ScenarioConfig:
 
 def load_quality_signals(path: Path) -> QualitySignals:
     """Load bounded, data-only quality signals. Unlike the other files, they come from records about real work."""
-    return _load_config(path, QualitySignals, quote=False)
+    return _load_config(path, QualitySignals, names=frozenset())
 
 
 def _schema(model: type[BaseModel], identity: str) -> str:
