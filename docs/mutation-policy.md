@@ -85,24 +85,25 @@ mutmut discards calls made before the first test starts.
 
 ### Expected time
 
-**Both hosted runs in ten parts finished well within the limits.** The mutation step of a part
-may take 165 minutes. Two runs do not show how much the times vary.
+**All three hosted runs in ten parts finished within the limits.** The mutation step of a part
+may take 165 minutes. Three runs do not show how much the times vary.
 
-| | Run [51944803999](https://github.com/fmueller/merge-carlo/actions/runs/51944803999) | Run [51996691607](https://github.com/fmueller/merge-carlo/actions/runs/51996691607) |
-| --- | ---: | ---: |
-| Date | 2026-12-26 | 2026-12-26 |
-| Commit | `4d7e84e` | `7f7c309` |
-| Shortest and longest part | 38 and 83 min | 40 and 84 min |
-| Average part | 58 min | 56 min |
-| All parts | 9.6 h | 9.4 h |
-| Mutants | 21,933 | 24,676 |
-| Killed | 19,271 | 21,849 |
-| Timeout | 29 | 30 |
-| Survived | 2,616 | 2,780 |
-| No tests | 17 | 17 |
+| | Run [51944803999](https://github.com/fmueller/merge-carlo/actions/runs/51944803999) | Run [51996691607](https://github.com/fmueller/merge-carlo/actions/runs/51996691607) | Run [52176057030](https://github.com/fmueller/merge-carlo/actions/runs/52176057030) |
+| --- | ---: | ---: | ---: |
+| Date | 2026-12-26 | 2026-12-26 | 2026-12-27 |
+| Commit | `4d7e84e` | `7f7c309` | `a45d8da` |
+| Shortest and longest part | 38 and 83 min | 40 and 84 min | 43 and 117 min |
+| Average part | 58 min | 56 min | 69 min |
+| All parts | 9.6 h | 9.4 h | 11.6 h |
+| Mutants | 21,933 | 24,676 | 28,035 |
+| Killed | 19,271 | 21,849 | 25,073 |
+| Timeout | 29 | 30 | 29 |
+| Survived | 2,616 | 2,780 | 2,916 |
+| No tests | 17 | 17 | 17 |
 
 No mutant crashed or was left out, and every module is above the 70% floor. The lowest are
-`reporting` with 77.6% and `simulation.domain` with 79.1% in both runs.
+`reporting` with 77.6% in the first two runs and 78.3% in the third, and `simulation.domain`
+with 79.1% in all three.
 
 The rest of this section is the estimate made before these runs. It chose the number of parts.
 The code at `5bd32bf` (2026-12-26) has the same 21,933 mutants, and a part runs 2,009 to
