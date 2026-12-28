@@ -70,6 +70,10 @@ _ORIGINS = ("human", "ai", "non_ai_automation", "unknown")
 _EXCLUSION_REASONS = ("reopened", "repeated_readiness_cycle", "incomplete_lifecycle", "unknown_readiness")
 _INSPECTION_FILES = ("inspection.json", "report.md")
 _RESULTS = ("model", "experiment")
+_START_AGAIN = (
+    "The dataset of this repository is empty, so --resume cannot continue it. To repeat the command, choose a new "
+    "--out, leave out --resume, and pass --repo only for repositories with this advice"
+)
 _DEFAULT_ASSUMPTIONS: dict[str, object] = {
     "review_effort": {
         "human": {"kind": "lognormal", "median_seconds": 900, "sigma": 0.4},
@@ -510,15 +514,20 @@ def _run_repository(
         with (
             _ResumedStore(dataset_path, key, repo_dir) if options.resume else ProjectedStore(dataset_path, key)
         ) as store:
-            manifest = collect_cohort(
-                transport,
-                store,
-                repository,
-                options.start,
-                options.end,
-                resume=options.resume,
-                attribution=options.attribution,
-            )
+            try:
+                manifest = collect_cohort(
+                    transport,
+                    store,
+                    repository,
+                    options.start,
+                    options.end,
+                    resume=options.resume,
+                    attribution=options.attribution,
+                )
+            except StoreError as error:
+                if store.manifests():
+                    raise
+                raise RunnerInputError(f"{_safe_error(error)}. {_START_AGAIN}") from error
             data = store.export(manifest.id)
             dataset_hash = store.content_hash(manifest.id)
     except (OSError, SourceError, StoreError, ValueError) as error:

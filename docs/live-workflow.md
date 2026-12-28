@@ -93,9 +93,22 @@ repositories while more than an hour is left. The summary lists each of them as 
 collection stage, because GitHub asked for a wait of more than an hour. A wait without an end, such
 as `Retry-After: inf`, counts as one too and lasts for the rest of the run.
 
-`--resume` collects all named repositories again, but cannot continue one that GitHub never returned.
-This includes a repository for which nothing was sent in its first run. After the wait, start it with a
-new `--out`.
+### When GitHub never returned a repository
+
+If GitHub does not return a repository in its first run, its dataset stays empty, and `--resume`
+cannot continue it. This includes a repository for which nothing was sent. The summary names the cause
+and says so for each such repository. Correct the cause or wait, then repeat the command:
+
+- with a new `--out` and without `--resume`;
+- with `--repo` only for these repositories, because the others would be collected a second time;
+- with your other options as before. If you edited `default-scenarios.yaml`, pass it with `--scenarios`,
+  because the new directory gets a new one.
+
+The results of the other repositories stay in the first directory. To continue one of those with
+`--resume`, leave out the repositories that GitHub never returned.
+
+If you interrupted a first run, start the repositories that it had not reached in the same way. For
+these, `--resume` stops with `resume requires an existing dataset`.
 
 ## What `--resume` replaces
 
@@ -136,8 +149,8 @@ experiment are in the `replaced-` directory that the script printed.
 Before it collects, the script stops for a repository if `inspection/` holds other files
 than its own two, or if a path it would replace is a symbolic link. Move these elsewhere and
 repeat. Your other repositories continue, unless the link is `summary.json` or `summary.md`,
-which they share. If GitHub did not return the repository at all in its first run, it cannot
-be resumed; start it again with a new `--out`.
+which they share. A repository that GitHub did not return at all in its first run cannot be
+resumed; [start it again with a new `--out`](#when-github-never-returned-a-repository).
 
 ## The default scenario file
 

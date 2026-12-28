@@ -241,6 +241,10 @@ Notable user-facing changes are recorded here using
   remaining repositories are not requested and the summary says why. `collect` now also keeps a pause that
   GitHub names in an answer other than a refusal, such as a `404`. See
   [the live workflow](docs/live-workflow.md).
+- The summary of the live workflow script now says how to collect a repository that GitHub did not return in
+  its first run: repeat the command for it with a new `--out`. Before, repeating the command as the summary
+  said did not work, with or without `--resume`. See
+  [the steps](docs/live-workflow.md#when-github-never-returned-a-repository).
 - Calibrating a dataset collected after the training cutoff now uses its dated
   history from before the cutoff instead of finding no pull requests, and states
   this in its outputs. It fails without writing a model when none of its pull

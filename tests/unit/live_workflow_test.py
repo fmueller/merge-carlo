@@ -370,6 +370,46 @@ def test_the_next_repository_still_runs_after_a_refused_one_but_not_before_its_w
     assert (first["stage"], second["stage"]) == ("collection", "calibration")
 
 
+@pytest.mark.parametrize("cause", ["missing", "long wait"])
+def test_the_summary_says_how_to_collect_a_repository_that_github_never_returned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    refusing = True
+    created = "2026-04-05T00:00:00Z"
+    pull = {"id": 1, "number": 1, "state": "open", "created_at": created, "updated_at": created}
+    lost, other = ("first/repo", "second/repo") if cause == "missing" else ("second/repo", "first/repo")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if refusing and cause == "missing" and path == f"/repos/{lost}":
+            return httpx.Response(404)
+        if path.count("/") == 3:
+            return httpx.Response(200, json={"id": 91})
+        # The last answer for the first repository.
+        wait = {"Retry-After": "7200"} if refusing and cause == "long wait" and path.endswith("/events") else {}
+        return httpx.Response(200, json=[pull] if path.endswith("/pulls") else [], headers=wait)
+
+    def run(output: str, *more: str) -> dict[str, tuple[str, str]]:
+        workflow.main(["--out", str(tmp_path / output), "--workspace", str(tmp_path / "private"), *more])
+        results = json.loads((tmp_path / output / "summary.json").read_text())["repositories"]
+        return {result["repository"]: (result["stage"], result["error"]) for result in results}
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
+    results = run("out", "--repo", "first/repo", "--repo", "second/repo")
+    # GitHub returned the other one, but its only pull request has no known readiness.
+    assert (results[lost][0], results[other][0]) == ("collection", "calibration")
+    assert [name for name, (_, error) in results.items() if "choose a new --out" in error] == [lost]
+    # A run with --resume gives the same advice, whether GitHub returns the repository this time or not.
+    if cause == "missing":
+        assert run("out", "--repo", lost, "--resume")[lost] == results[lost]
+    refusing = False
+    stage, error = run("out", "--repo", lost, "--resume")[lost]
+    assert stage == "collection" and "choose a new --out" in error
+
+    assert run("new", "--repo", lost)[lost][0] == "calibration"
+
+
 def test_a_wait_goes_on_when_its_message_cannot_be_printed(monkeypatch: pytest.MonkeyPatch) -> None:
     class ClosedPipe(io.StringIO):
         def flush(self) -> None:
@@ -536,6 +576,7 @@ def test_resume_that_cannot_collect_keeps_the_earlier_run_and_says_so(finished: 
     assert (code, repository["stage"]) == (3, "collection")
     assert repository["error"].startswith("GitHub did not return the repository. ")
     assert "The dataset was not replaced" in repository["error"]
+    assert "--out" not in repository["error"]
     kept = {name: content for name, content in finished.earlier.items() if "/" in name}
     assert kept.items() <= finished.files().items()
 
