@@ -147,6 +147,10 @@ Notable user-facing changes are recorded here using
   `--human-reviewers` file no longer ends in a traceback. The new commands `calibrate` and
   `prepare-validation` check their JSON files in the same way. See
   [the input files](docs/calibration.md#prepare-the-input-files).
+- `validate` refuses evidence that sets a key twice in one object, such as `thresholds`: delete one.
+  Before, it used only the last value, without a message. This can affect a file that you wrote by hand,
+  so check which value you meant and validate again if it was the other one. See
+  [the evidence contract](docs/validation.md#evidence-contract).
 - A local time that a clock change skips or repeats is refused before the first run. The
   message names the duty calendar and reviewer, or the scenario with its pipeline.
 - **`simulate --overwrite` now replaces only an experiment bundle**, also one from 0.1.1. Before, it

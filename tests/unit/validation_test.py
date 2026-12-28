@@ -312,6 +312,33 @@ def test_validate_tells_its_evidence_from_its_output(
     assert list(tmp_path.iterdir()) == [evidence_file]
 
 
+@pytest.mark.parametrize(
+    ("before", "insert", "name"),
+    [
+        ('"thresholds"', '"thresholds": {"min_replications": 1}, ', "the key thresholds"),
+        ('"schema_version"', '"schema_version": 1, ', "the key schema_version"),
+        ('"pr_id"', '"\\u0070r_id": "PRIVATE", ', "the key pr_id"),
+        ('"service_seconds"', '"review_effort": {"sigma": 1, "sigma": 1}, ', "the key sigma"),
+        ('"pr_id"', '"PRIVATE": 1, "PRIVATE": 1, ', "a key"),
+    ],
+)
+def test_validate_refuses_a_repeated_key_without_repeating_the_evidence(
+    runner: CliRunner, tmp_path: Path, before: str, insert: str, name: str
+) -> None:
+    payload = TypeAdapter(ValidationInput).dump_python(replay_input(), mode="json")
+    text = json.dumps({**payload, "schema_version": 1})
+    assert before in text
+    source = tmp_path / "\x1b.json"
+    source.write_text(text.replace(before, insert + before, 1), encoding="utf-8")
+
+    result = runner.invoke(app, ["validate", "--input", str(source), "--out", str(tmp_path / "out")])
+
+    problem = f"{name} is set twice in one object; delete one"
+    message = f"Cannot validate: --input: invalid validation evidence \\x1b.json: {problem}.\n"
+    assert (result.exit_code, result.output) == (2, message)
+    assert list(tmp_path.iterdir()) == [source]
+
+
 def test_replay_first_changes_requested_completion_includes_off_duty_but_not_later_merge() -> None:
     request = replace(
         replay_input(),

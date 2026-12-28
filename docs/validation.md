@@ -199,6 +199,20 @@ held-out evidence. All times must be within the years 1 to 9999 in UTC, and at l
 day in the model's time zone must follow the validation interval. Otherwise `validate`
 exits with code 2 and names the fields to check.
 
+**Set each key only once in an object**, also if both values are equal. Otherwise `validate`
+exits with code 2 and writes nothing. The message names the file, and the key if the contract
+knows it. It shows no unknown key and no value, because evidence holds pseudonyms and
+pull-request IDs:
+
+```text
+Cannot validate: --input: invalid validation evidence replay-evidence.json: the key thresholds is set twice in one object; delete one.
+```
+
+**Evidence that you wrote for version 0.1.1 may need a change.** That version used only the last
+value, without a message. Delete the one you did not mean. If you meant an earlier one, the old
+result used the wrong value, so use the new result instead. Files from `prepare-validation`
+never set a key twice.
+
 The four historical descriptive comparisons are:
 
 - mature-cohort reviewed-within-48-hours share;

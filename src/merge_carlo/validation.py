@@ -17,12 +17,14 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, m
 from pydantic.dataclasses import dataclass
 
 from merge_carlo.calibration import DurationDistribution, Unavailable, service_distribution
+from merge_carlo.json_files import RepeatedKeyError, unique_keys
 from merge_carlo.output import require_empty
 from merge_carlo.reporting import markdown, wilson
 from merge_carlo.simulation.calendars import UTCInterval, time_zone
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.engine import Reviewer, RevisionLoops, run_fifo
 from merge_carlo.simulation.randomness import random_stream
+from merge_carlo.yaml_files import printable
 
 type ValidationStatus = Literal["pass", "fail", "insufficient_evidence"]
 type ValidationProtocol = Literal["held_out", "in_sample_diagnostic"]
@@ -458,6 +460,13 @@ class EvidenceError(ValueError):
     """The evidence file cannot be read or has the wrong form. The message never repeats its content."""
 
 
+def _evidence_keys() -> frozenset[str]:
+    """Name every key of the evidence contract. A message may show these, because they say nothing about the file."""
+    schema = TypeAdapter(ValidationInput).json_schema()
+    objects = (schema, *schema["$defs"].values())
+    return frozenset(("schema_version", *(key for item in objects for key in item.get("properties", ()))))
+
+
 def load_validation_input(path: Path) -> ValidationInput:
     """Read one bounded, versioned offline validation input without replaying it."""
     try:
@@ -468,7 +477,10 @@ def load_validation_input(path: Path) -> ValidationInput:
     if len(payload) > 16 * 1024 * 1024:
         raise EvidenceError("validation evidence exceeds 16 MiB")
     try:
-        data = json.loads(payload)
+        data = json.loads(payload, object_pairs_hook=unique_keys)
+    except RepeatedKeyError as error:
+        problem = error.describe(_evidence_keys())
+        raise EvidenceError(printable(f"invalid validation evidence {path.name}: {problem}")) from None
     except (ValueError, RecursionError):
         raise EvidenceError("invalid validation evidence") from None
     if not isinstance(data, dict):

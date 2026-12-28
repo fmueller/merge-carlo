@@ -1,12 +1,12 @@
 ---
 id: T-151-refuse-repeated-keys-in-replay-evidence
 title: Refuse repeated keys in replay evidence
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#end-to-end-holdout-validation-preparation
 dependencies:
     - T-148-say-which-local-problem-stopped-a-command
-updated_at: "2026-12-28T07:51:59Z"
+updated_at: "2026-12-28T12:17:01Z"
 ---
 
 # T-151-refuse-repeated-keys-in-replay-evidence Refuse repeated keys in replay evidence
@@ -37,3 +37,4 @@ T-150 closed this fault for the assumptions, coverage and reviewer files. It lef
 
 - Found while implementing T-150 on 2026-12-28, and reproduced with synthetic evidence.
 - T-148 changes the same message of `validate`. Do that task first, or both together.
+- 2026-12-28T12:17:01Z: verification pass

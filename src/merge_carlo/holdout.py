@@ -48,6 +48,7 @@ from merge_carlo.features import (
     observe_pipeline,
     rows_by_pull,
 )
+from merge_carlo.json_files import RepeatedKeyError, unique_keys
 from merge_carlo.simulation.calendars import UTCInterval
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.validation import (
@@ -133,31 +134,16 @@ class _Work:
     merged: bool
 
 
-class _InputError(ValueError):
-    """A problem whose message holds no value of the file, and no unknown key."""
-
-
-def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """Build one JSON object, but refuse a repeated key, of which `json` would keep only the last value."""
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            name = f"the key {key}" if key in _INPUT_KEYS else "a key"
-            raise _InputError(f"{name} is set twice in one object; delete one")
-        result[key] = value
-    return result
-
-
 def _read_json(path: Path, label: str) -> object:
     """Read a file that a person wrote; messages never repeat its content."""
     with path.open("rb") as source:
         payload = source.read(_MAX_INPUT_BYTES + 1)
+    if len(payload) > _MAX_INPUT_BYTES:
+        raise ValueError(printable(f"invalid {label} {path.name}: larger than one megabyte"))
     try:
-        if len(payload) > _MAX_INPUT_BYTES:
-            raise _InputError("larger than one megabyte")
-        return json.loads(payload, object_pairs_hook=_unique)
-    except _InputError as error:
-        problem = str(error)
+        return json.loads(payload, object_pairs_hook=unique_keys)
+    except RepeatedKeyError as error:
+        problem = error.describe(_INPUT_KEYS)
     except RecursionError:
         problem = "nested too deeply"
     except (UnicodeDecodeError, json.JSONDecodeError):
