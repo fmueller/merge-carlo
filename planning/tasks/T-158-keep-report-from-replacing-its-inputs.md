@@ -1,11 +1,11 @@
 ---
 id: T-158-keep-report-from-replacing-its-inputs
 title: Keep report from replacing its inputs
-status: todo
+status: completed
 priority: medium
 spec_ref: specs/v0.2.0.md#goals
 dependencies: []
-updated_at: "2026-12-29T10:27:16Z"
+updated_at: "2026-12-29T11:13:37Z"
 ---
 
 # T-158-keep-report-from-replacing-its-inputs Keep report from replacing its inputs
@@ -34,3 +34,11 @@ T-149 made the command safe for `<bundle>/report.md` and for the user's own file
 ## Implementation Notes
 
 - Found by round 2 of the synthetic end-to-end QA of v0.2.0 on 2026-12-29, at commit `2f5ec19`, and reproduced by the outer loop for five bundle files and the validation file.
+- `bundle_file` in `src/merge_carlo/artifacts.py` names the bundle file that a path leads to. It compares the place (directory and name), the target of a link that stands for a bundle file, and the file itself, so it also finds hard links and missing files. `report` checks the validation file first.
+- `missing/../file` does not exist until `write_report` creates `missing`, and then leads to the file. The check therefore resolves the parent of `--out` first. Before, `--out none/../link` could also replace a link.
+- A file system ignores case if the manifest is also found as `MANIFEST.JSON`. This was checked on a real one, an NTFS image mounted with `lowntfs-3g -o ignore_case`. There, `<bundle>/REPORT.md` used to replace the report without updating its hash in the manifest. Now it is treated as `report.md`.
+- A hard link to `report.md` under another name stays a report of its own.
+- Accepted: on a file system that ignores case, a dangling link in place of a bundle file is not recognized if its target differs from `--out` in case. With `traces.jsonl` missing, `--out <bundle>/traces.jsonl/x.md` still creates a directory of that name. Neither loses data, and both were so before.
+- Other commands: `schema`, `demo`, `inspect`, `validate`, `prepare-validation` and `collect` refused every `--out` that held or was one of their inputs. `simulate --overwrite` and `calibrate --overwrite` did too, except for an input that the user saved under the exact name of a bundle file in an otherwise complete bundle, such as a scenario file named `<out>/summary.json`. This was left as it is.
+- Mutation tests of `bundle_file` and `report`, limited to these two functions: 96 of 98 mutants killed. One survivor decorates the message about the validation file. The other changes the default of `overwrite`, which this task did not touch.
+- 2026-12-29T11:13:37Z: verification pass

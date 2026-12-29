@@ -1074,6 +1074,24 @@ def write_experiment(
             shutil.rmtree(stage)
 
 
+def bundle_file(results: Path, target: Path) -> str | None:
+    """Return the file of a bundle that this resolved path names, also if it is missing or a hard link to it."""
+    # Before Python 3.14, Path.exists fails on a link to a place without access, which os.path.exists accepts.
+    # Only a file system that ignores case finds the manifest under this name too.
+    manifest, upper = results / "manifest.json", results / "MANIFEST.JSON"
+    ignores_case = os.path.exists(upper) and upper.samefile(manifest)
+    name = target.name.casefold() if ignores_case else target.name
+    inside = target.parent.exists() and target.parent.samefile(results)
+    for file in sorted(_BUNDLE):
+        saved = results / file
+        if (inside and name == file) or Path(os.path.realpath(saved)) == target:
+            return file
+        # Another hard link to report.md is a report of its own, which the manifest does not describe.
+        if file != "report.md" and target.exists() and os.path.exists(saved) and saved.samefile(target):
+            return file
+    return None
+
+
 def rewrite_report_in_bundle(
     results: Path,
     text: str,

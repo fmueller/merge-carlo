@@ -176,6 +176,11 @@ Notable user-facing changes are recorded here using
   added meanwhile could be lost. Ctrl+C at the wrong moment could delete the whole bundle. Now only
   `report.md` and `manifest.json` change. If one of them is a link, put a regular file there. See
   [rendering a report into its bundle](docs/artifacts.md#rendering-a-report-into-its-bundle).
+- **`report --overwrite` no longer writes the report over its input files.** If `--out` leads to the
+  `--validation` file, or to a file of the results bundle other than `report.md`, the command refuses,
+  also through a link, and also if that bundle file is missing. Before, it wrote the report over the
+  file. If this happened to you, run `simulate --overwrite` again, or `validate` into a new directory.
+  See [where report can write](docs/artifacts.md#where-report-can-write).
 - `report` refuses a named pipe in place of a results file instead of waiting forever.
 - `calibrate`, `prepare-validation`, `simulate` and the live workflow script now name an unknown time
   zone when they refuse it.

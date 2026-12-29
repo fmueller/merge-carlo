@@ -6,6 +6,7 @@ import json
 import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -1132,6 +1133,118 @@ def test_report_refuses_to_read_a_special_file(tmp_path: Path, name: str) -> Non
     source.write_text(validation("e" * 64).model_dump_json(), encoding="utf-8")
     with pytest.raises(ValueError, match=f"{name} in the results directory is not a regular file"):
         experiment_module.report(tmp_path, source, tmp_path / "out.md")
+
+
+REPORT_INPUTS = (
+    "manifest.json",
+    "model-card.json",
+    "paired-deltas.jsonl",
+    "replications.jsonl",
+    "resolved-scenarios.json",
+    "summary.csv",
+    "summary.json",
+    "traces.jsonl",
+)
+
+
+def results_to_report(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Write a bundle and a validation file with only what `report` checks before it writes."""
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(experiment_module, "render_report", lambda *args, **kwargs: "new")
+    (root / "bundle").mkdir()
+    for name in (*REPORT_INPUTS, "report.md"):
+        (root / "bundle" / name).write_text(name, encoding="utf-8")
+    lineage = {"source_model_content_hash": "d" * 64, "source_model_version": "fifo-v0.1"}
+    manifest = {"schema_version": 1, "dataset_content_hash": "a" * 64, "content_hashes": {}, **lineage}
+    (root / "bundle" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "validation.json").write_text(validation("e" * 64).model_dump_json(), encoding="utf-8")
+
+
+def files(root: Path) -> dict[Path, bytes]:
+    return {path.relative_to(root): path.read_bytes() if path.is_file() else b"" for path in root.rglob("*")}
+
+
+def drop_traces(root: Path) -> None:
+    (root / "bundle" / "traces.jsonl").unlink()
+
+
+def dangling_traces(root: Path) -> None:
+    drop_traces(root)
+    (root / "bundle" / "traces.jsonl").symlink_to(root / "x.md")
+
+
+def ignore_case(root: Path) -> None:
+    """Give two files the second name under which a file system that ignores case also finds them."""
+    drop_traces(root)
+    for name in ("manifest.json", "report.md"):
+        if not (root / "bundle" / name.upper()).exists():
+            os.link(root / "bundle" / name, root / "bundle" / name.upper())
+
+
+@pytest.mark.parametrize(
+    ("prepare", "out", "named"),
+    [
+        *((None, f"bundle/{name}", name) for name in REPORT_INPUTS),
+        (None, "validation.json", "--validation"),
+        (None, "bundle/../validation.json", "--validation"),
+        # The directory in front of ".." would be created first, and then the path leads to the file.
+        (None, "bundle/none/../summary.json", "summary.json"),
+        (drop_traces, "bundle/traces.jsonl", "traces.jsonl"),
+        (lambda root: (root / "link").symlink_to("bundle"), "link/summary.json", "summary.json"),
+        (lambda root: (root / "link").symlink_to("."), "link/validation.json", "--validation"),
+        (lambda root: os.link(root / "bundle/summary.json", root / "x.md"), "x.md", "summary.json"),
+        (lambda root: os.link(root / "validation.json", root / "x.md"), "x.md", "--validation"),
+        (dangling_traces, "x.md", "traces.jsonl"),
+        (lambda root: (root / "x.md").symlink_to("bundle/report.md"), "none/../x.md", "one"),
+        (ignore_case, "bundle/Traces.jsonl", "traces.jsonl"),
+    ],
+)
+def test_report_refuses_to_replace_or_create_a_file_of_its_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: Callable[[Path], object] | None, out: str, named: str
+) -> None:
+    results_to_report(tmp_path, monkeypatch)
+    if prepare is not None:
+        prepare(tmp_path)
+    before = files(tmp_path)
+    for overwrite in (False, True):
+        with pytest.raises(ValueError, match=rf"--out names (the )?{named}\b"):
+            experiment_module.report(Path("bundle"), Path("validation.json"), Path(out), overwrite=overwrite)
+        assert files(tmp_path) == before
+
+
+@pytest.mark.parametrize("out", ["bundle/second.md", "new/deep/second.md", "x.md"])
+def test_report_still_writes_other_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, out: str) -> None:
+    results_to_report(tmp_path, monkeypatch)
+    before = files(tmp_path)
+    # Only the bundle's own name for its report belongs to the manifest.
+    os.link(tmp_path / "bundle" / "report.md", tmp_path / "x.md")
+    experiment_module.report(Path("bundle"), Path("validation.json"), Path(out), overwrite=out == "x.md")
+    assert Path(out).read_text() == "new"
+    assert before.items() <= files(tmp_path).items()
+
+
+def test_report_does_not_confuse_other_files_with_a_file_system_that_ignores_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results_to_report(tmp_path, monkeypatch)
+    if Path("bundle/MANIFEST.JSON").exists():
+        pytest.skip("this file system ignores case")
+    for name in ("MANIFEST.JSON", "REPORT.md"):
+        Path("bundle", name).write_text("mine", encoding="utf-8")
+    before = files(tmp_path)
+    experiment_module.report(Path("bundle"), Path("validation.json"), Path("bundle/REPORT.md"), overwrite=True)
+    assert files(tmp_path) == {**before, Path("bundle/REPORT.md"): b"new"}
+
+
+def test_report_updates_the_manifest_when_a_file_system_ignores_the_case_of_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results_to_report(tmp_path, monkeypatch)
+    ignore_case(tmp_path)
+    experiment_module.report(Path("bundle"), Path("validation.json"), Path("bundle/REPORT.MD"), overwrite=True)
+    assert Path("bundle/report.md").read_text() == "new"
+    hashes = json.loads(Path("bundle/manifest.json").read_text())["content_hashes"]
+    assert hashes == {"report.md": hashlib.sha256(b"new").hexdigest()}
 
 
 def test_report_rejects_an_unbound_validation_model_hash(tmp_path: Path) -> None:

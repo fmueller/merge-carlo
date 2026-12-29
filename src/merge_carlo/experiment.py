@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass, fields
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -9,7 +10,14 @@ from typing import Annotated, cast
 
 from pydantic import Field, TypeAdapter, ValidationError
 
-from merge_carlo.artifacts import MODEL_VERSION, ArtifactLineage, Evidence, rewrite_report_in_bundle, write_experiment
+from merge_carlo.artifacts import (
+    MODEL_VERSION,
+    ArtifactLineage,
+    Evidence,
+    bundle_file,
+    rewrite_report_in_bundle,
+    write_experiment,
+)
 from merge_carlo.calibration import (
     PIPELINE_DURATION,
     Basis,
@@ -624,9 +632,18 @@ def report(results: Path, validation: Path, out: Path, *, overwrite: bool = Fals
         validation_status=evidence.status,
         validation_diagnostics=render_fit_diagnostics(evidence),
     )
-    if out.is_symlink():
-        raise ValueError("report output must not be a symlink")
-    if out.resolve(strict=False) == (results / "report.md").resolve(strict=False):
+    # Not `out` itself: "missing/../file" leads to the file only after write_report creates the directory.
+    target = Path(os.path.realpath(out.parent), out.name)
+    if target.is_symlink():
+        raise ValueError("report output must not be a symlink, but --out names one")
+    if target.exists() and target.samefile(validation):
+        raise ValueError("--out names the --validation file, which report never replaces; choose another file")
+    file = bundle_file(results, target)
+    if file == "report.md":
         rewrite_report_in_bundle(results, text, overwrite=overwrite, validation_status=evidence.status)
+    elif file is not None:
+        raise ValueError(
+            f"--out names {file} of the results bundle, where report writes only report.md; choose another file"
+        )
     else:
         write_report(text, out, overwrite=overwrite)

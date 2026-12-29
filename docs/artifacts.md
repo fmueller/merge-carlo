@@ -463,6 +463,20 @@ takes the name in it, the old bundle stays under the sibling `-previous` name fo
 recovery. This is not a concurrent writer protocol or a power-loss durability
 guarantee.
 
+### Where `report` can write
+
+`report` never writes the report over one of its input files, with or without `--overwrite`. It exits
+with code 2 and changes nothing if `--out` is one of these:
+
+- The `--validation` file.
+- Any of the nine bundle files listed above except `report.md`, even if it is missing. A report
+  under its name would look like damaged results.
+
+It compares the files, so it also refuses another spelling of the path, a link and, where the file
+system ignores case, different upper and lower case. The Python function `experiment.report` has
+the same check. Any other name works, also inside the bundle, such as `<bundle>/second-report.md`.
+`simulate --overwrite` then refuses the bundle until you move that file elsewhere.
+
 ### Rendering a report into its bundle
 
 `report --out <bundle>/report.md --overwrite` replaces `report.md` and `manifest.json`,
