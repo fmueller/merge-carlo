@@ -296,10 +296,22 @@ written, and `--overwrite` keeps the existing one:
 Cannot calibrate: the model would hold 100,001 values in first_substantive_review_elapsed, but simulate reads at most 100,000; choose an earlier training cutoff or collect a shorter interval.
 ```
 
-Both remedies leave out pull requests, so they change the estimates. `prepare-validation` also keeps
-`replay-evidence.json` within the 16 MiB that `validate` reads, which is enough for about 90,000 pull requests. If
-it stops with `validation evidence exceeds 16 MiB`, collect a shorter interval. An earlier cutoff hardly helps then,
-because it moves pull requests from the fitting interval to the validation interval.
+Both remedies leave out pull requests, so they change the estimates. If `prepare-validation` refuses a
+model for its number of pull requests, prefer a shorter interval: after an earlier cutoff, the evidence is often
+still too large.
+
+`prepare-validation` also keeps `replay-evidence.json` within the 16 MiB that `validate` reads, which is enough for
+about 90,000 pull requests. If the evidence would be larger, the command exits with code 2 and publishes neither
+model nor evidence:
+
+```text
+Cannot prepare validation: the evidence would hold 19,052,009 bytes, but validate reads at most 16,777,216; collect a shorter interval.
+```
+
+An earlier cutoff saves little, because it moves pull requests from the fitting interval to the validation interval,
+where they take almost as much space. The evidence also holds every duty window in the validation interval, for every
+reviewer in the scenario file. If a very large number of windows fills the file, choose a later cutoff or let the
+collected interval end earlier. An earlier cutoff adds windows, and a later start removes none.
 
 ## Calibrate from Python
 

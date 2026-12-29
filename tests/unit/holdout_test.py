@@ -20,7 +20,7 @@ from merge_carlo.holdout import (
     read_coverage,
     read_human_reviewers,
 )
-from merge_carlo.validation import load_validation_evidence, run_validation
+from merge_carlo.validation import EvidenceError, load_validation_evidence, load_validation_input, run_validation
 
 pytestmark = pytest.mark.unit
 
@@ -638,6 +638,31 @@ def test_unusable_duty_writes_nothing(tmp_path: Path, scenarios: Row, message: s
     with pytest.raises(ValueError, match=message):
         dataset().prepare(tmp_path / "out", scenarios=scenarios)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_evidence_is_written_only_if_validate_can_read_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "out"
+    dataset().prepare(out)
+    written = (out / "replay-evidence.json").read_bytes()
+    size = len(written)
+
+    def allow(limit: int) -> None:
+        for module in ("holdout", "validation"):
+            monkeypatch.setattr(f"merge_carlo.{module}.MAX_JSON_BYTES", limit)
+
+    allow(size)
+    dataset().prepare(tmp_path / "full")
+    assert (tmp_path / "full/replay-evidence.json").read_bytes() == written
+
+    allow(size - 1)
+    with pytest.raises(EvidenceError, match="^validation evidence exceeds 16 MiB$"):
+        load_validation_input(out / "replay-evidence.json")
+    with pytest.raises(ValueError) as refused:
+        dataset().prepare(tmp_path / "large")
+    assert str(refused.value) == (
+        f"the evidence would hold {size:,} bytes, but validate reads at most {size - 1:,}; collect a shorter interval"
+    )
+    assert {path.name for path in tmp_path.iterdir()} == {"out", "full"}
 
 
 @pytest.mark.parametrize("text", ['"abc"', "[1]", '[""]', "[NaN]"])

@@ -98,7 +98,9 @@ request passes this check, but the model is then `exploratory_only`. At least on
 request in the interval must also have seven days of follow-up before the cutoff.
 
 The command also exits with code 2 if the model would exceed the [size
-limits](calibration.md#size-limits-of-a-model) of `simulate`. It then publishes neither model nor evidence.
+limits](calibration.md#size-limits-of-a-model) of `simulate`, or if `replay-evidence.json` would exceed the 16 MiB
+that `validate` reads. It then publishes neither model nor evidence. If the evidence is too large, the message gives
+its size and the limit; collect a shorter interval, because an earlier cutoff saves little.
 
 A later account deletion can still reach the fit, because a collection keeps only its
 result. It can leave a pull request without an author, or a review without a reviewer,

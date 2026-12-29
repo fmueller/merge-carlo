@@ -18,6 +18,7 @@ from typing import Literal, cast
 from pydantic import AwareDatetime, BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from merge_carlo.calibration import (
+    MAX_JSON_BYTES,
     CalibrationAssumptions,
     CalibrationCoverage,
     CollectionStatus,
@@ -564,10 +565,15 @@ def prepare_holdout(
             validation=validation,
         )
         payload = {"schema_version": 1, **TypeAdapter(ValidationInput).dump_python(evidence, mode="json")}
+        content = (json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+        if len(content) > MAX_JSON_BYTES:
+            # An earlier cutoff saves little, because held-out pull requests take almost as much space.
+            raise ValueError(
+                f"the evidence would hold {len(content):,} bytes, but validate reads at most {MAX_JSON_BYTES:,}; "
+                "collect a shorter interval"
+            )
         evidence_path = stage / "replay-evidence.json"
-        evidence_path.write_text(
-            json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8"
-        )
+        evidence_path.write_bytes(content)
         # Publish only what the validate command's own strict, bounded reader accepts.
         load_validation_input(evidence_path)
         (stage / "preparation.json").write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")

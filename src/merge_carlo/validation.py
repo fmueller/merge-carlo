@@ -16,7 +16,7 @@ import numpy as np
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from pydantic.dataclasses import dataclass
 
-from merge_carlo.calibration import DurationDistribution, Unavailable, service_distribution
+from merge_carlo.calibration import MAX_JSON_BYTES, DurationDistribution, Unavailable, service_distribution
 from merge_carlo.json_files import RepeatedKeyError, unique_keys
 from merge_carlo.output import require_empty
 from merge_carlo.reporting import markdown, wilson
@@ -471,10 +471,10 @@ def load_validation_input(path: Path) -> ValidationInput:
     """Read one bounded, versioned offline validation input without replaying it."""
     try:
         with path.open("rb") as source:
-            payload = source.read(16 * 1024 * 1024 + 1)
+            payload = source.read(MAX_JSON_BYTES + 1)
     except OSError as error:
         raise EvidenceError(f"validation evidence could not be read ({error.strerror})") from None
-    if len(payload) > 16 * 1024 * 1024:
+    if len(payload) > MAX_JSON_BYTES:
         raise EvidenceError("validation evidence exceeds 16 MiB")
     try:
         data = json.loads(payload, object_pairs_hook=unique_keys)

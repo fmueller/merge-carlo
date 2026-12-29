@@ -64,8 +64,9 @@ Notable user-facing changes are recorded here using
 - Prepare held-out validation from a collected dataset with `merge-carlo prepare-validation`. It
   splits at an explicit cutoff, calibrates only on history dated before it, and writes evidence for
   `validate`. Pull requests it cannot replay are counted, and `validate` withholds a verdict when
-  they exceed a fifth of the validation interval. `report` accepts the validation only for results
-  of the prepared model. A result remains historical and descriptive. See
+  they exceed a fifth of the validation interval. If the evidence would be too large for `validate`,
+  the command writes nothing and says to collect a shorter interval. `report` accepts the validation
+  only for results of the prepared model. A result remains historical and descriptive. See
   [validation](docs/validation.md#prepare-evidence-from-a-collected-dataset).
 - Collect more history when you ask for it. Missing data is unavailable, never a success or "none",
   and does not change the exit code. Repeat the options with `--resume`, or the stored data is

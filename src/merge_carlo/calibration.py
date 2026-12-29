@@ -27,7 +27,7 @@ type EvidenceStatus = Literal["empirically_informed", "exploratory_only", "synth
 type CollectionStatus = Literal["complete", "partial", "unavailable", "not_requested"]
 type ReadinessPolicy = Literal["strict", "created_at_proxy"]
 
-# The model reader has the same limit.
+# The readers of a model and of validation evidence have the same limit.
 MAX_JSON_BYTES = 16 * 1024 * 1024
 _BUNDLE = frozenset(("model.json", "calibration.json", "model-card.md"))
 _REBUILT_REFERENCE = "docs/feature-builder.md#datasets-collected-after-the-cutoff"
