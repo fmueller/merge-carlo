@@ -1,11 +1,11 @@
 ---
 id: T-166-name-a-json-file-with-an-overlong-number
 title: Name a JSON file with an overlong number
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#goals
 dependencies: []
-updated_at: "2026-12-29T20:30:25Z"
+updated_at: "2026-12-29T21:46:35Z"
 ---
 
 # T-166-name-a-json-file-with-an-overlong-number Name a JSON file with an overlong number
@@ -37,3 +37,4 @@ Every other kind of invalid JSON in these files gives a message such as `invalid
 
 - Found by the independent review of T-164 on 2026-12-29 and reproduced at `103719f` with that change for all three files. The change did not touch this code.
 - Not part of this task: a `summary.json` with consistent replication counts of about 4,300 digits passes the contract, and rendering then fails with the same Python message.
+- 2026-12-29T21:46:35Z: verification pass

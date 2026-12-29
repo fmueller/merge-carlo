@@ -564,6 +564,13 @@ def test_bounded_json_reader_enforces_size_and_parse_contracts(tmp_path: Path, m
     with pytest.raises(ValueError, match="invalid sample artifact"):
         _read_json(invalid_encoding, label="sample")
 
+    # Python converts at most 4,300 digits and names neither the file nor a usable remedy.
+    monkeypatch.setattr(experiment_module, "MAX_JSON_BYTES", 5_000)
+    overlong_number = tmp_path / "overlong-number.json"
+    overlong_number.write_bytes(b"1" * 5_000)
+    with pytest.raises(ValueError, match="^invalid sample artifact$"):
+        _read_json(overlong_number, label="sample")
+
     with pytest.raises(ValueError, match="invalid sample artifact"):
         _read_json(tmp_path / "missing.json", label="sample")
 

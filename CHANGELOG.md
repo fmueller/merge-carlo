@@ -204,6 +204,8 @@ Notable user-facing changes are recorded here using
   repeats its content. Before, it showed unknown keys and refused values. In the Python API, `render_report`
   now raises a plain `ValueError` for such a file: if you catch Pydantic's `ValidationError`, catch
   `ValueError` instead. See [experiment artifacts](docs/artifacts.md#experiment-artifacts).
+- `report` and `simulate` now say which file is invalid if `manifest.json`, `validation.json` or `model.json`
+  holds a number of more than 4,300 digits.
 - `calibrate`, `prepare-validation`, `simulate` and the live workflow script now name an unknown time
   zone when they refuse it.
 - Calibrating a dataset collected after the training cutoff now uses its dated history from before
