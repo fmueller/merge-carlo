@@ -434,6 +434,8 @@ class _FinishedRun:
         scenarios = workflow._default_scenarios(
             tmp_path / "scenarios.yaml", datetime(2026, 6, 16, tzinfo=UTC), "UTC", replications=1
         )
+        # The baseline alone gives every result file, and each test simulates up to three times.
+        scenarios.write_text(scenarios.read_text().split("scenarios:")[0] + "scenarios: []\n")
         self.arguments = [
             "--repo", "example/repo", "--out", str(self.output), "--workspace", str(tmp_path / "private"),
             "--scenarios", str(scenarios),

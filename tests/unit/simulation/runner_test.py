@@ -2,8 +2,10 @@
 
 import gc
 import tracemalloc
+from collections.abc import Iterator
 from dataclasses import FrozenInstanceError, replace
 from datetime import date, datetime, time, timedelta
+from itertools import islice
 
 import pytest
 
@@ -15,6 +17,7 @@ from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.runner import (
     AssumptionSet,
     Experiment,
+    PairedRow,
     PairedRuns,
     RunName,
     Scenario,
@@ -257,25 +260,25 @@ def test_assumption_set_rejects_two_overrides_of_one_origin() -> None:
 
 
 def test_stream_memory_is_bounded_by_pair_not_replication_count() -> None:
-    def peak(count: int) -> int:
-        gc.collect()
-        tracemalloc.start()
-        maximum = 0
-        for index, row in enumerate(run_experiment(experiment(count))):
-            assert row.trace is None
-            if index % 20 == 0:
-                # Measure live state, not Python's delayed garbage collection
-                # or freelists, which depend on unrelated earlier tests.
-                gc.collect()
-                current, _ = tracemalloc.get_traced_memory()
-                maximum = max(maximum, current)
-        tracemalloc.stop()
-        return maximum
+    def first_set() -> Iterator[PairedRow]:
+        """Yield 60 replications of one assumption set, with two rows each."""
+        return islice(run_experiment(experiment(60)), 120)
 
-    peak(1)  # warm imports/caches before measuring
-    small = peak(4)
-    large = peak(100)
-    assert large < small + 80_000
+    list(islice(first_set(), 40))  # warm imports and caches before measuring
+    live = {}
+    gc.collect()
+    tracemalloc.start()
+    try:
+        for index, row in enumerate(first_set(), start=1):
+            assert row.trace is None
+            if index in (40, 120):
+                # Measure live state, not Python's delayed garbage collection.
+                gc.collect()
+                live[index] = tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+    # Without a leak, up to 23 kB were measured. Keeping only the proposals of each replication adds over 100 kB.
+    assert live[120] < live[40] + 50_000
 
 
 @pytest.mark.parametrize(

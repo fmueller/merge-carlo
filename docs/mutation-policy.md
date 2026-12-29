@@ -142,7 +142,8 @@ No mutant crashed or was left out, and every module is above the 70% floor. The 
 `reporting` with 77.6% in the first two runs and 78.3% in the third, and `simulation.domain`
 with 79.1% in all three.
 
-The rest of this section is the estimate made before these runs. It chose the number of parts.
+The tests have become cheaper since these runs; see [Cheaper tests](#cheaper-tests-t-155). The rest
+of this section is the estimate made before these runs. It chose the number of parts.
 The code at `5bd32bf` (2026-12-26) has the same 21,933 mutants, and a part runs 2,009 to
 2,392 of them.
 
@@ -171,6 +172,46 @@ limit follows the test times that a hosted runner measures, so it can be longer 
 starts such mutants near the end of a part, so a part can take that much longer. The heaviest
 part on the slowest runner should still finish within the step limit, but the upper end of the
 sampling error leaves no margin for a timeout.
+
+### Cheaper tests (T-155)
+
+**A part should now take about 52 minutes on average and 87 minutes on the slowest runner seen so
+far. No hosted run has confirmed this yet.** On 2026-12-28 the slowest tests got smaller inputs. No
+module or mutant was left out, and the floor and the limits are unchanged.
+
+All values were measured on one two-core orb, one mutant at a time. They use the 28,484 mutants that
+mutmut 3.10.0 makes of `8b41b6a`, with its tests and with the changed ones:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Worst case: every mutant runs all its covering tests | 233 h | 159 h |
+| The same for the 2,848 survivors of run 52176057030 whose names still exist | 27.7 h | 18.7 h |
+| 60 of these survivors, drawn at random | 1,708 s | 1,184 s |
+| 60 killed mutants, drawn at random | 59 s | 48 s |
+| Whole gate, scaled up from these 120 mutants | 30 h | 21 h |
+| Whole test suite without mutants | 99 s | 78 s |
+
+The first two rows are averages of two mutmut coverage runs each, taken in turn. In them, the tests
+that did not change took the same time before and after. mutmut does not record the time of
+fixtures, so both rows are somewhat too low.
+
+The 120 mutants ran in six batches, each with the old and the new tests in turn. They put the new
+time at 72% of the old one (95% bootstrap interval 70% to 75%, for the choice of mutants only). A
+script ran their covering tests in the order of mutmut, without the start of mutmut for each mutant.
+That start costs the same before and after, so a part can take one to four minutes longer than stated. In
+run 52176057030, a part spent 4 to 8 minutes on preparation and the rest on mutants. With 72% of the
+second share, its average part of 69 minutes becomes 52, and its longest of 117 becomes 87. This
+assumes that hosted runners gain as much as the orb.
+
+The run keeps its ten parts. The slowest one stays far below the limit of 165 minutes, and more parts
+would hold up other workflows, because GitHub limits how many jobs run at once.
+
+What to know when writing a test:
+
+- A surviving mutant runs every test that covers its function. A test that saves an experiment covers
+  thousands of mutants, so keep its replications, scenarios and comparisons as few as the check allows.
+- mutmut credits the functions that a shared fixture calls only to the first test that uses it. A
+  module or session fixture that holds results of the product code would therefore let mutants survive.
 
 ### Balance
 

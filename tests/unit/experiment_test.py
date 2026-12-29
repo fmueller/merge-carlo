@@ -248,6 +248,7 @@ def test_simulate_accepts_representable_nearby_calendar_dates(tmp_path: Path, st
     write_model(model_path)
     write_scenarios(scenarios_path)
     text = scenarios_path.read_text().replace("2026-09-08T00:00:00", stamp).replace("warmup_days: 1", "warmup_days: 0")
+    text = text.replace("replications: 2", "replications: 1")
     if overnight:
         text = text.replace(
             "      windows:",
@@ -1343,7 +1344,7 @@ def test_assumption_sets_share_draws_and_their_order_changes_nothing(tmp_path: P
         text = text.replace("- name: twin-b\n", f"- name: twin-b\n    origin_overrides: {declared}\n")
         args = simulate_args(tmp_path, out, text)
         scenarios = tmp_path / "scenarios.yaml"
-        scenarios.write_text(scenarios.read_text().replace("replications: 2", "replications: 8"))
+        scenarios.write_text(scenarios.read_text().replace("replications: 2", "replications: 4"))
         result = CliRunner().invoke(app, args)
         assert result.exit_code == 0, result.output
         bundles.append({path.name: path.read_bytes() for path in out.iterdir()})
@@ -1575,7 +1576,7 @@ def compare_args(tmp_path: Path, out: Path, comparisons: str, assumptions: str |
     args = simulate_args(tmp_path, out, assumptions)
     path = tmp_path / "scenarios.yaml"
     path.write_text(
-        path.read_text().replace("replications: 2", "replications: 12").replace("fraction: 0.5", "fraction: 2")
+        path.read_text().replace("replications: 2", "replications: 5").replace("fraction: 0.5", "fraction: 2")
         + """  - name: additive-bypass
     demand: {kind: additive_ai, fraction: 2}
     bypass: {eligible_fraction: 0.5, audit_fraction: 0}
@@ -1622,7 +1623,7 @@ def test_declared_comparisons_pair_replications_across_scenarios_and_sets(tmp_pa
         return value["value"] if isinstance(value, dict) else value
 
     saved = [json.loads(line) for line in bundles[0]["paired-deltas.jsonl"].splitlines()]
-    assert len(saved) == 4 * 12
+    assert len(saved) == 4 * 5
     for run, other in declared:
         rows = [
             row
@@ -1630,7 +1631,7 @@ def test_declared_comparisons_pair_replications_across_scenarios_and_sets(tmp_pa
             if (row["assumption"], row["scenario"]) == run
             and (row["compared_with"]["assumption"], row["compared_with"]["scenario"]) == other
         ]
-        assert [row["replication"] for row in rows] == list(range(12))
+        assert [row["replication"] for row in rows] == list(range(5))
         assert {row["measure"] for row in rows} == {"all_work.merges"}
         for name in (
             "merges",
@@ -2315,7 +2316,11 @@ UNSET = f"""  - name: batches*unset
 
 def test_a_bypass_without_eligible_work_is_named_in_the_output_and_every_report(tmp_path: Path) -> None:
     out, again = tmp_path / "out", tmp_path / "again.md"
-    result = CliRunner().invoke(app, ["--json", *batch_args(tmp_path, out, UNSET)])
+    args = batch_args(tmp_path, out, UNSET)
+    scenarios = tmp_path / "scenarios.yaml"
+    once = scenarios.read_text().replace("replications: 2\n  trace_replications: [1]", "replications: 1")
+    scenarios.write_text(once)
+    result = CliRunner().invoke(app, ["--json", *args])
     assert result.exit_code == 0, result.output
     _, notice = map(json.loads, result.stdout.splitlines())
     assert (notice["status"], notice["exit_code"]) == ("ok", 0)

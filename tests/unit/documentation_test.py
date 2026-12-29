@@ -704,6 +704,15 @@ def test_documented_path_from_a_collected_dataset_to_a_report_runs_as_written(
     assert separate.exit_code == 2
     assert "validation and results lineage do not match" in separate.output
 
+    # A calibrated model has an effort for each origin, and named sets replace them all.
+    simulate = ["simulate", "--model", "models/repository/model.json", "--scenarios", "baseline.yaml"]
+    baseline = yaml.safe_load(scenarios.read_text()) | {"scenarios": []}
+    Path("baseline.yaml").write_text(yaml.safe_dump(baseline))
+    sets = ["--assumptions", str(ROOT / "examples" / "assumptions.yaml"), "--out", "out/named-sets"]
+    named = CliRunner().invoke(app, [*simulate, *sets])
+    assert named.exit_code == 0, named.output
+    console += named.output
+
     (example,) = _documented_blocks(CALIBRATION, "## Calibrate from Python", "python")
     from_command = Path("models/repository").rename("models/command")
     exec(example.replace("/private/path/merge-carlo-key", str(key)), {})
@@ -713,16 +722,29 @@ def test_documented_path_from_a_collected_dataset_to_a_report_runs_as_written(
     Path("out").rename("guide-out")
     for heading in ("### Calibrate, validate, and compare", "### Unreleased version 0.2.0", "### Automation"):
         console += _run_documented("README.md", heading, key)
-    for heading, name in ((OVERRIDES, "origin"), (CROSS, "effort")):
-        sets, document = documented_sets_and_scenarios(heading)
-        document["execution"]["replications"] = 1
-        Path(f"configs/{name}-sets.yaml").write_text(yaml.safe_dump(sets))
-        Path(f"configs/{name}-scenarios.yaml").write_text(yaml.safe_dump(document))
-        console += _run_documented("docs/configuration.md", heading, key)
 
     written = console.encode() + b"".join(path.read_bytes() for path in work.rglob("*") if path.is_file())
     for private in (b"PRIVATE", str(REVIEWER).encode(), (key / "actor.key").read_bytes(), str(key).encode()):
         assert private not in written
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("heading", "name"), [(OVERRIDES, "origin"), (CROSS, "effort")])
+def test_documented_assumption_sets_run_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, heading: str, name: str
+) -> None:
+    """Kept apart from the path above, so that a mutation run does not charge these simulations to the collection."""
+    monkeypatch.chdir(tmp_path)
+    for directory in ("models/repository", "configs"):
+        Path(directory).mkdir(parents=True)
+    write_model(Path("models/repository/model.json"))
+    sets, document = documented_sets_and_scenarios(heading)
+    document["execution"]["replications"] = 1
+    Path(f"configs/{name}-sets.yaml").write_text(yaml.safe_dump(sets))
+    Path(f"configs/{name}-scenarios.yaml").write_text(yaml.safe_dump(document))
+    _run_documented("docs/configuration.md", heading, tmp_path / "key")
+    (report,) = Path("out").glob("*/report.md")
+    assert all(f"| {item['name']} |" in report.read_text().replace("&#45;", "-") for item in sets["assumptions"])
 
 
 @pytest.mark.unit

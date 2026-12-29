@@ -5,6 +5,7 @@ import os
 import platform
 import sys
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,8 +13,22 @@ import pytest
 
 from merge_carlo import __version__
 from merge_carlo.benchmark import _processor, main, peak_rss_bytes, run_benchmark
+from merge_carlo.demo import demo_experiment
+from merge_carlo.simulation.runner import Experiment
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def two_scenarios(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Benchmark two scenarios and a quarter of the arrivals of the demo, for tests that only count its runs."""
+
+    def small(seed: int, replications: int) -> Experiment:
+        demo = demo_experiment(seed, replications)
+        weeks = tuple(replace(week, arrivals=week.arrivals[::4]) for week in demo.templates)
+        return replace(demo, templates=weeks, scenarios=demo.scenarios[:2])
+
+    monkeypatch.setattr("merge_carlo.benchmark.demo_experiment", small)
 
 
 def test_record_carries_parameters_environment_and_measurements(
@@ -49,6 +64,7 @@ def test_record_carries_parameters_environment_and_measurements(
         assert record.peak_rss_bytes >= record.startup_peak_rss_bytes > 0
 
 
+@pytest.mark.usefixtures("two_scenarios")
 def test_trace_retention_respects_configured_sampling_bound(tmp_path: Path) -> None:
     sampled = run_benchmark(tmp_path / "sampled", seed=3, replications=3, traced_replications=2)
     traces = [json.loads(line) for line in (tmp_path / "sampled" / "traces.jsonl").read_text().splitlines()]
@@ -61,6 +77,7 @@ def test_trace_retention_respects_configured_sampling_bound(tmp_path: Path) -> N
     assert unsampled.engine_events == sampled.engine_events
 
 
+@pytest.mark.usefixtures("two_scenarios")
 def test_engine_events_count_processed_event_times_once_per_simulated_run(tmp_path: Path) -> None:
     record = run_benchmark(tmp_path / "all", seed=5, replications=2, traced_replications=2)
     expected = 0
@@ -109,6 +126,7 @@ def test_peak_rss_normalizes_platform_units(monkeypatch: pytest.MonkeyPatch, sys
     assert peak_rss_bytes() == expected
 
 
+@pytest.mark.usefixtures("two_scenarios")
 def test_main_prints_json_record(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out = tmp_path / "bundle"
     assert main(["--out", str(out), "--seed", "3", "--replications", "1", "--traced-replications", "1"]) == 0

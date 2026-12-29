@@ -163,9 +163,10 @@ def test_collected_dataset_reaches_strict_held_out_validation_and_report(
     assert validation["observed_mature_pull_requests"] == 49
 
     model = prepared / "model/model.json"
-    code, output = run(
-        "simulate", "--model", model, "--scenarios", tmp_path / "scenarios.yaml", "--out", tmp_path / "x"
-    )
+    # Only the validation gate needs 20 replications.
+    once = tmp_path / "scenarios-once.yaml"
+    once.write_text(inputs["scenarios.yaml"].replace("replications: 20", "replications: 1"), encoding="utf-8")
+    code, output = run("simulate", "--model", model, "--scenarios", once, "--out", tmp_path / "x")
     assert code == 0, output
     code, output = run(
         "report", "--results", tmp_path / "x", "--validation", tmp_path / "validation/validation.json",

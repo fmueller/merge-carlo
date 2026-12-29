@@ -24,7 +24,7 @@ def test_offline_demo_reproduces_complete_synthetic_output(tmp_path: Path, monke
     outputs = []
     for name in ("first", "second"):
         out = tmp_path / name
-        result = CliRunner().invoke(app, ["demo", "--out", str(out), "--seed", "42", "--replications", "2"])
+        result = CliRunner().invoke(app, ["demo", "--out", str(out), "--seed", "42", "--replications", "1"])
         assert result.exit_code == 0, result.output
         assert "SYNTHETIC" in result.output
         assert "base assumption set" in result.output
@@ -36,7 +36,7 @@ def test_offline_demo_reproduces_complete_synthetic_output(tmp_path: Path, monke
         resolved = json.loads((out / "resolved-scenarios.json").read_text())
         assert resolved["synthetic"] is True
         config = resolved["experiment"]
-        assert config["replications"] == 2
+        assert config["replications"] == 1
         assert [a["name"] for a in config["assumptions"]] == ["base"]
         assert len(config["templates"]) >= 2
         assert all(t["arrivals"] for t in config["templates"])
@@ -57,7 +57,7 @@ def test_offline_demo_reproduces_complete_synthetic_output(tmp_path: Path, monke
             "reviewer-absence",
             "hypothetical-bypass",
         }
-        assert all(r["summary"]["total"] == 2 for r in summary["rows"])
+        assert all(r["summary"]["total"] == 1 for r in summary["rows"])
         assert any(r["summary"]["median"]["value"] > 0 for r in summary["rows"] if r["metric"] == "all_work.merges")
         for section in (out / "report.md").read_text().split("\n\n## "):
             assert "SYNTHETIC" in section

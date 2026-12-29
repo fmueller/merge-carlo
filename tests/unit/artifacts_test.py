@@ -96,6 +96,11 @@ def evidence() -> Evidence:
     return Evidence(synthetic=True, training_cutoff="2026-09-07T00:00:00Z")
 
 
+def single_run() -> Experiment:
+    """Return the smallest experiment, for tests of what happens around the simulation."""
+    return replace(experiment(1), assumptions=(AssumptionSet("fast", 10),), scenarios=())
+
+
 def test_publish_complete_reproducible_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = replace(experiment(), trace_replications=(1,), scenarios=(Scenario("replacement", ReplacementAI(1)),))
     out = tmp_path / "result"
@@ -190,15 +195,15 @@ def test_overwrite_replaces_only_a_complete_bundle(tmp_path: Path, monkeypatch: 
     for name, message in refusals.items():
         for overwrite in (False, True):
             with pytest.raises(FileExistsError, match=re.escape(message)):
-                write_experiment(experiment(1), evidence(), outs[name], overwrite=overwrite)
+                write_experiment(single_run(), evidence(), outs[name], overwrite=overwrite)
     with pytest.raises(FileExistsError, match="already holds an experiment bundle; choose another directory"):
-        write_experiment(experiment(1), evidence(), outs["bundle"])
+        write_experiment(single_run(), evidence(), outs["bundle"])
     with pytest.raises(RuntimeError, match="started a simulation"):
-        write_experiment(experiment(1), evidence(), outs["bundle"], overwrite=True)
+        write_experiment(single_run(), evidence(), outs["bundle"], overwrite=True)
     assert tree(tmp_path) == before
 
     monkeypatch.undo()
-    write_experiment(experiment(1), evidence(), outs["bundle"], overwrite=True)
+    write_experiment(single_run(), evidence(), outs["bundle"], overwrite=True)
     after = tree(outs["bundle"])
     assert after.keys() == {name.removeprefix("bundle/") for name in before if name.startswith("bundle/")}
     assert after["summary.csv"] != b"old"
@@ -239,7 +244,7 @@ def test_what_appears_during_the_simulation_is_not_deleted(
 
     monkeypatch.setattr("merge_carlo.artifacts.run_experiment", run)
     with pytest.raises((OSError, ValueError), match=message):
-        write_experiment(experiment(1), evidence(), out, overwrite=overwrite)
+        write_experiment(single_run(), evidence(), out, overwrite=overwrite)
     assert tree(tmp_path) == before
 
 
@@ -255,7 +260,7 @@ def test_a_file_that_appears_during_the_cleanup_is_not_deleted(tmp_path: Path, m
 
     monkeypatch.setattr(Path, "rename", publish)
     with pytest.raises(OSError, match="-previous"):
-        write_experiment(experiment(1), evidence(), out, overwrite=True)
+        write_experiment(single_run(), evidence(), out, overwrite=True)
     assert [path.read_text() for path in tmp_path.glob(".out-*-previous/*")] == ["keep"]
     assert (out / "summary.csv").read_text() != "old"
 
@@ -377,7 +382,7 @@ def test_publication_rename_failure_restores_previous(
 
     monkeypatch.setattr(Path, "rename", fail_stage)
     with pytest.raises(failure, match="publication failed"):
-        write_experiment(experiment(1), evidence(), out, overwrite=True)
+        write_experiment(single_run(), evidence(), out, overwrite=True)
     assert tree(out) == before
     assert list(tmp_path.iterdir()) == [out]
 
@@ -528,7 +533,7 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Escaped names, truncated runs and undefined measures are what make saved rows long.
-    looping = RevisionLoops(verification_failure_probability=0.05, max_verification_attempts=1)
+    looping = RevisionLoops(verification_failure_probability=0.3, max_verification_attempts=1)
     sets = (AssumptionSet("\u00fc\U0001f600" * 20, 10, looping), AssumptionSet("slow", 10000))
     queued = Scenario("queue\U0001f600" * 20, merge_queue=MergeQueuePolicy((700, 900), max_group_size=10**40))
     basis = PackagingBasis("assumed", "assumed", "assumed", "assumed", "assumed")
@@ -547,14 +552,14 @@ def test_refuse_a_summary_that_could_exceed_its_limit_before_simulating(
     scenarios = (*experiment().scenarios, queued, batched, after)
     names = [RunName(item.name, scenario) for item in sets for scenario in ("baseline", *(s.name for s in scenarios))]
     pairs = tuple(PairedRuns(*sides) for sides in permutations(names, 2))
-    config = replace(experiment(), assumptions=sets, scenarios=scenarios, replications=10, comparisons=pairs)
+    config = replace(experiment(), assumptions=sets, scenarios=scenarios, replications=2, comparisons=pairs)
     write_experiment(config, evidence(), tmp_path / "fits")
     size = (tmp_path / "fits" / "summary.json").stat().st_size
     # With every run truncated, the reasons and overrides take up most of the estimate's slack.
     failing = RevisionLoops(verification_failure_probability=1, max_verification_attempts=1)
     overrides = tuple(OriginOverride(origin, 1 / 3, 2 / 3, 1 + 1e-15) for origin in WorkOrigin)
     truncated = replace(
-        experiment(),
+        experiment(1),
         scenarios=(),
         assumptions=tuple(
             AssumptionSet(str(index) + "\U0001f600" * 200, 10, failing, origin_overrides=overrides)
@@ -711,25 +716,32 @@ def test_added_arrivals_cross_with_reduced_effort(tmp_path: Path) -> None:
     absence = LocalAbsence(datetime(2026, 9, 8), datetime(2026, 9, 8, 0, 30))
     heavy = OriginOverride(WorkOrigin.AI, 0, 0, effort_factor=3)
     looping = RevisionLoops(first_change_probability=1, max_review_visits=1)
+    added_demand = Scenario("added", demand=AdditiveAI(1))
+    replaced = Scenario("replaced", demand=ReplacementAI(1))
     config = replace(
         one_hour(
             WorkOrigin.HUMAN,
             4,
             AssumptionSet("full", 600),
             AssumptionSet("reduced", 600, effort_multiplier=0.5),
-            AssumptionSet("heavy-ai", 600, origin_overrides=(heavy,)),
-            AssumptionSet("looping", 600, looping),
         ),
         scenarios=(
-            Scenario("added", demand=AdditiveAI(1)),
+            added_demand,
             Scenario("added-same-duty", demand=AdditiveAI(1), calendars=(("duty", WINDOW_HOUR),)),
             Scenario("added-longer-duty", demand=AdditiveAI(1), calendars=(("duty", longer),)),
             Scenario("added-absence", demand=AdditiveAI(1), absences=(("r", (absence,)),)),
             Scenario("added-bypass", demand=AdditiveAI(1), bypass=ReviewBypass(1, 0)),
-            Scenario("replaced", demand=ReplacementAI(1)),
+            replaced,
         ),
     )
     write_experiment(config, evidence(), tmp_path / "default")
+    others = (
+        AssumptionSet("heavy-ai", 600, origin_overrides=(heavy,)),
+        AssumptionSet("looping", 600, looping),
+    )
+    write_experiment(
+        replace(config, assumptions=others, scenarios=(added_demand,)), evidence(), tmp_path / "other-sets"
+    )
     rows = {
         (row.assumption, row.scenario, row.metric): row.summary.median.value
         for row in Summary.model_validate_json((tmp_path / "default" / "summary.json").read_bytes()).rows
@@ -745,7 +757,7 @@ def test_added_arrivals_cross_with_reduced_effort(tmp_path: Path) -> None:
     assert measured("reduced", "baseline") == measured("reduced", "replaced") == [4, 4, 0, 1200, 1200]
     assert measured("reduced", "added") == [8, 8, 0, 2400, 2400]
 
-    pairs = saved_pairs(tmp_path / "default")
+    pairs = saved_pairs(tmp_path / "default") | saved_pairs(tmp_path / "other-sets")
 
     def ratio(run: tuple[str, str], other: tuple[str, str]) -> tuple[float | None, dict[str, int] | None]:
         pair = pairs[run, other]
@@ -777,7 +789,8 @@ def test_added_arrivals_cross_with_reduced_effort(tmp_path: Path) -> None:
         PairedRuns(added, RunName("full", "replaced")),
         PairedRuns(unchanged, added),
     )
-    write_experiment(replace(config, comparisons=declared), evidence(), tmp_path / "declared")
+    crossed = replace(config, scenarios=(added_demand, replaced), comparisons=declared)
+    write_experiment(crossed, evidence(), tmp_path / "declared")
     pairs = saved_pairs(tmp_path / "declared")
     combined = pairs[("reduced", "added"), ("full", "baseline")]
     assert combined.absolute.median.value == 4
@@ -966,7 +979,7 @@ def test_the_deployment_limit_leaves_only_the_pipeline_undefined(tmp_path: Path)
 
     limited, free, plain = ("fast", "limited"), ("fast", "free"), ("fast", "plain")
     config = replace(
-        experiment(8),
+        experiment(4),
         scenarios=(
             Scenario("plain", integration=SINGLE),
             Scenario("free", integration=deploying(100)),
@@ -982,7 +995,7 @@ def test_the_deployment_limit_leaves_only_the_pipeline_undefined(tmp_path: Path)
             pair(limited, ("looping", "limited")),
             pair(free, limited),
         ),
-        trace_replications=tuple(range(8)),
+        trace_replications=tuple(range(4)),
     )
     out = tmp_path / "out"
     write_experiment(config, evidence(), out)
@@ -998,37 +1011,37 @@ def test_the_deployment_limit_leaves_only_the_pipeline_undefined(tmp_path: Path)
         if (trace["assumption"], trace["scenario"]) == limited
     }
     count = sum(reached.values())
-    assert 0 < count < 8
+    assert 0 < count < 4
 
     summary = Summary.model_validate_json((out / "summary.json").read_bytes())
     counts = {
         (c.assumption, c.scenario): (c.usable, c.engine_truncated, c.deployment_limit_reached)
         for c in summary.replication_counts
     }
-    assert counts[limited] == (8, 0, count)
-    assert counts[free] == counts[plain] == counts["fast", "baseline"] == (8, 0, 0)
+    assert counts[limited] == (4, 0, count)
+    assert counts[free] == counts[plain] == counts["fast", "baseline"] == (4, 0, 0)
     # A limit of the integration itself leaves nothing to deploy.
-    assert counts["looping", "limited"] == (0, 8, 0)
+    assert counts["looping", "limited"] == (0, 4, 0)
     assert {"engine_truncated", "deployment_limit_reached"} <= set(summary.limitations)
     rows = {((row.assumption, row.scenario), row.metric): row for row in summary.rows}
     deployed = rows[limited, "pipeline.deployed_increments"]
     assert deployed.undefined_reasons == {"deployment_limit_reached": count}
-    assert (deployed.summary.defined, deployed.summary.median.value) == (8 - count, 2)
-    assert rows[limited, "integration.integrated_increments"].summary.defined == 8
+    assert (deployed.summary.defined, deployed.summary.median.value) == (4 - count, 2)
+    assert rows[limited, "integration.integrated_increments"].summary.defined == 4
 
     pairs = {comparison.sides: comparison for comparison in summary.comparisons}
     for sides, reasons in (
         ((limited, free), {"deployment_limit_reached": count}),
         ((free, limited), {"deployment_limit_reached": count}),
-        ((limited, plain), {"deployment_limit_reached": count, "no_pipeline": 8 - count}),
+        ((limited, plain), {"deployment_limit_reached": count, "no_pipeline": 4 - count}),
         # The other side has no result at all, so its reason comes first.
-        ((limited, ("looping", "limited")), {"engine_truncated": 8}),
+        ((limited, ("looping", "limited")), {"engine_truncated": 4}),
     ):
         for measure in PIPELINE_MEASURES:
             assert pairs[sides].undefined_reasons[measure] == reasons
     for measure in BATCH_MEASURES:
         stats = pairs[limited, free].other_measures[measure]
-        assert (stats.defined, stats.low.value, stats.high.value) == (8, 0, 0)
+        assert (stats.defined, stats.low.value, stats.high.value) == (4, 0, 0)
 
     for line in (out / "replications.jsonl").open():
         row = json.loads(line)
@@ -1037,10 +1050,9 @@ def test_the_deployment_limit_leaves_only_the_pipeline_undefined(tmp_path: Path)
             assert result["engine_truncated"] is False
             assert result["batch_metrics"]["deployment_limit_reached"] is at_limit
             assert (result["batch_metrics"]["pipeline"] is None) is at_limit
-    # Without any truncated run, the limit alone marks the comparison incomplete.
-    write_experiment(
-        replace(config, assumptions=config.assumptions[:1], comparisons=()), evidence(), out, overwrite=True
-    )
+    # Without any truncated run, a limit that some replications reach marks the comparison incomplete.
+    alone = replace(config, assumptions=config.assumptions[:1], scenarios=config.scenarios[2:], comparisons=())
+    write_experiment(alone, evidence(), out, overwrite=True)
     summary = Summary.model_validate_json((out / "summary.json").read_bytes())
     assert summary.comparison_incomplete and "engine_truncated" not in summary.limitations
 
@@ -1131,7 +1143,7 @@ def test_reject_file_and_symlink(tmp_path: Path) -> None:
 @pytest.mark.parametrize("basis", ["derived", "proxy", "observed", "assumed"])
 def test_declared_template_provenance(tmp_path: Path, basis: str) -> None:
     declared = Evidence.model_validate({"synthetic": False, "training_cutoff": None, "template_basis": basis})
-    write_experiment(experiment(1), declared, tmp_path / "out")
+    write_experiment(single_run(), declared, tmp_path / "out")
     card = json.loads((tmp_path / "out" / "model-card.json").read_text())
     assert card["parameter_basis"]["templates"] == basis
 
