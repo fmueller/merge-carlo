@@ -147,6 +147,12 @@ Notable user-facing changes are recorded here using
   `--human-reviewers` file no longer ends in a traceback. The new commands `calibrate` and
   `prepare-validation` check their JSON files in the same way. See
   [the input files](docs/calibration.md#prepare-the-input-files).
+- **The live workflow script refuses a `--human-reviewer` or `--human-reviewers` entry that is not a
+  pseudonym**, such as a GitHub login, with exit code 2 and without repeating it. Before, the entry had no
+  effect and was saved in `inputs/human-reviewers.json`. If you passed a login, delete it from the outputs
+  you keep, and repeat the run with the pseudonym. The script now also prints for each repository how many
+  declared reviewers submitted no review, unless its collection is incomplete. See
+  [the live workflow](docs/live-workflow.md).
 - `validate` refuses evidence that sets a key twice in one object, such as `thresholds`: delete one.
   Before, it used only the last value, without a message. This can affect a file that you wrote by hand,
   so check which value you meant and validate again if it was the other one. See

@@ -49,6 +49,24 @@ private key is `actor.key` in the directory `~/.local/share/merge-carlo/workspac
 one you pass as `--workspace`; keep it private because it stabilizes actor
 pseudonyms across extractions.
 
+**Pass pseudonyms, not GitHub logins or account IDs.** A pseudonym has 64 lowercase hexadecimal
+characters. If an entry has another form, the script exits with code 2 before it sends a request or
+creates anything. The error does not repeat the entry. If you know whom you want to declare, [make the
+pseudonym from the account ID](calibration.md#human-reviewers) with the key directory of your runs. The
+first run creates the key, so do one run without a roster first.
+
+For each repository, the script prints how many declared reviewers submitted no review in its dataset, if
+there are any:
+
+```text
+markupsafe/markupsafe: Declared human reviewers who submitted no review in this dataset: 1 of 2. Their entries do not change the estimates. The usual cause is a wrong account ID or another workspace's key. Reviews by the person you meant are then left out. A reviewer who has not reviewed yet is fine.
+```
+
+This is [the message of `calibrate`](calibration.md#human-reviewers), and it does not change the exit code.
+One roster covers all repositories, so a reviewer may be missing from one and count in another. The script
+does not print it for a repository whose pull requests, reviews or lifecycle events are incomplete,
+because the missing reviews may be the ones that were not collected.
+
 The script checks the files for `--assumptions` and `--human-reviewers` before it sends a request or
 creates anything, with [the same rules as `calibrate`](calibration.md#prepare-the-input-files). If it
 cannot use one, it exits with code 2. **An assumptions file from version 0.1.1 may need a change:** if

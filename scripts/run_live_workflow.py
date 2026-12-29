@@ -36,6 +36,7 @@ from merge_carlo.calibration import (
 )
 from merge_carlo.cohort import SourceError, collect_cohort
 from merge_carlo.completeness import (
+    describe_missing_reviewers,
     describe_stop,
     describe_unknown_dismissals,
     dismissal_counts,
@@ -64,6 +65,7 @@ DEFAULT_END = datetime(2026, 9, 1, tzinfo=UTC)
 DEFAULT_TIMEZONE = "Europe/Berlin"
 DEFAULT_HORIZON_DAYS = 7
 _REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
+_PSEUDONYM_PATTERN = re.compile(r"[0-9a-f]{64}")
 _COLLECTION_FAMILIES = ("pull_requests", "reviews", "lifecycle_events", "ci_observations")
 _SOURCE_FAMILIES = ("pull_requests", "reviews", "lifecycle_events")
 _READINESS_BASES = ("observed_event", "supported_reconstruction", "created_at_proxy", "unknown")
@@ -195,9 +197,17 @@ def _assert_safe_path(path: Path) -> None:
 
 
 def _load_reviewers(path: Path | None, extra: list[str]) -> frozenset[str]:
-    if any(not value for value in extra):
-        raise RunnerInputError("human reviewer identifiers must be non-empty")
-    return frozenset(extra) | (frozenset() if path is None else read_human_reviewers(path))
+    reviewers = frozenset(extra) | (frozenset() if path is None else read_human_reviewers(path))
+    refused = sum(_PSEUDONYM_PATTERN.fullmatch(reviewer) is None for reviewer in reviewers)
+    if refused:
+        # Never repeat an entry, because it may be a login.
+        raise RunnerInputError(
+            "human reviewers must be dataset pseudonyms of 64 lowercase hexadecimal characters, not logins or account "
+            f"IDs. Entries in another form: {refused} of {len(reviewers)}. Copy pseudonyms from "
+            "inputs/reviewer-candidates.json of an earlier run, or make them with the command in "
+            "docs/calibration.md#human-reviewers"
+        )
+    return reviewers
 
 
 def _overall_status(data: dict[str, object], family: str) -> str:
@@ -596,6 +606,10 @@ def _run_repository(
             reviewer_candidates=candidates_path,
             human_reviewers=human_reviewers_path,
         )
+
+    # Only now, because a review that was not collected would count its author as missing.
+    for line in describe_missing_reviewers(data, options.reviewers):
+        print(f"{repository}: {line}")
 
     try:
         features = build_features(

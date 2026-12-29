@@ -1113,15 +1113,81 @@ def test_runner_uses_the_declared_assumptions_and_every_declared_reviewer(tmp_pa
     declared = {"review_effort": dict.fromkeys(("human", "ai", "non_ai_automation", "unknown"), effort)}
     assumptions, roster = tmp_path / "effort.json", tmp_path / "roster.json"
     assumptions.write_text(json.dumps(declared), encoding="utf-8")
-    roster.write_text('["a"]', encoding="utf-8")
+    roster.write_text(json.dumps(["a" * 64]), encoding="utf-8")
     args = ["--out", str(tmp_path / "out"), "--assumptions", str(assumptions)]
 
     options = workflow._options(
-        workflow._parser().parse_args([*args, "--human-reviewers", str(roster), "--human-reviewer", "b"])
+        workflow._parser().parse_args([*args, "--human-reviewers", str(roster), "--human-reviewer", "b" * 64])
     )
 
     assert options.assumptions == load_assumptions(declared)
-    assert options.reviewers == {"a", "b"}
+    assert options.reviewers == {"a" * 64, "b" * 64}
+
+
+@pytest.mark.usefixtures("no_network")
+@pytest.mark.parametrize("entry", ["octo-login", "4242424242", "", "A" * 64, "a" * 65, "a" * 64 + "\n"])
+def test_runner_refuses_a_reviewer_that_is_no_pseudonym_before_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], entry: str
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
+    roster = tmp_path / "roster.json"
+    # An empty string in the file has its own message, so the file gets a login instead.
+    roster.write_text(json.dumps(["a" * 64, entry or "octo-login"]), encoding="utf-8")
+    paths = ["--out", str(tmp_path / "out"), "--workspace", str(tmp_path / "private")]
+
+    for options in (["--human-reviewer", "a" * 64, "--human-reviewer", entry], ["--human-reviewers", str(roster)]):
+        assert workflow.main([*paths, *options]) == 2
+        # The whole output, so that it cannot repeat the entry.
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (
+            "",
+            "ERROR: human reviewers must be dataset pseudonyms of 64 lowercase hexadecimal characters, not logins or "
+            "account IDs. Entries in another form: 1 of 2. Copy pseudonyms from inputs/reviewer-candidates.json of an "
+            "earlier run, or make them with the command in docs/calibration.md#human-reviewers\n",
+        )
+    assert list(tmp_path.iterdir()) == [roster]
+
+
+def test_runner_counts_the_declared_reviewers_missing_from_each_complete_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    created = "2026-04-05T00:00:00Z"
+    pull = {"id": 1, "number": 1, "state": "open", "created_at": created, "updated_at": created}
+    reviewers = {"first": (21, 22), "second": (21,)}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        owner = path.split("/")[2]
+        if path.count("/") == 3:
+            return httpx.Response(200, json={"id": 91})
+        if path.endswith("/reviews"):
+            if owner == "partial":
+                return httpx.Response(404)
+            reviews = [
+                {"id": account, "state": "APPROVED", "submitted_at": created, "user": {"id": account, "type": "User"}}
+                for account in reviewers[owner]
+            ]
+            return httpx.Response(200, json=reviews)
+        return httpx.Response(200, json=[pull] if path.endswith("/pulls") else [])
+
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    monkeypatch.setenv("GITHUB_TOKEN", "local-secret-token")
+    key = WorkspaceKey.create(tmp_path / "private")
+    roster = [key.actor(21), key.actor(22)]
+    declared = [item for pseudonym in roster for item in ("--human-reviewer", pseudonym)]
+
+    def run(output: str, *more: str) -> list[str]:
+        repositories = [item for owner in ("first", "second", "partial") for item in ("--repo", f"{owner}/repo")]
+        paths = ["--out", str(tmp_path / output), "--workspace", str(tmp_path / "private")]
+        assert workflow.main([*repositories, *paths, *more]) == 3
+        printed = capsys.readouterr().out
+        assert not any(pseudonym in printed for pseudonym in roster)
+        return [line for line in printed.splitlines() if "Declared human reviewers" in line]
+
+    # Reviews that were not collected say nothing about a reviewer, so the third repository has no line.
+    (line,) = run("declared", *declared)
+    assert line.startswith("second/repo: Declared human reviewers who submitted no review in this dataset: 1 of 2. ")
+    assert not run("undeclared")
 
 
 def test_runner_rejects_symlinked_repository_output_and_workspace_inside_output(
