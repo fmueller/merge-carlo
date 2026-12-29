@@ -95,8 +95,9 @@ Each repository directory contains:
 pull-request, review, or lifecycle collections stop that repository before
 feature construction and calibration; no successful report is fabricated. The error in both files
 says if GitHub rejected the token, denied [access](cohort-collection.md#access), did not return the
-data, or if the collection stopped early because of a rate limit. The script does not request CI
-checks, merge queue history or delivery history.
+data, or if the collection stopped early because of a rate limit. If GitHub asks for a wait of more than an
+hour in the middle of a repository, only `inspection/report.md` names it, as `wait_limit`. The script does not
+request CI checks, merge queue history or delivery history.
 `inspection/report.md` then names what is missing and [what you can
 do](cohort-collection.md#when-a-collection-is-incomplete). Where that is a new attempt,
 repeat the script with [`--resume`](#what---resume-replaces). The script prints how many

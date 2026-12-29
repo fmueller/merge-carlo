@@ -284,6 +284,10 @@ A failed exploratory run still writes its artifacts and exits zero with a
 warning. `--strict` changes only a `fail` exit to code 4; insufficient evidence
 remains an explicit non-verdict.
 
+**`validate` can take long on a large file.** One measured replay of 85,000 pull requests took about 10 minutes with
+one replication and 40 full-time reviewers. With one reviewer for eight hours a week, it had not ended after 14
+minutes. Most repositories are much smaller. Try a large file with one replication first.
+
 This result is historical descriptive validation only. It does not establish
 causal or intervention validity, productivity gain, policy safety, or safe
 auto-approval. No parameter is automatically tuned against the held-out set.
