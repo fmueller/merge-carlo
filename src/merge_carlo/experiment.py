@@ -39,6 +39,7 @@ from merge_carlo.configuration import (
     ScenarioEntryConfig,
     load_assumption_config,
     load_scenario_config,
+    not_a_number,
 )
 from merge_carlo.reporting import describe_unset_eligibility, render_report, write_report
 from merge_carlo.simulation.arrivals import AdditiveAI, ReplacementAI
@@ -195,6 +196,10 @@ def load_model(path: Path) -> ModelSource:
     data, payload = _read_json(path, label="model")
     root = _validate_model_shape(data)
     try:
+        # Pydantic reads a quoted number as seconds since 1970.
+        not_a_number(root["training_cutoff"])
+        for week in cast(list[dict[str, object]], root["arrival_templates"]):
+            not_a_number(week["week_start"])
         model = TypeAdapter(CalibratedModel).validate_json(payload, strict=True)
     except (TypeError, ValidationError, ValueError):
         raise ValueError("invalid model artifact") from None

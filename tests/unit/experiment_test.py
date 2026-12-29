@@ -767,6 +767,14 @@ def test_load_model_enforces_utc_identity_and_hash_contract(tmp_path: Path) -> N
     with pytest.raises(ValueError, match="model training_cutoff must be an aware UTC datetime"):
         load_model(offset)
 
+    # The same instants as in the valid model, as seconds since 1970.
+    text = path.read_text(encoding="utf-8")
+    for old, number in (("2026-09-01T00:00:00Z", "1788220800"), ("2026-09-07", "1788739200")):
+        assert text.count(f'"{old}"') == 1
+        offset.write_text(text.replace(old, number), encoding="utf-8")
+        with pytest.raises(ValueError, match="invalid model artifact"):
+            load_model(offset)
+
     duplicate = model_payload()
     parameters = duplicate["parameters"]
     assert isinstance(parameters, list)
@@ -987,9 +995,14 @@ def test_validation_and_results_lineage_contracts_reject_incompatible_artifacts(
     with pytest.raises(ValueError, match="unsupported validation schema version"):
         _validation(validation_path)
 
-    validation_path.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
-    with pytest.raises(ValueError, match="invalid validation artifact"):
-        _validation(validation_path)
+    # The last three hold a time as seconds since 1970.
+    times = ("training_cutoff", "validation_interval_start", "validation_interval_end")
+    payload = valid.model_dump(mode="json")
+    numbers = [{**payload, name: str(int(getattr(valid, name).timestamp()))} for name in times]
+    for changed in ({"schema_version": 1}, *numbers):
+        validation_path.write_text(json.dumps(changed), encoding="utf-8")
+        with pytest.raises(ValueError, match="invalid validation artifact"):
+            _validation(validation_path)
 
     results = tmp_path / "results"
     results.mkdir()

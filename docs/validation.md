@@ -197,7 +197,8 @@ follow-up. Review and completion delays must fall inside that interval, and a
 review cannot occur after the recorded merge or closure.
 
 Unknown keys, scalar type coercions, naive timestamps, invalid counts, non-finite
-values, and malformed probabilities are rejected. A validation interval starting
+values, and malformed probabilities are rejected. This includes a number in a time field, also a
+quoted one such as `"1782864000"`: write a date and time with an offset. A validation interval starting
 before the training cutoff is rejected unless `in_sample_diagnostic` is
 explicitly true; such a result is labeled as an in-sample diagnostic rather than
 held-out evidence. All times must be within the years 1 to 9999 in UTC, and at least one

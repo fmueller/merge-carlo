@@ -316,6 +316,9 @@ def test_reconciliation_prefers_newer_time_not_page_order() -> None:
         {"event": "review_dismissed", "id": "PRIVATE"},
         {"event": "review_dismissed", "created_at": "PRIVATE"},
         {"event": "review_dismissed", "commit_id": "PRIVATE"},
+        # Numbers, which would be read as seconds since 1970.
+        {"event": "closed", "created_at": 1_778_500_000},
+        {"event": "closed", "created_at": "1778500000"},
     ],
 )
 def test_malformed_event_is_partial_not_silently_complete(fields: dict[str, object]) -> None:

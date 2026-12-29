@@ -33,6 +33,7 @@ from merge_carlo.validation import (
     ValidationResult,
     ValidationThresholds,
     load_validation_evidence,
+    load_validation_input,
     render_validation_report,
     replay_content_hashes,
     replay_elapsed_delay_benchmark,
@@ -806,6 +807,16 @@ def test_versioned_input_rejects_unknown_keys(tmp_path: Path) -> None:
         (("replications",), "3"),
         (("in_sample_diagnostic",), "false"),
         (("validation_interval_start",), 1_767_225_600),
+        # The same instants as in the valid evidence, as seconds since 1970.
+        (("fitting_interval_start",), "1759276800"),
+        (("training_cutoff",), "1767225600"),
+        (("validation_interval_start",), "1767225600"),
+        (("validation_interval_end",), "1769904000"),
+        (("arrivals", 0, "ready_at"), "1767312000"),
+        (("benchmark_observations", 0, "ready_at"), "1759276800"),
+        (("benchmark_observations", 0, "observed_until"), "1759881600"),
+        (("reviewer_duty", 0, "start"), "1767225600"),
+        (("reviewer_duty", 0, "end"), "1769904000"),
     ],
 )
 def test_versioned_input_rejects_scalar_type_coercion(
@@ -859,12 +870,13 @@ def test_loader_replays_exact_arrivals_and_binds_model_and_arrival_content(tmp_p
 
     changed = replace(
         replay_input(),
-        arrivals=(ReplayArrival("pr-1", "author", WorkOrigin.HUMAN, datetime(2026, 1, 3, tzinfo=UTC)),),
+        arrivals=(ReplayArrival("pr-1", "author", WorkOrigin.HUMAN, datetime(2026, 1, 3, microsecond=1, tzinfo=UTC)),),
     )
     changed_payload = TypeAdapter(ValidationInput).dump_python(changed, mode="json")
     changed_payload["schema_version"] = 1
     changed_source = tmp_path / "changed.json"
     changed_source.write_text(json.dumps(changed_payload), encoding="utf-8")
+    assert load_validation_input(changed_source) == changed
     changed_replay = load_validation_evidence(changed_source)
     assert changed_replay.model_content_hash == replayed.model_content_hash
     assert changed_replay.replay_arrivals_content_hash != replayed.replay_arrivals_content_hash

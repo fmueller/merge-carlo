@@ -247,6 +247,15 @@ Notable user-facing changes are recorded here using
   1,000,000 records, as the other commands do. The live workflow script does the same with `--resume`, for each
   repository. See
   [when the dataset cannot be stored](docs/cohort-collection.md#when-the-dataset-cannot-be-stored).
+- **A number in place of a date and time, such as `1778500000` or `"1778500000"`, is no longer read as
+  seconds since 1970.** `collect` treats such a record from GitHub as malformed and reports that part of
+  the collection as incomplete. Before, it stored a time that GitHub did not state, or left out the pull
+  request without a word. A dataset that you collected earlier can hold such a time; the same command
+  with `--resume` replaces it, or reports the record if GitHub still sends a number. `validate --input`,
+  `calibrate --coverage`, `simulate --model` and `report --validation` refuse such a number in their
+  files. If you wrote one by hand, write the time with an offset, such as `2026-05-11T11:46:40Z`. Files
+  that merge-carlo wrote are read as before. See
+  [the evidence contract](docs/validation.md#evidence-contract).
 - On Python 3.12, `collect` refuses an `--out` or `--workspace` symlink that points to itself with a message
   instead of a traceback.
 - `simulate` and `prepare-validation` name the scenario and the calendar or reviewer that `execution`

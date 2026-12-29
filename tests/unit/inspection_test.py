@@ -211,7 +211,7 @@ def test_inspect_selects_one_of_several_extractions(runner: CliRunner, tmp_path:
         assert report["dataset_content_hash"] == _content_hash(tmp_path, extraction)
 
 
-@pytest.mark.parametrize("corruption", ["manifest", "date", "payload", "status"])
+@pytest.mark.parametrize("corruption", ["manifest", "date", "number", "payload", "status"])
 def test_inspect_rejects_unvalidated_content_without_publishing(
     runner: CliRunner, tmp_path: Path, corruption: str
 ) -> None:
@@ -220,6 +220,9 @@ def test_inspect_rejects_unvalidated_content_without_publishing(
         if corruption == "date":
             # UTC cannot hold this time.
             db.execute("UPDATE extractions SET manifest = json_set(manifest, '$.analysis_end', ?)", (LATEST,))
+        elif corruption == "number":
+            # Python reads this as a date, and Pydantic as seconds since 1970.
+            db.execute("UPDATE reviews SET payload = json_set(payload, '$.submitted_at', '20260511')")
         elif corruption == "manifest":
             manifest = json.loads(db.execute("SELECT manifest FROM extractions").fetchone()[0])
             manifest["api_version"] = "PRIVATE_EMAIL@example.invalid"

@@ -216,7 +216,15 @@ def _utc(value: datetime) -> datetime:
         raise ValueError("is out of range") from None
 
 
-Timestamp = Annotated[AwareDatetime, AfterValidator(_utc)]
+def dated(value: object) -> object:
+    """Reject numbers, also quoted ones, which would be read as seconds since 1970."""
+    if isinstance(value, (int, float)) or (isinstance(value, str) and ":" not in value):
+        raise ValueError("must be a date and time with an offset, such as 2026-01-31T00:00:00Z")
+    return value
+
+
+DatedTime = Annotated[AwareDatetime, BeforeValidator(dated)]
+Timestamp = Annotated[DatedTime, AfterValidator(_utc)]
 Sha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")]
 Kind = Literal[
     "pull_requests",

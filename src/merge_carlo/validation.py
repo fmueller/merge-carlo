@@ -10,10 +10,10 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import median
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 import numpy as np
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, model_validator
 from pydantic.dataclasses import dataclass
 
 from merge_carlo.calibration import MAX_JSON_BYTES, DurationDistribution, Unavailable, service_distribution
@@ -24,6 +24,7 @@ from merge_carlo.simulation.calendars import UTCInterval, time_zone
 from merge_carlo.simulation.domain import PullRequest, PullRequestState, WorkOrigin
 from merge_carlo.simulation.engine import Reviewer, RevisionLoops, run_fifo
 from merge_carlo.simulation.randomness import random_stream
+from merge_carlo.store import DatedTime, dated
 from merge_carlo.yaml_files import printable
 
 type ValidationStatus = Literal["pass", "fail", "insufficient_evidence"]
@@ -55,6 +56,18 @@ _STRUCTURAL_FIT_LIMITATION_LABELS: dict[StructuralFitLimitation, str] = {
     "merge_queues": "merge queues, which a scenario can add",
     "full_branch_protection": "full branch protection",
 }
+
+
+_DATETIME = TypeAdapter(datetime)
+
+
+def _evidence_time(value: object) -> object:
+    """Refuse a number, and convert text here, because strict JSON validation refuses text that a function returns."""
+    value = dated(value)
+    return _DATETIME.validate_python(value) if isinstance(value, str) else value
+
+
+_EvidenceTime = Annotated[datetime, BeforeValidator(_evidence_time)]
 
 
 @dataclass(frozen=True, slots=True, config=ConfigDict(extra="forbid"))
@@ -163,8 +176,8 @@ class ReplayOutcomes:
 class ElapsedDelayObservation:
     """One joint historical delay/outcome record for the descriptive benchmark."""
 
-    ready_at: datetime
-    observed_until: datetime
+    ready_at: _EvidenceTime
+    observed_until: _EvidenceTime
     first_review_elapsed_seconds: float | None
     completion_category: CompletionCategory
     completion_elapsed_seconds: float | None
@@ -251,14 +264,14 @@ class ReplayArrival:
     pr_id: str
     author_id: str
     origin: WorkOrigin
-    ready_at: datetime
+    ready_at: _EvidenceTime
 
 
 @dataclass(frozen=True, slots=True, config=ConfigDict(extra="forbid"))
 class ReplayDuty:
     reviewer_id: str
-    start: datetime
-    end: datetime
+    start: _EvidenceTime
+    end: _EvidenceTime
 
 
 @dataclass(frozen=True, slots=True, config=ConfigDict(extra="forbid"))
@@ -302,10 +315,10 @@ class FrozenReplayModel:
 @dataclass(frozen=True, slots=True, config=ConfigDict(extra="forbid"))
 class ValidationInput:
     dataset_content_hash: str
-    fitting_interval_start: datetime
-    training_cutoff: datetime
-    validation_interval_start: datetime
-    validation_interval_end: datetime
+    fitting_interval_start: _EvidenceTime
+    training_cutoff: _EvidenceTime
+    validation_interval_start: _EvidenceTime
+    validation_interval_end: _EvidenceTime
     observed: ObservedOutcomes
     model: FrozenReplayModel
     arrivals: tuple[ReplayArrival, ...]
@@ -376,9 +389,9 @@ class ValidationResult(_ResultModel):
     dataset_content_hash: str
     model_content_hash: str
     replay_arrivals_content_hash: str
-    training_cutoff: AwareDatetime
-    validation_interval_start: AwareDatetime
-    validation_interval_end: AwareDatetime
+    training_cutoff: DatedTime
+    validation_interval_start: DatedTime
+    validation_interval_end: DatedTime
     thresholds: dict[str, int | float]
     observed_mature_pull_requests: int
     replay_replications: int

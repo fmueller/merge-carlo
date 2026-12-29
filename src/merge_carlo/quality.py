@@ -8,9 +8,9 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
 from statistics import median
-from typing import Annotated, Literal, Self, cast
+from typing import Literal, Self, cast
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from merge_carlo.attribution import Origin, ProvenanceBasis
 from merge_carlo.completeness import ci_summary
@@ -28,14 +28,6 @@ _CONCLUSIVE = ("success", *_FAILED)
 type _Row = dict[str, object]
 
 
-def dated(value: object) -> object:
-    """Reject numbers, also quoted ones, which would be read as seconds since 1970."""
-    if isinstance(value, (int, float)) or (isinstance(value, str) and ":" not in value):
-        raise ValueError("must be a date and time with an offset, such as 2026-01-31T00:00:00Z")
-    return value
-
-
-_Time = Annotated[Timestamp, BeforeValidator(dated)]
 _Severity = Literal["critical", "high", "medium", "low", "unknown"]
 
 
@@ -44,8 +36,8 @@ class _Contract(BaseModel):
 
 
 class Window(_Contract):
-    start: _Time = Field(description="Inclusive.")
-    end: _Time = Field(description="Exclusive.")
+    start: Timestamp = Field(description="Inclusive.")
+    end: Timestamp = Field(description="Exclusive.")
 
     @model_validator(mode="after")
     def ordered(self) -> Self:
@@ -63,7 +55,7 @@ class PullRequestLink(_Contract):
 
 class Signal(_Contract):
     id: Identifier = Field(description="Your own number for the signal, unique in the file.")
-    at: _Time = Field(description="When it was found. For a revert or remediation change, when it was integrated.")
+    at: Timestamp = Field(description="When it was found. For a revert or remediation change, when it was integrated.")
     pull_request: PullRequestLink | None = Field(
         default=None, description="Leave out if unknown. The signal is then counted as unlinked."
     )

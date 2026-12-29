@@ -25,7 +25,7 @@ from pydantic import (
 from pydantic_core import PydanticKnownError
 
 from merge_carlo.calibration import Basis, DurationDistribution, LognormalDuration, service_distribution
-from merge_carlo.quality import QualitySignals, dated
+from merge_carlo.quality import QualitySignals
 from merge_carlo.simulation.calendars import WeeklySchedule, WeeklyTime, time_zone
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.engine import ReviewBypass
@@ -51,6 +51,7 @@ from merge_carlo.simulation.merge_queue import MergeQueuePolicy
 from merge_carlo.simulation.packaging import BoundedPackaging, OneIncrementPerBatch, PackagingBasis
 from merge_carlo.simulation.pipeline import PipelineBasis, PipelinePolicy, PipelineTrigger
 from merge_carlo.simulation.runner import active_service_seconds
+from merge_carlo.store import dated
 from merge_carlo.yaml_files import invalid, read_yaml, validated
 
 _MAX_REPLICATIONS = 10_000
@@ -236,7 +237,7 @@ class WeeklyWindowConfig(_ConfigModel):
         return self
 
 
-def _not_a_number(value: object) -> object:
+def not_a_number(value: object) -> object:
     """Reject numbers, also quoted ones, which would be read as seconds since 1970."""
     if isinstance(value, str):
         try:
@@ -249,8 +250,8 @@ def _not_a_number(value: object) -> object:
 
 
 class AbsenceConfig(_ConfigModel):
-    start: Annotated[datetime, BeforeValidator(_not_a_number)]
-    end: Annotated[datetime, BeforeValidator(_not_a_number)]
+    start: Annotated[datetime, BeforeValidator(not_a_number)]
+    end: Annotated[datetime, BeforeValidator(not_a_number)]
 
     @field_validator("start", "end")
     @classmethod

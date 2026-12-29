@@ -12,7 +12,7 @@ from pathlib import Path
 from statistics import median
 from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from merge_carlo import __version__
 from merge_carlo.artifacts import MODEL_VERSION, publish_directory
@@ -21,6 +21,7 @@ from merge_carlo.features import LIFECYCLE_EXCLUSIONS, AttributionCounts, Featur
 from merge_carlo.simulation.arrivals import WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
 from merge_carlo.simulation.runner import MAX_PARAMETER_VALUES, MAX_TEMPLATES, ServiceDistribution
+from merge_carlo.store import DatedTime
 
 type Basis = Literal["observed", "derived", "proxy", "assumed", "synthetic"]
 type EvidenceStatus = Literal["empirically_informed", "exploratory_only", "synthetic_demonstration"]
@@ -107,9 +108,9 @@ class CalibrationCoverage(_InputModel):
     dataset_content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     # Copied into the model card, so no email address or control character may pass.
     repository: str = Field(min_length=1, pattern=r"^[^@\x00-\x1f\x7f-\x9f]+$")
-    analysis_start: AwareDatetime
-    analysis_end: AwareDatetime
-    retrieved_at: AwareDatetime
+    analysis_start: DatedTime
+    analysis_end: DatedTime
+    retrieved_at: DatedTime
     collection_status: dict[str, CollectionStatus]
     readiness_policy: ReadinessPolicy
     readiness_basis_counts: dict[str, int]

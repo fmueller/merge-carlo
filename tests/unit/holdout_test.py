@@ -21,6 +21,7 @@ from merge_carlo.holdout import (
     read_human_reviewers,
 )
 from merge_carlo.validation import EvidenceError, load_validation_evidence, load_validation_input, run_validation
+from tests.unit.calibration_test import coverage
 
 pytestmark = pytest.mark.unit
 
@@ -706,6 +707,25 @@ def test_json_inputs_say_what_is_wrong_without_repeating_the_file(
     with pytest.raises(ValueError) as caught:
         read(path)
     assert str(caught.value) == f"invalid {labels[read]} \\x1b.json: {problem}"
+
+
+@pytest.mark.parametrize("field", ["analysis_start", "analysis_end", "retrieved_at"])
+def test_coverage_refuses_a_number_as_a_time_without_repeating_it(tmp_path: Path, field: str) -> None:
+    path = tmp_path / "coverage.json"
+    record = coverage()
+    # `collect` stores the time of its last answer with fractional seconds.
+    record = record.model_copy(update={"retrieved_at": record.retrieved_at + timedelta(microseconds=1)})
+    valid = record.model_dump(mode="json")
+    path.write_text(json.dumps(valid), encoding="utf-8")
+    assert read_coverage(path) == record
+
+    seconds = int(datetime.fromisoformat(valid[field]).timestamp())
+    problem = "Value error, must be a date and time with an offset, such as 2026-01-31T00:00:00Z"
+    for number in (seconds, str(seconds)):
+        path.write_text(json.dumps({**valid, field: number}), encoding="utf-8")
+        with pytest.raises(ValueError) as caught:
+            read_coverage(path)
+        assert str(caught.value) == f"invalid calibration coverage: {field}: {problem}"
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Self, cast
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from merge_carlo.completeness import (
     ci_summary,
@@ -39,6 +39,7 @@ from merge_carlo.store import (
     CISource,
     CollectedScope,
     Count,
+    DatedTime,
     DeploymentState,
     DismissedState,
     Identifier,
@@ -115,7 +116,7 @@ def _iso_text(value: object) -> str:
     return value
 
 
-_StoredTime = Annotated[AwareDatetime, BeforeValidator(_iso_text)]
+_StoredTime = Annotated[DatedTime, BeforeValidator(_iso_text)]
 _StoredBound = Annotated[Timestamp, BeforeValidator(_iso_text)]
 
 

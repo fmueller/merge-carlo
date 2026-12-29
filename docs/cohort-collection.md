@@ -89,7 +89,8 @@ them to an older dataset. A state or ID that merge-carlo does not support is [st
 unknown](feature-builder.md#dismissed-reviews) and counted. CI is
 `not_requested` unless you [ask for it](#ci-checks); derived attribution features are
 computed locally. Any other malformed record, or two conflicting snapshots of one record, makes the collection
-[incomplete](#when-a-collection-is-incomplete); newer PR `updated_at` values supersede
+[incomplete](#when-a-collection-is-incomplete). A record with a number in place of a date and time is
+malformed too. Newer PR `updated_at` values supersede
 older ones.
 Collection is not a point-in-time transaction on GitHub: concurrent changes or
 deletions can still prevent reconstructing an exact historical repository state.
