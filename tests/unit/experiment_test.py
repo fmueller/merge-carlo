@@ -1148,6 +1148,44 @@ def test_report_refuses_to_read_a_special_file(tmp_path: Path, name: str) -> Non
         experiment_module.report(tmp_path, source, tmp_path / "out.md")
 
 
+@pytest.mark.parametrize(
+    "old,new,message",
+    [
+        ('"2026-01-19T00:00:00+00:00"', "1778500000", "invalid summary.json"),
+        ('"training_cutoff":', '"PRIVATE_KEY":"PRIVATE_VALUE","training_cutoff":', "invalid summary.json"),
+        ('"schema_version":1}\n', '"schema_version":2,"PRIVATE_KEY":1}\n', "unsupported summary.json schema version"),
+        ('"schema_version":1,"synthetic"', '"schema_version":2,"synthetic"', "invalid summary.json"),
+        (
+            '"requested_replications":2,',
+            '"requested_replications":3,',
+            "invalid summary.json: replication counts must match requested replications",
+        ),
+        (
+            '{"comparison_incomplete"',
+            "PRIVATE_VALUE",
+            "invalid summary.json: Invalid JSON: expected value at line 1 column 1",
+        ),
+    ],
+    ids=["wrong type", "unknown key", "newer version", "nested version", "own check", "not JSON"],
+)
+def test_report_names_a_damaged_summary_without_its_content(tmp_path: Path, old: str, new: str, message: str) -> None:
+    for name, text in json.loads((Path(__file__).parent / "fixtures" / "bundle-v0.1.1.json").read_text()).items():
+        (tmp_path / name).write_text(text)
+    summary, out = tmp_path / "summary.json", tmp_path / "out.md"
+    args = ["report", "--results", str(tmp_path), "--validation", str(tmp_path / "validation.json"), "--out", str(out)]
+    assert CliRunner().invoke(app, args).exit_code == 0
+    out.unlink()
+
+    assert summary.read_text().count(old) == 1
+    summary.write_text(summary.read_text().replace(old, new))
+    result = CliRunner().invoke(app, args)
+    assert (result.exit_code, result.stderr, out.exists()) == (2, f"Cannot report: {message}\n", False)
+    with pytest.raises(ValueError) as error:
+        render_report(tmp_path)
+    # The Pydantic error holds the refused values, and a traceback would show it.
+    assert (str(error.value), error.value.__context__) == (message, None)
+
+
 REPORT_INPUTS = (
     "manifest.json",
     "model-card.json",

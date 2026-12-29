@@ -82,7 +82,7 @@ def test_non_synthetic_report_and_contract_rejection(tmp_path: Path) -> None:
     assert report.count("CONDITIONAL MODEL OUTPUT") == 7
     assert "Training cutoff: 2026&#45;01&#45;02" in report
     path.write_text('{"schema_version":2}')
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match=r"^unsupported summary\.json schema version$"):
         render_report(tmp_path)
     path.write_bytes(b" " * (96 * 1024 * 1024 + 1))
     with pytest.raises(ValueError, match="exceeds 96 MiB"):
@@ -95,7 +95,7 @@ def test_limit_the_values_of_a_large_summary_but_not_of_one_a_released_version_w
     with pytest.raises(ValueError, match="exceeds 6000000 values"):
         render_report(tmp_path)
     path.write_bytes(dense.ljust(16 * 1024 * 1024))
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match="Invalid JSON"):
         render_report(tmp_path)
 
 
@@ -146,7 +146,7 @@ def test_reject_invalid_requested_count(tmp_path: Path, field: str, value: int) 
     data = fixture().model_dump(mode="json")
     data[field] = value
     (tmp_path / "summary.json").write_text(json.dumps(data))
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match=r"^invalid summary\.json"):
         render_report(tmp_path)
 
 
@@ -207,7 +207,7 @@ def test_reject_inconsistent_summary_null_reasons(
     summary = data["rows"][0]["summary"] if defined else data["comparisons"][0]["absolute"]
     summary[field] = value
     (tmp_path / "summary.json").write_text(json.dumps(data))
-    with pytest.raises(ValidationError, match=message):
+    with pytest.raises(ValueError, match=message):
         render_report(tmp_path)
 
 
@@ -226,7 +226,7 @@ def test_reject_invalid_saved_summary(tmp_path: Path, field: str, value: object)
     data = fixture().model_dump(mode="json")
     data["rows"][0]["summary"][field] = value
     (tmp_path / "summary.json").write_text(json.dumps(data))
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match=r"^invalid summary\.json"):
         render_report(tmp_path)
 
 
@@ -249,7 +249,7 @@ def test_report_exposes_truncation_counts_and_disables_ranking(tmp_path: Path) -
         (lambda d: d["replication_counts"].pop(1), "missing replication counts"),
         (lambda d: d["replication_counts"].append(d["replication_counts"][0]), "duplicate replication counts"),
         (lambda d: d.update(comparison_incomplete=False), "engine truncation requires an incomplete comparison"),
-        (lambda d: d["replication_counts"][1].update(usable=-1, engine_truncated=11), "greater than or equal to 0"),
+        (lambda d: d["replication_counts"][1].update(usable=-1, engine_truncated=11), r"^invalid summary\.json$"),
     ],
 )
 def test_reject_inconsistent_saved_replication_counts(
@@ -258,7 +258,7 @@ def test_reject_inconsistent_saved_replication_counts(
     data = fixture().model_dump(mode="json")
     mutate(data)
     (tmp_path / "summary.json").write_text(json.dumps(data))
-    with pytest.raises(ValidationError, match=message):
+    with pytest.raises(ValueError, match=message):
         render_report(tmp_path)
 
 
@@ -272,7 +272,7 @@ def test_reject_paired_defined_beyond_usable_baseline(tmp_path: Path) -> None:
     data["replication_counts"][1].update(usable=10, engine_truncated=0)
     data["replication_counts"][0].update(usable=9, engine_truncated=1)
     (tmp_path / "summary.json").write_text(json.dumps(data))
-    with pytest.raises(ValidationError, match="exceed usable replications"):
+    with pytest.raises(ValueError, match="exceed usable replications"):
         render_report(tmp_path)
 
 
@@ -284,7 +284,7 @@ def test_reject_probability_denominator_mismatch(tmp_path: Path, paired: bool) -
     else:
         data["rows"][1]["event_probability"] = wilson(30, 80).model_dump(mode="json")
     (tmp_path / "summary.json").write_text(json.dumps(data))
-    with pytest.raises(ValidationError, match="probability trials"):
+    with pytest.raises(ValueError, match="probability trials"):
         render_report(tmp_path)
 
 

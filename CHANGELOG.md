@@ -195,6 +195,10 @@ Notable user-facing changes are recorded here using
   file. If this happened to you, run `simulate --overwrite` again, or `validate` into a new directory.
   See [where report can write](docs/artifacts.md#where-report-can-write).
 - `report` refuses a named pipe in place of a results file instead of waiting forever.
+- The message of `report` about a damaged `summary.json` is now one line that names the file and never
+  repeats its content. Before, it showed unknown keys and refused values. In the Python API, `render_report`
+  now raises a plain `ValueError` for such a file: if you catch Pydantic's `ValidationError`, catch
+  `ValueError` instead. See [experiment artifacts](docs/artifacts.md#experiment-artifacts).
 - `calibrate`, `prepare-validation`, `simulate` and the live workflow script now name an unknown time
   zone when they refuse it.
 - Calibrating a dataset collected after the training cutoff now uses its dated history from before

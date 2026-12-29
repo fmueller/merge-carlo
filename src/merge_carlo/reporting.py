@@ -752,6 +752,26 @@ def check_summary_size(size: int, values: int) -> None:
         raise ValueError(f"summary exceeds {MAX_SUMMARY_VALUES} values")
 
 
+def _read_summary(results: Path) -> Summary:
+    """Read the saved measures. No message repeats a value or an unknown key of the file."""
+    with (results / "summary.json").open("rb") as source:
+        payload = source.read(MAX_SUMMARY_BYTES + 1)
+    check_summary_size(len(payload), json_values(payload))
+    try:
+        return Summary.model_validate_json(payload)
+    except ValidationError as error:
+        errors = error.errors(include_url=False, include_input=False)
+    # Not only the first error: Pydantic before 2.14.2 lists unknown keys before the version.
+    if any(item["loc"] == ("schema_version",) for item in errors):
+        raise ValueError("unsupported summary.json schema version")
+    first = errors[0]
+    # The JSON parser and the checks in this module use fixed texts. The others mean little without their location,
+    # which can hold an unknown key.
+    if first["type"] in ("json_invalid", "value_error"):
+        raise ValueError(f"invalid summary.json: {first['msg'].removeprefix('Value error, ')}")
+    raise ValueError("invalid summary.json")
+
+
 def markdown(value: str) -> str:
     """Escape metadata as literal text, including HTML, pipes and newlines."""
     return "".join(
@@ -2424,10 +2444,7 @@ def render_report(
     validation_diagnostics: str | None = None,
 ) -> str:
     """Read only saved artifacts. Never import a runner, fetch data or simulate."""
-    with (results / "summary.json").open("rb") as source:
-        payload = source.read(MAX_SUMMARY_BYTES + 1)
-    check_summary_size(len(payload), json_values(payload))
-    summary = Summary.model_validate_json(payload)
+    summary = _read_summary(results)
     if validation_status is not None:
         summary = summary.model_copy(
             update={"evidence": summary.evidence.model_copy(update={"validation_status": validation_status})}

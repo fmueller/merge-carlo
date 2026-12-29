@@ -249,6 +249,11 @@ show aggregates, not individuals. The reader rejects unknown schema versions,
 unknown contract fields, invalid counts/probability bounds/quantiles, and summary
 files above the [size limit](#summary-size-limit). It does not authenticate who produced an artifact.
 
+The message about a damaged `summary.json` names the file and repeats no value and no unknown key from it. It gives
+the cause if the version is unknown, the file is not valid JSON, or saved values contradict each other. For a missing
+or unknown field or a value of the wrong type, it usually says only `invalid summary.json`. If the file has several
+problems, the message describes one of them. In Python, `render_report` raises a `ValueError` with the same message.
+
 ## Summary size limit
 
 `report` reads a `summary.json` of at most 96 MiB. `simulate` therefore refuses a run before it starts when its
@@ -298,8 +303,9 @@ Reading grows in proportion to the size. Measured on a 2-CPU Linux machine with 
 If the medians of many sets point in different directions, the advice for each reversal compares these sets with each
 other. With 500 sets that added 6 to 14 seconds.
 
-A file that is valid JSON but not a summary can cost several gigabytes, because the reader collects an error of up to
-about 3 KB for every invalid value. Run `report` only on bundles that you trust.
+A file that is valid JSON but not a summary could need more than ten gigabytes of memory, because the reader collects
+about 1.5 KB for every error, and one invalid object can cause more than ten. Run `report` only on bundles that you
+trust.
 
 ## Time-zone rules are not recorded
 
