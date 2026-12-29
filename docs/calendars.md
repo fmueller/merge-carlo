@@ -13,8 +13,10 @@ file](configuration.md#persisted-execution) and for the Python API
   represent continuous availability with adjoining windows instead.
 - `LocalAbsence` holds dated start/end datetimes. Naive boundaries use the
   calendar's timezone; an explicit offset determines that boundary's UTC
-  instant instead. Boundaries may mix these forms; ordering is checked after
-  UTC conversion. A full-day absence ends at midnight of the following day.
+  instant instead. In Python, boundaries may mix these forms; ordering is checked
+  after UTC conversion. In a scenario file, write both without an offset or both
+  with one; otherwise `simulate` refuses the absence. A full-day absence ends at
+  midnight of the following day.
   Offsets must use `datetime.timezone` (as ISO offset parsing produces).
   Named-zone and custom `tzinfo` boundaries are rejected; use naive local
   datetimes or supply an explicit fixed offset instead.

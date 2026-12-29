@@ -122,28 +122,28 @@ mutmut discards calls made before the first test starts.
 
 ### Expected time
 
-**All three hosted runs in ten parts finished within the limits.** The mutation step of a part
-may take 165 minutes. Three runs do not show how much the times vary.
+**All four hosted runs in ten parts finished within the limits.** The mutation step of a part
+may take 165 minutes. Four runs do not show how much the times vary.
 
-| | Run [51944803999](https://github.com/fmueller/merge-carlo/actions/runs/51944803999) | Run [51996691607](https://github.com/fmueller/merge-carlo/actions/runs/51996691607) | Run [52176057030](https://github.com/fmueller/merge-carlo/actions/runs/52176057030) |
-| --- | ---: | ---: | ---: |
-| Date | 2026-12-26 | 2026-12-26 | 2026-12-27 |
-| Commit | `4d7e84e` | `7f7c309` | `a45d8da` |
-| Shortest and longest part | 38 and 83 min | 40 and 84 min | 43 and 117 min |
-| Average part | 58 min | 56 min | 69 min |
-| All parts | 9.6 h | 9.4 h | 11.6 h |
-| Mutants | 21,933 | 24,676 | 28,035 |
-| Killed | 19,271 | 21,849 | 25,073 |
-| Timeout | 29 | 30 | 29 |
-| Survived | 2,616 | 2,780 | 2,916 |
-| No tests | 17 | 17 | 17 |
+| | Run [51944803999](https://github.com/fmueller/merge-carlo/actions/runs/51944803999) | Run [51996691607](https://github.com/fmueller/merge-carlo/actions/runs/51996691607) | Run [52176057030](https://github.com/fmueller/merge-carlo/actions/runs/52176057030) | Run [52483205674](https://github.com/fmueller/merge-carlo/actions/runs/52483205674) |
+| --- | ---: | ---: | ---: | ---: |
+| Date | 2026-12-26 | 2026-12-26 | 2026-12-27 | 2026-12-29 |
+| Commit | `4d7e84e` | `7f7c309` | `a45d8da` | `2f5ec19` |
+| Shortest and longest part | 38 and 83 min | 40 and 84 min | 43 and 117 min | 39 and 64 min |
+| Average part | 58 min | 56 min | 69 min | 49 min |
+| All parts | 9.6 h | 9.4 h | 11.6 h | 8.2 h |
+| Mutants | 21,933 | 24,676 | 28,035 | 28,481 |
+| Killed | 19,271 | 21,849 | 25,073 | 25,539 |
+| Timeout | 29 | 30 | 29 | 28 |
+| Survived | 2,616 | 2,780 | 2,916 | 2,897 |
+| No tests | 17 | 17 | 17 | 17 |
 
 No mutant crashed or was left out, and every module is above the 70% floor. The lowest are
-`reporting` with 77.6% in the first two runs and 78.3% in the third, and `simulation.domain`
-with 79.1% in all three.
+`reporting` with 77.6% in the first two runs and 78.3% in the last two, and `simulation.domain`
+with 79.1% in all four.
 
-The tests have become cheaper since these runs; see [Cheaper tests](#cheaper-tests-t-155). The rest
-of this section is the estimate made before these runs. It chose the number of parts.
+The tests became cheaper before the last run; see [Cheaper tests](#cheaper-tests-t-155). The rest
+of this section is the estimate made before the first run. It chose the number of parts.
 The code at `5bd32bf` (2026-12-26) has the same 21,933 mutants, and a part runs 2,009 to
 2,392 of them.
 
@@ -175,9 +175,10 @@ sampling error leaves no margin for a timeout.
 
 ### Cheaper tests (T-155)
 
-**A part should now take about 52 minutes on average and 87 minutes on the slowest runner seen so
-far. No hosted run has confirmed this yet.** On 2026-12-28 the slowest tests got smaller inputs. No
-module or mutant was left out, and the floor and the limits are unchanged.
+**A part was expected to take about 52 minutes on average and 87 minutes on the slowest runner seen so
+far. Run 52483205674 took 49 and 64 minutes.** It also contains T-157, which saves results faster, and
+one run does not show how much of the gain is the speed of its runners. On 2026-12-28 the slowest
+tests got smaller inputs. No module or mutant was left out, and the floor and the limits are unchanged.
 
 All values were measured on one two-core orb, one mutant at a time. They use the 28,484 mutants that
 mutmut 3.10.0 makes of `8b41b6a`, with its tests and with the changed ones:
