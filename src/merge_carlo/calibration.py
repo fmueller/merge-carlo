@@ -20,14 +20,15 @@ from merge_carlo.completeness import describe_access
 from merge_carlo.features import LIFECYCLE_EXCLUSIONS, AttributionCounts, FeatureSet, PipelineHistory
 from merge_carlo.simulation.arrivals import WeekTemplate
 from merge_carlo.simulation.domain import WorkOrigin
-from merge_carlo.simulation.runner import ServiceDistribution
+from merge_carlo.simulation.runner import MAX_PARAMETER_VALUES, MAX_TEMPLATES, ServiceDistribution
 
 type Basis = Literal["observed", "derived", "proxy", "assumed", "synthetic"]
 type EvidenceStatus = Literal["empirically_informed", "exploratory_only", "synthetic_demonstration"]
 type CollectionStatus = Literal["complete", "partial", "unavailable", "not_requested"]
 type ReadinessPolicy = Literal["strict", "created_at_proxy"]
 
-
+# The model reader has the same limit.
+MAX_JSON_BYTES = 16 * 1024 * 1024
 _BUNDLE = frozenset(("model.json", "calibration.json", "model-card.md"))
 _REBUILT_REFERENCE = "docs/feature-builder.md#datasets-collected-after-the-cutoff"
 PIPELINE_DURATION = "pipeline.duration_seconds"
@@ -68,7 +69,7 @@ class LognormalDuration(_InputModel):
 class EmpiricalDuration(_InputModel):
     kind: Literal["empirical"]
     seconds: tuple[Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)], ...] = Field(
-        fail_fast=True, min_length=1, max_length=100_000
+        fail_fast=True, min_length=1, max_length=MAX_PARAMETER_VALUES
     )
 
 
@@ -738,11 +739,31 @@ def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
 
 
+def _check_readable(model: CalibratedModel, payload: bytes) -> None:
+    """Refuse a model that `load_model` would refuse for its size.
+
+    Its limits on parameters and arrivals need no check: calibration writes a few parameters, and
+    `model.json` exceeds MAX_JSON_BYTES long before it holds MAX_ARRIVALS arrivals.
+    """
+    sizes = [(len(model.arrival_templates), MAX_TEMPLATES, "training weeks")]
+    for parameter in model.parameters:
+        seconds = parameter.value_specification.get("seconds")
+        if isinstance(seconds, (list, tuple)):
+            sizes.append((len(seconds), MAX_PARAMETER_VALUES, f"values in {parameter.name}"))
+    sizes.append((len(payload), MAX_JSON_BYTES, "bytes"))
+    for count, limit, what in sizes:
+        if count > limit:
+            raise ValueError(
+                f"the model would hold {count:,} {what}, but simulate reads at most {limit:,}; choose an earlier "
+                "training cutoff or collect a shorter interval"
+            )
+
+
 def write_calibration(result: CalibrationResult, out: Path, *, overwrite: bool = False) -> None:
     """Publish a model, its calibration record, and model card together, never partially.
 
     An overwrite replaces only an existing bundle: these three files and nothing else.
-    Single-writer local API.
+    A model too large for `load_model` raises a ValueError. Single-writer local API.
     """
     entries = list(out.iterdir()) if out.is_dir() else []
     if out.is_symlink() or (out.exists() and not out.is_dir()) or (entries and not overwrite):
@@ -751,10 +772,11 @@ def write_calibration(result: CalibrationResult, out: Path, *, overwrite: bool =
         {path.name for path in entries} != _BUNDLE or any(path.is_symlink() or not path.is_file() for path in entries)
     ):
         raise ValueError("output directory holds something other than a calibration bundle")
+    payload = _json(TypeAdapter(CalibratedModel).dump_python(result.model, mode="json")).encode()
+    _check_readable(result.model, payload)
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
     try:
-        model = TypeAdapter(CalibratedModel).dump_python(result.model, mode="json")
         calibration = {
             **TypeAdapter(CalibrationRecord).dump_python(result.calibration, mode="json"),
             "coverage": result.coverage.model_dump(mode="json"),
@@ -763,7 +785,7 @@ def write_calibration(result: CalibrationResult, out: Path, *, overwrite: bool =
         if not result.calibration.history_rebuilt_at_cutoff:
             # Stated only when it applies, so other bundles keep their published bytes.
             del calibration["history_rebuilt_at_cutoff"]
-        (stage / "model.json").write_text(_json(model), encoding="utf-8")
+        (stage / "model.json").write_bytes(payload)
         (stage / "calibration.json").write_text(_json(calibration), encoding="utf-8")
         (stage / "model-card.md").write_text(render_model_card(result), encoding="utf-8")
         if entries:

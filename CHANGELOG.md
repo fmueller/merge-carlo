@@ -195,6 +195,11 @@ Notable user-facing changes are recorded here using
   arrival rates can change, and evidence flags can appear. If no complete week is left, calibration
   now fails and says what to do. See
   [complete training weeks](docs/feature-builder.md#complete-training-weeks).
+- Calibration no longer writes a model that `simulate` then refuses because it is too large, such as
+  one with more than 100,000 reviewed pull requests. It writes nothing, names the limit and says what
+  to change: choose an earlier cutoff or collect a shorter interval. This also holds for
+  `prepare-validation`, the Python API and the live workflow script. See
+  [size limits of a model](docs/calibration.md#size-limits-of-a-model).
 - `collect` no longer lets a pull request that merged while the list was being read count as not
   merged. **Collect again if a training week, the validation interval or an outcome horizon you rely
   on ended while `collect` was running.** Existing datasets stay readable with the same results.

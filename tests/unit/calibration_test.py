@@ -23,6 +23,7 @@ from merge_carlo.calibration import (
     render_model_card,
     write_calibration,
 )
+from merge_carlo.experiment import load_model
 from merge_carlo.features import (
     FeatureSet,
     PipelineHistory,
@@ -346,6 +347,45 @@ def test_calibration_emits_model_record_and_model_card(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="other than a calibration bundle"):
             write_calibration(result, tmp_path / name, overwrite=True)
     assert sorted(path.name for path in tmp_path.iterdir()) == ["extra", "linked", "model", "nested", "partial"]
+
+
+@pytest.mark.parametrize(
+    ("limit", "count", "what"),
+    [
+        ("MAX_TEMPLATES", 8, "training weeks"),
+        ("MAX_PARAMETER_VALUES", 4, "values in ready_to_merge_elapsed"),
+        ("MAX_JSON_BYTES", None, "bytes"),
+    ],
+)
+def test_a_model_is_written_only_if_simulate_can_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, count: int | None, what: str
+) -> None:
+    result = calibrate_model(features(pulls=8), load_assumptions(assumptions()), coverage())
+    out = tmp_path / "model"
+    write_calibration(result, out)
+    bundle = {path.name: path.read_bytes() for path in out.iterdir()}
+    count = count or len(bundle["model.json"])
+
+    def allow(value: int) -> None:
+        for module in ("calibration", "experiment"):
+            monkeypatch.setattr(f"merge_carlo.{module}.{limit}", value)
+
+    allow(count)
+    write_calibration(result, out, overwrite=True)
+    load_model(out / "model.json")
+
+    allow(count - 1)
+    with pytest.raises(ValueError):
+        load_model(out / "model.json")
+    for target in (out, tmp_path / "missing" / "model"):
+        with pytest.raises(ValueError) as refused:
+            write_calibration(result, target, overwrite=True)
+        assert str(refused.value) == (
+            f"the model would hold {count:,} {what}, but simulate reads at most {count - 1:,}; choose an earlier "
+            "training cutoff or collect a shorter interval"
+        )
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == bundle
+    assert list(tmp_path.iterdir()) == [out]
 
 
 @pytest.mark.parametrize("replaces", [False, True])

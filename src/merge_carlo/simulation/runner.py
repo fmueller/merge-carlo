@@ -37,9 +37,11 @@ from merge_carlo.simulation.metrics import MetricWindow, RunMetrics, WorkUnit
 from merge_carlo.simulation.packaging import WorkIncrement
 from merge_carlo.simulation.randomness import random_stream
 
+# The model reader shares these three.
+MAX_TEMPLATES = 1_000
+MAX_ARRIVALS = 1_000_000
+MAX_PARAMETER_VALUES = 100_000
 _MAX_REPLICATIONS = 10_000
-_MAX_TEMPLATES = 1_000
-_MAX_ARRIVALS = 1_000_000
 _MAX_TRACE_REPLICATIONS = 1_000
 _MAX_CALENDARS = 1_000
 _MAX_REVIEWERS = 10_000
@@ -92,7 +94,7 @@ class ServiceDistribution:
                 and math.isfinite(self.parameters[1])
                 and self.parameters[1] >= 0
             )
-        elif self.kind == "empirical" and 0 < len(self.parameters) <= 100_000:
+        elif self.kind == "empirical" and 0 < len(self.parameters) <= MAX_PARAMETER_VALUES:
             valid = all(math.isfinite(value) and value > 0 for value in self.parameters)
         else:
             valid = False
@@ -235,8 +237,8 @@ class Experiment:
         if type(self.replications) is not int or not 1 <= self.replications <= _MAX_REPLICATIONS:
             raise ValueError("replications must be a positive integer between one and 10000")
         if (
-            len(self.templates) > _MAX_TEMPLATES
-            or sum(len(template.arrivals) for template in self.templates) > _MAX_ARRIVALS
+            len(self.templates) > MAX_TEMPLATES
+            or sum(len(template.arrivals) for template in self.templates) > MAX_ARRIVALS
         ):
             raise ValueError("experiment inputs exceed the resource limit")
         if not self.assumptions or len(self.assumptions) > _MAX_ASSUMPTIONS:

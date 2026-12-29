@@ -544,7 +544,7 @@ def test_canonical_json_is_stable_and_rejects_nonfinite_values() -> None:
 
 
 def test_bounded_json_reader_enforces_size_and_parse_contracts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(experiment_module, "_MAX_JSON_BYTES", 2)
+    monkeypatch.setattr(experiment_module, "MAX_JSON_BYTES", 2)
     valid = tmp_path / "valid.json"
     valid.write_bytes(b"{}")
     assert _read_json(valid, label="sample") == ({}, b"{}")
@@ -658,14 +658,14 @@ def test_model_shape_validation_rejects_each_nested_contract() -> None:
 
 def test_model_shape_validation_enforces_resource_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = model_payload()
-    monkeypatch.setattr(experiment_module, "_MAX_MODEL_TEMPLATES", 1)
+    monkeypatch.setattr(experiment_module, "MAX_TEMPLATES", 1)
     assert _validate_model_shape(payload) == payload
     payload["arrival_templates"] = [payload["arrival_templates"], payload["arrival_templates"]]
     with pytest.raises(ValueError, match="invalid model.arrival_templates contract"):
         _validate_model_shape(payload)
 
     payload = model_payload()
-    monkeypatch.setattr(experiment_module, "_MAX_MODEL_ARRIVALS", 1)
+    monkeypatch.setattr(experiment_module, "MAX_ARRIVALS", 1)
     assert _validate_model_shape(payload) == payload
     weeks = payload["arrival_templates"]
     assert isinstance(weeks, list)
@@ -682,7 +682,7 @@ def test_model_shape_validation_enforces_resource_boundaries(monkeypatch: pytest
         _validate_model_shape(payload)
 
     payload = model_payload()
-    monkeypatch.setattr(experiment_module, "_MAX_PARAMETER_VALUES", 1)
+    monkeypatch.setattr(experiment_module, "MAX_PARAMETER_VALUES", 1)
     parameters = payload["parameters"]
     assert isinstance(parameters, list)
     assert isinstance(parameters[0], dict)

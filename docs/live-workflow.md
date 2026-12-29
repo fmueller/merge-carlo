@@ -60,7 +60,8 @@ If they are sure to leave them, the script exits with code 2 and names the optio
 sends a request or creates anything. Without `--scenarios`, `--horizon-days` can be at most 1825: the
 default simulation warms up for as long, and both together can last 3650 days. With `--scenarios`, a
 longer horizon can fail because of the dates of the pull requests. The script then blocks that repository
-in the calibration stage, says why in the summary, and goes on with the next one.
+in the calibration stage, says why in the summary, and goes on with the next one. It does the
+same if a model would exceed the [size limits](calibration.md#size-limits-of-a-model) of `simulate`.
 
 Each repository directory contains:
 

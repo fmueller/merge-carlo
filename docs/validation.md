@@ -97,6 +97,9 @@ dataset whose only usable ones became ready before the analysis start. One usabl
 request passes this check, but the model is then `exploratory_only`. At least one pull
 request in the interval must also have seven days of follow-up before the cutoff.
 
+The command also exits with code 2 if the model would exceed the [size
+limits](calibration.md#size-limits-of-a-model) of `simulate`. It then publishes neither model nor evidence.
+
 A later account deletion can still reach the fit, because a collection keeps only its
 result. It can leave a pull request without an author, or a review without a reviewer,
 which removes it from fitting, benchmark and arrivals.

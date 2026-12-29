@@ -278,6 +278,29 @@ dataset or key, or an incomplete pull-request collection, exits `3`. A failed ca
 writes no bundle. If only deleting the replaced bundle fails, the command exits `2` with
 the new one in place. The command fits one model and does not validate it.
 
+### Size limits of a model
+
+`simulate` reads a model only up to these limits, so `calibrate`, `prepare-validation`, the live workflow
+script and `write_calibration` refuse to write a larger one:
+
+| Limit | Reached with |
+| --- | --- |
+| 100,000 values in one list | More than 100,000 fitted pull requests with a first review, or as many merged ones, or as many measured deployments |
+| 16 MiB (16,777,216 bytes) for `model.json` | About 121,000 to 135,000 fitted pull requests of unknown origin. The fewer were reviewed and merged, the more fit. |
+| 1,000 complete training weeks | An analysis interval of more than 19 years before the cutoff |
+
+The commands exit with code 2 and the script blocks the repository in the calibration stage. No bundle is
+written, and `--overwrite` keeps the existing one:
+
+```text
+Cannot calibrate: the model would hold 100,001 values in first_substantive_review_elapsed, but simulate reads at most 100,000; choose an earlier training cutoff or collect a shorter interval.
+```
+
+Both remedies leave out pull requests, so they change the estimates. `prepare-validation` also keeps
+`replay-evidence.json` within the 16 MiB that `validate` reads, which is enough for about 90,000 pull requests. If
+it stops with `validation evidence exceeds 16 MiB`, collect a shorter interval. An earlier cutoff hardly helps then,
+because it moves pull requests from the fitting interval to the validation interval.
+
 ## Calibrate from Python
 
 ```python

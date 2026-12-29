@@ -19,6 +19,7 @@ from merge_carlo.artifacts import (
     write_experiment,
 )
 from merge_carlo.calibration import (
+    MAX_JSON_BYTES,
     PIPELINE_DURATION,
     Basis,
     CalibratedModel,
@@ -53,6 +54,9 @@ from merge_carlo.simulation.engine import Abandonment, OriginOverride, RevisionL
 from merge_carlo.simulation.integration import QUEUE_OUTCOME_SOURCES
 from merge_carlo.simulation.messages import DeclarationError, quoted
 from merge_carlo.simulation.runner import (
+    MAX_ARRIVALS,
+    MAX_PARAMETER_VALUES,
+    MAX_TEMPLATES,
     AssumptionSet,
     Experiment,
     PairedRuns,
@@ -63,11 +67,7 @@ from merge_carlo.simulation.runner import (
 from merge_carlo.validation import ValidationResult, render_fit_diagnostics
 from merge_carlo.yaml_files import printable
 
-_MAX_JSON_BYTES = 16 * 1024 * 1024
-_MAX_MODEL_TEMPLATES = 1_000
-_MAX_MODEL_ARRIVALS = 1_000_000
 _MAX_MODEL_PARAMETERS = 1_000
-_MAX_PARAMETER_VALUES = 100_000
 _DESCRIPTIVE_DURATION_PARAMETERS = frozenset(("first_substantive_review_elapsed", "ready_to_merge_elapsed"))
 _OBSERVED_DELAYS_ADAPTER = TypeAdapter(list[Annotated[float, Field(ge=0, allow_inf_nan=False)]])
 _ATTEMPT_DURATIONS_ADAPTER = TypeAdapter(
@@ -116,7 +116,7 @@ def _read_json(path: Path, *, label: str) -> tuple[object, bytes]:
         payload = path.read_bytes()
     except OSError:
         raise ValueError(f"invalid {label} artifact") from None
-    if len(payload) > _MAX_JSON_BYTES:
+    if len(payload) > MAX_JSON_BYTES:
         raise ValueError(f"{label} artifact exceeds 16 MiB")
     try:
         return json.loads(payload), payload
@@ -145,16 +145,16 @@ def _validate_model_shape(data: object) -> dict[str, object]:
             # An edited file can hold any name, which must not reach the terminal.
             _exact_keys(value, _UNAVAILABLE_FIELDS, "model.pipeline.unavailable")
     templates = root["arrival_templates"]
-    if not isinstance(templates, list) or len(templates) > _MAX_MODEL_TEMPLATES:
+    if not isinstance(templates, list) or len(templates) > MAX_TEMPLATES:
         raise ValueError("invalid model.arrival_templates contract")
     arrival_count = 0
     for index, template in enumerate(templates):
         week = _exact_keys(template, _WEEK_FIELDS, f"model.arrival_templates[{index}]")
         arrivals = week["arrivals"]
-        if not isinstance(arrivals, list) or len(arrivals) > _MAX_MODEL_ARRIVALS:
+        if not isinstance(arrivals, list) or len(arrivals) > MAX_ARRIVALS:
             raise ValueError("invalid model arrival list")
         arrival_count += len(arrivals)
-        if arrival_count > _MAX_MODEL_ARRIVALS:
+        if arrival_count > MAX_ARRIVALS:
             raise ValueError("model arrivals exceed the resource limit")
         for arrival_index, arrival in enumerate(arrivals):
             _exact_keys(arrival, _ARRIVAL_FIELDS, f"model.arrival_templates[{index}].arrivals[{arrival_index}]")
@@ -168,7 +168,7 @@ def _validate_model_shape(data: object) -> dict[str, object]:
         if (
             isinstance(specification, dict)
             and isinstance(specification.get("seconds"), list)
-            and len(specification["seconds"]) > _MAX_PARAMETER_VALUES
+            and len(specification["seconds"]) > MAX_PARAMETER_VALUES
         ):
             raise ValueError("model parameter values exceed the resource limit")
         if isinstance(specification, dict) and "kind" in specification and not isinstance(specification["kind"], str):
