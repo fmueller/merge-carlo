@@ -159,6 +159,14 @@ that the dataset was not replaced if there is an earlier model or experiment. In
 case that the new dataset cannot be stored, the earlier one stays, and its model and
 experiment are in the `replaced-` directory that the script printed.
 
+**`--resume` refuses a damaged dataset.** Before it sends a request for a repository, the script checks its
+whole stored dataset, with [the same rules and limits as
+`collect --resume`](cohort-collection.md#when-the-dataset-cannot-be-stored). If the file or a stored record is
+damaged, the summary says so and lists the repository as blocked in the collection stage, and the script exits
+with code 3. The dataset and earlier results stay as they are, and your other repositories continue.
+merge-carlo cannot repair the dataset: restore a copy of `dataset/`, or collect this repository again with a
+new `--out` and without `--resume`. Only the unfinished write of a killed run is undone first.
+
 Before it collects, the script stops for a repository if `inspection/` holds other files
 than its own two, or if a path it would replace is a symbolic link. Move these elsewhere and
 repeat. Your other repositories continue, unless the link is `summary.json` or `summary.md`,

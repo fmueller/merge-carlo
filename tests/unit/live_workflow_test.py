@@ -6,8 +6,10 @@ import io
 import json
 import shlex
 import shutil
+import sqlite3
 import sys
 import time
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -26,6 +28,7 @@ from merge_carlo.github import GitHubTransport
 from merge_carlo.store import Manifest, ProjectedStore, WorkspaceKey
 from scripts import run_live_workflow as workflow
 from tests.unit.holdout_test import CUTOFF, END, OBSERVED, calibrate, dataset
+from tests.unit.inspection_test import _leave_an_unfinished_write
 
 pytestmark = pytest.mark.unit
 
@@ -474,7 +477,8 @@ class _FinishedRun:
             )
         number = int(path.split("/")[-2])
         ready = {"id": number, "event": "ready_for_review", "created_at": f"2026-04-{number:02}T10:00:00Z"}
-        return httpx.Response(200, json=[ready] if path.endswith("/events") else [])
+        review = {"id": number, "state": "APPROVED", "submitted_at": f"2026-04-{number:02}T11:00:00Z"}
+        return httpx.Response(200, json=[ready if path.endswith("/events") else review])
 
     def files(self) -> dict[str, bytes]:
         return {
@@ -520,8 +524,9 @@ def test_resume_after_a_finished_run_replaces_the_results_with_the_dataset(
     assert coverage["readiness_basis_counts"]["observed_event"] == 11
     assert model["dataset_content_hash"] == manifest["dataset_content_hash"] == coverage["dataset_content_hash"]
 
-    # A second replacement leaves the first one alone.
+    # A second replacement leaves the first one alone, and undoes what a killed run left behind.
     first = {name: content for name, content in finished.files().items() if "/replaced-1/" in name}
+    _leave_an_unfinished_write(finished.repo / "dataset/dataset.sqlite")
     assert finished.resume()[0] == 0
     assert first.items() <= finished.files().items()
     assert (finished.repo / "replaced-2/model/model.json").is_file()
@@ -603,6 +608,39 @@ def test_resume_that_cannot_collect_keeps_the_earlier_run_and_says_so(finished: 
     assert "--out" not in repository["error"]
     kept = {name: content for name, content in finished.earlier.items() if "/" in name}
     assert kept.items() <= finished.files().items()
+
+
+@pytest.mark.parametrize("damage", ["review record", "index page"])
+def test_resume_refuses_a_damaged_dataset_before_any_request_for_it(
+    finished: _FinishedRun, capsys: pytest.CaptureFixture[str], damage: str
+) -> None:
+    shutil.copytree(finished.repo, finished.output / "example__other")
+    path = finished.repo / "dataset/dataset.sqlite"
+    with closing(sqlite3.connect(path)) as database, database:
+        if damage == "review record":
+            database.execute("UPDATE reviews SET payload = json_set(payload, '$.state', 'PRIVATE') WHERE id = 1")
+        query = "SELECT rootpage FROM sqlite_schema WHERE name = 'sqlite_autoindex_reviews_1'"
+        (page,) = database.execute(query).fetchone()
+        (size,) = database.execute("PRAGMA page_size").fetchone()
+    if damage == "index page":
+        data = bytearray(path.read_bytes())
+        data[(page - 1) * size] = 0xFF
+        path.write_bytes(data)
+
+    def damaged_files() -> dict[str, bytes]:
+        return {name: content for name, content in finished.files().items() if name.startswith("example__repo/")}
+
+    before = damaged_files()
+
+    code = workflow.main([*finished.arguments, "--repo", "example/other", "--resume"])
+
+    assert code == 3
+    blocked, other = json.loads((finished.output / "summary.json").read_text())["repositories"]
+    assert (blocked["stage"], other["status"]) == ("collection", "simulated")
+    assert "is damaged" in blocked["error"] and "The dataset was not replaced" in blocked["error"]
+    assert "PRIVATE" not in capsys.readouterr().out + (finished.output / "summary.md").read_text()
+    assert finished.requests and not any("/example/repo" in request for request in finished.requests)
+    assert damaged_files() == before
 
 
 @pytest.mark.parametrize("stored", [False, True])

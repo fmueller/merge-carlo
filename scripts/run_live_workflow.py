@@ -47,7 +47,7 @@ from merge_carlo.experiment import simulate
 from merge_carlo.features import build_features
 from merge_carlo.github import CredentialError, GitHubTransport, TransportLimits, github_token
 from merge_carlo.holdout import read_assumptions, read_human_reviewers
-from merge_carlo.inspection import write_inspection
+from merge_carlo.inspection import ExtractionError, read_dataset, write_inspection
 from merge_carlo.simulation.calendars import materialize_run_bounds, time_zone
 from merge_carlo.simulation.messages import quoted
 from merge_carlo.store import Batch, Manifest, ProjectedStore, StoreError, WorkspaceKey
@@ -527,6 +527,11 @@ def _run_repository(
         with (
             _ResumedStore(dataset_path, key, repo_dir) if options.resume else ProjectedStore(dataset_path, key)
         ) as store:
+            if options.resume:
+                # Refuse damage before any request. The store has already undone an unfinished write.
+                # `collect_cohort` refuses a dataset without exactly one extraction. An empty one gets advice below.
+                with suppress(ExtractionError):
+                    read_dataset(dataset_path)
             try:
                 manifest = collect_cohort(
                     transport,

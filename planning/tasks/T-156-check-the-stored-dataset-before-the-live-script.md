@@ -1,11 +1,11 @@
 ---
 id: T-156-check-the-stored-dataset-before-the-live-script
 title: Check the stored dataset before the live script resumes
-status: todo
+status: completed
 priority: low
 spec_ref: specs/v0.2.0.md#goals
 dependencies: []
-updated_at: "2026-12-28T15:57:36Z"
+updated_at: "2026-12-29T07:40:24Z"
 ---
 
 # T-156-check-the-stored-dataset-before-the-live-script Check the stored dataset before the live script resumes
@@ -38,3 +38,9 @@ The script already refuses a dataset that cannot be opened, such as a truncated 
 
 - Found by the independent review of T-154 on 2026-12-28. A dataset with an invalid review record was replaced without a message. Version 0.1.1 has no such check either.
 - Call `read_dataset` only after the store was opened, because opening it undoes an unfinished write.
+- The script now calls `read_dataset` as `collect` does. It ignores `ExtractionError`, because `collect_cohort` already refuses a dataset without exactly one extraction, and the advice for an empty one belongs to that refusal. This refusal still comes after one request.
+- Measured with mocked GitHub on nine kinds of damage. Before, a damaged review record was replaced with exit 0. A missing table and two kinds of damage to the index of the reviews stopped the script after all 23 requests, with the earlier results moved. A dataset whose extraction was hidden by damage got the advice for an empty one. Now all nine end with exit code 3, no request and unchanged files.
+- Datasets written by version 0.1.1, one complete and one without reviews, resume with the same stored rows and the same model as before the change.
+- Exit code 3 is that of every repository blocked in the collection stage. `collect` exits 2 for the same damage.
+- The message does not say that the dataset is damaged for an empty file, a damaged fingerprint of the key, or byte 18 of the file header (see T-154). The script refuses these without a request too.
+- 2026-12-29T07:40:24Z: verification pass

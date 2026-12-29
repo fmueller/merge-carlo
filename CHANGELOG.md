@@ -227,7 +227,8 @@ Notable user-facing changes are recorded here using
   dataset does not exist or if a local problem prevents reading it. **`collect --resume` now checks the stored
   dataset before the first request and refuses a damaged one unchanged.** Before, it could replace damaged
   records without a word, or change the file and then fail. It now also refuses a dataset of more than 1 GB or
-  1,000,000 records, as the other commands do. See
+  1,000,000 records, as the other commands do. The live workflow script does the same with `--resume`, for each
+  repository. See
   [when the dataset cannot be stored](docs/cohort-collection.md#when-the-dataset-cannot-be-stored).
 - On Python 3.12, `collect` refuses an `--out` or `--workspace` symlink that points to itself with a message
   instead of a traceback.

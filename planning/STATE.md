@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-updated_at: "2026-12-29T07:10:23Z"
+updated_at: "2026-12-29T07:40:24Z"
 active_spec_version: v0.2.0
 active_spec_path: specs/v0.2.0.md
 current_task: ""
@@ -10,8 +10,8 @@ blockers:
     - 'T-064-publish-and-verify-v010: Superseded by maintainer decision: preserve v0.1.0 tag/TestPyPI artifacts, cancel PyPI upload, improve README and publish v0.1.1 first after merging pending Dependabot updates.'
     - 'T-036-reopen-completed-work: Taskrail 0.4.0, the latest release, cannot reopen completed tasks. Needs an upstream release first.'
     - 'T-102-adopt-mutmut-decorated-functions: Needs a PyPI mutmut release containing boxed/mutmut#623; 3.10.0 is the latest and does not have it.'
-next_action: Resolve blocker on T-102-adopt-mutmut-decorated-functions
-last_verification_result: pass for T-155-make-the-mutation-run-faster at 2026-12-29T07:10:23Z
+next_action: Select the next eligible task
+last_verification_result: pass for T-156-check-the-stored-dataset-before-the-live-script at 2026-12-29T07:40:24Z
 relevant_artifacts: []
 continuation_notes:
     - This repository is using manual Taskrail-style workflow scaffolding until the product replaces more of the bootstrap steps.
@@ -39,11 +39,11 @@ continuation_notes:
 
 ## Last Verification
 
-- pass for T-155-make-the-mutation-run-faster at 2026-12-29T07:10:23Z
+- pass for T-156-check-the-stored-dataset-before-the-live-script at 2026-12-29T07:40:24Z
 
 ## Next Action
 
-- Resolve blocker on T-102-adopt-mutmut-decorated-functions
+- Select the next eligible task
 
 ## Relevant Artifacts
 
@@ -55,8 +55,8 @@ continuation_notes:
 
 ## Task Counts
 
-- todo: 3
+- todo: 2
 - in_progress: 0
-- completed: 151
+- completed: 152
 - blocked: 3
 - cancelled: 0
