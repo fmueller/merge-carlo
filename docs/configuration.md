@@ -95,15 +95,30 @@ aliases took 11 to 19 seconds and up to 636 MiB. Twenty pull requests that reach
 visits took 53 seconds.
 
 The exported schemas hold the limits of single keys and lists, such as 100,000 values in
-`active_service.seconds`. The schemas do not hold these limits:
+`active_service.seconds`, except these:
 
-- A file has at most one megabyte.
+- A file has at most one megabyte, and at most 3,000,000 keys, values and entries, counted as
+  described above.
 - A block has at most 100 keys, more than any block can use.
 - A whole number has at most 4,300 digits. Python writes no longer one, so a run with a longer `root_seed`
   could not be saved.
 - A base-60 number has at most 10,000 characters. YAML reads `1:30` as such a number, here 90. The time
   to read one grows with the square of its length: 400 KB took 11 seconds.
 - Blocks and lists inside each other can be some hundred levels deep.
+- A whole number is written without a decimal point. The schemas also accept `5.0`, but merge-carlo accepts it
+  only in `trace_replications`.
+- A number that may have decimals must be finite, so `.inf`, `.nan` and numbers above about 1.8 × 10³⁰⁸ are refused.
+- A `timezone` must be in the time-zone database, such as `Europe/Berlin`.
+- A date and time must exist and be written as a date, not as a number. `observation_start` takes no UTC offset. In the
+  `fit` of a curve and in quality signals, a time and an offset are required. The times of quality signals must also be
+  in the years 1 to 9999 in UTC.
+- The `evidence` of a fitted curve must be more than blank space.
+- Text must be valid Unicode. Escapes such as `"\ud83d\ude00"`, which some JSON tools write for an emoji, are
+  refused. Write the character itself.
+
+The schemas also do not hold rules that relate several values. Examples are unique names and numbers, the
+increasing `at` of curve points, `min_group_size` with `max_group_size`, and a reviewer's `calendar`, which must be
+declared. So a file that fits the schema can still be refused.
 
 ## Durations and effort sensitivity
 

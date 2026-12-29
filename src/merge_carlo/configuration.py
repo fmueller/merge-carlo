@@ -1,7 +1,6 @@
 """Strict, versioned assumption and scenario configuration contracts."""
 
 import json
-import math
 import re
 import shutil
 import tempfile
@@ -97,15 +96,9 @@ class RevisionLoopsConfig(_ConfigModel):
 
 class AbandonmentConfig(_ConfigModel):
     probability: float = Field(strict=True, ge=0, le=1, allow_inf_nan=False)
-    elapsed_seconds: tuple[Annotated[float, Field(strict=True)], ...] = Field(
+    elapsed_seconds: tuple[Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)], ...] = Field(
         fail_fast=True, min_length=1, max_length=100_000
     )
-
-    @model_validator(mode="after")
-    def finite_positive_durations(self) -> Self:
-        if any(not math.isfinite(value) or value <= 0 for value in self.elapsed_seconds):
-            raise ValueError("abandonment durations must be finite and positive")
-        return self
 
 
 def _written(value: object) -> object:
@@ -306,7 +299,7 @@ class ExecutionConfig(_ConfigModel):
     warmup_days: int = Field(default=7, strict=True, ge=0, le=MAX_HORIZON_DAYS)
     root_seed: int = Field(default=42, strict=True, ge=0)
     replications: int = Field(default=200, strict=True, ge=1, le=_MAX_REPLICATIONS)
-    trace_replications: tuple[Annotated[int, BeforeValidator(_plain_number)], ...] = Field(
+    trace_replications: tuple[Annotated[int, Field(ge=0), BeforeValidator(_plain_number)], ...] = Field(
         fail_fast=True, default=(), max_length=_MAX_TRACE_REPLICATIONS
     )
     fixed_horizon_seconds: float = Field(default=86_400, strict=True, gt=0, le=31_536_000, allow_inf_nan=False)
@@ -627,7 +620,10 @@ class CurveFitConfig(_ConfigModel):
     evidence: str = Field(min_length=1, max_length=1_000, description="Where the curve comes from.")
     training_cutoff: _DateTime = Field(description="End of the history that the curve was fitted to, with an offset.")
     holdout_end: _DateTime = Field(description="End of the later history that it was tested on, with an offset.")
-    holdout_status: Literal["pass", "fail", "insufficient_evidence"] = Field(description="Only pass is accepted.")
+    # The other values have their own message, so only the schema leaves them out here.
+    holdout_status: Literal["pass", "fail", "insufficient_evidence"] = Field(
+        description="Only pass is accepted.", json_schema_extra={"const": "pass"}
+    )
 
 
 class CurvePointConfig(_ConfigModel):
@@ -667,8 +663,14 @@ def _curve_or_value(value: object) -> str:
 
 
 type _Curve = Annotated[ResponseCurveConfig, Tag("curve")]
+# One curve type also serves durations, so `FlakyVerification` and `Conflicts` check this limit. In the schema it is in
+# `allOf`, because some editors mix `properties` beside `$ref` with the referenced ones and then refuse `input`.
+_PROBABILITY_POINTS: dict[str, Any] = {
+    "allOf": [{"properties": {"points": {"items": {"properties": {"value": {"maximum": 1}}}}}}]
+}
 type _ProbabilityOrCurve = Annotated[
-    Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False), Tag("value")] | _Curve,
+    Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False), Tag("value")]
+    | Annotated[ResponseCurveConfig, Tag("curve"), Field(json_schema_extra=_PROBABILITY_POINTS)],
     Discriminator(_curve_or_value),
 ]
 type _DurationsOrCurve = Annotated[
@@ -739,6 +741,8 @@ _Section = Annotated[_T | None, BeforeValidator(_filled), Field(json_schema_extr
 class FrictionConfig(_ConfigModel):
     """Verification retries and conflicts of batches. Neither has a default, and one left out is not modeled."""
 
+    model_config = ConfigDict(json_schema_extra={"minProperties": 1})  # `Friction` checks it
+
     retries: _Section[RetriesConfig] = Field(default_factory=lambda: None)  # unlike `default`, not exported
     conflicts: _Section[ConflictsConfig] = Field(default_factory=lambda: None)
 
@@ -768,7 +772,7 @@ class FrictionConfig(_ConfigModel):
 
 
 class ScenarioEntryConfig(_ConfigModel):
-    name: _Name
+    name: _Name = Field(json_schema_extra={"not": {"const": "baseline"}})  # ScenarioConfig checks it
     demand: DemandConfig | None = None
     calendars: tuple[CalendarConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_CALENDARS)
     absences: tuple[ReviewerAbsencesConfig, ...] = Field(fail_fast=True, default=(), max_length=_MAX_REVIEWERS)

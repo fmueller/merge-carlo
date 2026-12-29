@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
-from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
 
 from merge_carlo import calibration, configuration, quality
@@ -59,9 +58,9 @@ def test_export_is_deterministic_and_documents_effort_composition(tmp_path: Path
 
     assert (first / "assumptions.schema.json").read_bytes() == (second / "assumptions.schema.json").read_bytes()
     assert {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in first.iterdir()} == {
-        "assumptions.schema.json": "c7293c6d7d6a6f59eb26757f2a3f9d8c0f5f201e03890a63b71488492622c903",
+        "assumptions.schema.json": "9c983958794ab5b674707dc5c11349e41eaef4d078a818aa43ddd927a962d267",
         "quality-signals.schema.json": "709810457010d30f0111fe3e9e35f74fe4db91ae8886705f47a67ad926040a60",
-        "scenarios.schema.json": "eab7bc0bf6064d2e5235a831a7a37e1960b782b74c1abef416452e59a22ffab2",
+        "scenarios.schema.json": "ac4669a0f6b76295e37b51fad52010baa65ed192bb35820cfe356797332e3652",
     }
     scenarios = json.loads((first / "scenarios.schema.json").read_text(encoding="utf-8"))
     assert "default" not in scenarios["properties"]["comparisons"]  # an empty list is rejected
@@ -72,15 +71,62 @@ def test_export_is_deterministic_and_documents_effort_composition(tmp_path: Path
     assert "minimum of one second" in multiplier["description"]
 
 
-def test_exported_schema_rejects_nonpositive_empirical_service(tmp_path: Path) -> None:
+def test_exported_schemas_and_loaders_agree_on_limits_of_single_values(tmp_path: Path) -> None:
     export_schemas(tmp_path)
-    schema = json.loads((tmp_path / "assumptions.schema.json").read_text(encoding="utf-8"))
-    assert schema["$defs"]["EmpiricalDuration"]["properties"]["seconds"]["maxItems"] == 100_000  # as in the loader
-    document = yaml.safe_load(Path("examples/assumptions.yaml").read_text(encoding="utf-8"))
-    document["assumptions"][0]["active_service"] = {"kind": "empirical", "seconds": [10, 0]}
-
-    with pytest.raises(JsonSchemaValidationError):
-        Draft202012Validator(schema).validate(document)
+    assumptions = json.loads((tmp_path / "assumptions.schema.json").read_text(encoding="utf-8"))
+    assert assumptions["$defs"]["EmpiricalDuration"]["properties"]["seconds"]["maxItems"] == 100_000  # as in the loader
+    path = tmp_path / "input.yaml"
+    empirical = "{schema_version: 1, assumptions: [{name: a, active_service: {kind: empirical, seconds: [10, VALUE]}}]}"
+    abandonment = (
+        "{schema_version: 1, assumptions: [{name: a, active_service: {kind: constant, seconds: 1}, "
+        "abandonment: {probability: 1, elapsed_seconds: [10, VALUE]}}]}"
+    )
+    trace = "{schema_version: 1, execution: {trace_replications: [VALUE]}, scenarios: []}"
+    name = "{schema_version: 1, scenarios: [{name: VALUE}]}"
+    friction = """
+schema_version: 1
+scenarios:
+  - name: a
+    integration:
+      policy: short_lived_pull_request
+      packaging: {rule: one_increment_per_batch}
+      gate: direct_verification
+      review: blocking_review
+    friction: """
+    flakes = friction + "{retries: {max_attempts: 1, flake_probability: CURVE}}"
+    conflicts = friction + "{conflicts: {probability: CURVE}}"
+    delays = friction + "{conflicts: {probability: 0, delay_seconds: CURVE}}"
+    fitted = friction + (
+        "{conflicts: {probability: 0, basis: {delay_seconds: proxy}, delay_seconds: {input: batch_size, "
+        "points: [{at: 1, value: 0}, {at: 2, value: 1}], fit: {evidence: e, training_cutoff: '2026-01-01T00:00:00Z', "
+        "holdout_end: '2026-02-01T00:00:00Z', holdout_status: VALUE}}}}"
+    )
+    curve = "{input: batch_size, points: [{at: 1, value: 0}, {at: 2, value: VALUE}]}"
+    for contract, text, accepted, refused, message in (
+        ("assumptions", empirical, ("0.5",), ("0",), "active_service.seconds.1: Input should be greater than 0"),
+        ("assumptions", abandonment, ("0.5",), ("0", "-1"), "elapsed_seconds.1: Input should be greater than 0"),
+        ("scenarios", trace, ("0", "1.0"), ("-1",), "trace_replications.0: Input should be greater than or equal to 0"),
+        ("scenarios", name, ("base",), ("baseline",), "scenario names must be unique and cannot be baseline"),
+        ("scenarios", friction + "VALUE", (), ("{}",), "friction needs retries, conflicts or both"),
+        ("scenarios", flakes, ("1",), ("1.5",), "flake_probability must be between zero and"),
+        ("scenarios", conflicts, ("1",), ("1.5",), "probability must be between zero and one"),
+        ("scenarios", delays, ("1.5",), ("-1",), "value: Input should be greater than or equal"),
+        ("scenarios", fitted, ("pass",), ("fail", "insufficient_evidence"), "did not pass its temporal holdout"),
+    ):
+        schema = Draft202012Validator(json.loads((tmp_path / f"{contract}.schema.json").read_text(encoding="utf-8")))
+        loader = load_assumption_config if contract == "assumptions" else load_scenario_config
+        for value in (*accepted, *refused):
+            document = text.replace("CURVE", curve).replace("VALUE", value)
+            assert schema.is_valid(yaml.safe_load(document)) == (value in accepted), (message, value)
+            path.write_text(document, encoding="utf-8")
+            if value in accepted:
+                loader(path)
+            else:
+                with pytest.raises(ValueError, match=re.escape(message)):
+                    loader(path)
+    path.write_text(abandonment.replace("VALUE", ".inf"), encoding="utf-8")  # JSON Schema has no word for this
+    with pytest.raises(ValueError, match=re.escape("elapsed_seconds.1: Input should be a finite number")):
+        load_assumption_config(path)
 
 
 @pytest.mark.parametrize("loader", [load_assumption_config, load_scenario_config])
@@ -317,7 +363,7 @@ def test_trace_replications_take_only_plain_whole_numbers(tmp_path: Path) -> Non
         ("[no]", "execution.trace_replications.0: Input should be a valid integer"),
         ("['1']", "execution.trace_replications.0: write 1 without quotes; YAML reads 1 as text"),
         ("[1.5]", "execution.trace_replications.0: Input should be a valid integer, got a number with a fractional"),
-        ("[-1]", "execution: Value error, trace replication indexes must be within the execution"),
+        ("[-1]", "execution.trace_replications.0: Input should be greater than or equal to 0"),
         ("[2.0]", "execution: Value error, trace replication indexes must be within the execution"),
         (str([0] * 1_001), "execution.trace_replications: Tuple should have at most 1000 items"),
     ):
