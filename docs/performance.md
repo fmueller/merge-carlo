@@ -144,8 +144,9 @@ extrapolated: nobody has run it.
 
 ## Profile
 
-A `cProfile` run of `write_experiment` on the same workload at 50 replications
-(10.3 s under the profiler, 3.83 s without it) showed:
+A `cProfile` run of `write_experiment` with version 0.1.0, on the machine and workload of
+the recorded results at 50 replications (10.3 s under the profiler, 3.83 s without it),
+showed:
 
 | Share of profiled time | Where |
 | --- | --- |
@@ -154,10 +155,30 @@ A `cProfile` run of `write_experiment` on the same workload at 50 replications
 | 2.0 s | constructing a new pydantic `TypeAdapter` for each serialized row (1,001 constructions) |
 | 0.9 s | purpose-keyed random stream construction (29,978 streams) |
 
+Since then, saving a run builds one adapter for each saved type and reuses it for every
+row and every later save in the same process. Measured on 2026-12-29 on a 2-CPU Linux
+machine (Intel Xeon at 2.60 GHz, 4 GB, Python 3.13.5, pydantic 2.14.4), before and after
+that change, with the benchmark command above and two traced replications. Both sides are
+unreleased development versions after 0.1.1; the side before is commit `e02d8c0`. Each
+value is the mean of three runs, which alternated between the two sides:
+
+| Replications | Wall seconds before | Wall seconds after | Peak RSS before | Peak RSS after |
+| ---: | ---: | ---: | ---: | ---: |
+| 50 | 9.5 | 6.6 | 63.1 MB | 63.4 MB |
+| 200 | 37.8 | 25.7 | 66.0 MB | 66.5 MB |
+
+**The benchmark takes about 30% less time than at that commit, and the saved files are the
+same byte for byte.** The share is smaller when each run simulates more work. The adapters
+that stay in memory add less than 1 MB at both sizes.
+
+The benchmark is not faster than with version 0.1.1, which saves less than half as much data.
+At 50 replications, the mean of two alternating runs on that machine was 6.1 s with 0.1.1
+and 6.9 s after the change.
+
 merge-carlo has no parallel workers. The profile does not show a bottleneck
-that workers are the first remedy for: the default demo completes in about
-15 seconds on the recorded machine, the dominant costs are serial per-run and
+that workers are the first remedy for: with version 0.1.0 the default demo completed in
+about 15 seconds on the recorded machine, the dominant costs were serial per-run and
 per-row overheads, and workers would require an ordered merge of streamed rows to
-keep artifacts byte-identical under a fixed seed. Reuse of serialization
-adapters and engine arithmetic are the measured candidates to examine first if a
-real workload needs it; this is a profile observation, not a planned change.
+keep artifacts byte-identical under a fixed seed. Engine arithmetic is the measured
+candidate to examine first if a real workload needs it; this is a profile observation,
+not a planned change.

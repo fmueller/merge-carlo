@@ -11,6 +11,7 @@ from array import array
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, fields
+from functools import cache
 from importlib.metadata import version
 from itertools import groupby
 from pathlib import Path
@@ -104,6 +105,8 @@ _BUNDLE = frozenset(
         "traces.jsonl",
     )
 )
+# Built on first use, because building one costs far more than using it and slows down the import.
+_adapter = cache(TypeAdapter)
 
 
 @dataclass(frozen=True, slots=True)
@@ -614,7 +617,7 @@ def _bundle(
     merge_queue_provenance: Mapping[str, object] | None = None,
     calibrated_pipeline_values: Mapping[str, object] | None = None,
 ) -> None:
-    resolved = TypeAdapter(Experiment).dump_python(experiment, mode="json")
+    resolved = _adapter(Experiment).dump_python(experiment, mode="json")
     for assumption in resolved["assumptions"]:
         # None means no declared input, so it is omitted; see "Reading older artifacts" in docs/artifacts.md.
         for name in ("service_distribution", "effort_multiplier", "origin_overrides"):
@@ -740,8 +743,8 @@ def _bundle(
                 replications,
                 {
                     **identity,
-                    "baseline": TypeAdapter(type(row.baseline)).dump_python(row.baseline),
-                    "result": TypeAdapter(type(row.scenario)).dump_python(row.scenario),
+                    "baseline": _adapter(RunCounts).dump_python(row.baseline),
+                    "result": _adapter(RunCounts).dump_python(row.scenario),
                     "limitations": row.limitations,
                 },
             )
@@ -762,7 +765,7 @@ def _bundle(
                     traces,
                     {
                         **identity,
-                        "diagnostics": TypeAdapter(type(row.trace)).dump_python(
+                        "diagnostics": _adapter(tuple).dump_python(
                             row.trace,
                             mode="json",
                             # The v1 trace contract lacks the completion evidence for held-out replay. A run

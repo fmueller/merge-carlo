@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from merge_carlo.artifacts import (
     Evidence,
@@ -1175,6 +1175,17 @@ def test_golden_bundle_contract(tmp_path: Path) -> None:
     templates = json.loads(expected["resolved-scenarios.json"])["experiment"]["templates"]
     canonical = json.dumps(templates, sort_keys=True, ensure_ascii=True, separators=(",", ":")) + "\n"
     assert manifest["dataset_content_hash"] == hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def test_a_second_save_builds_no_serialization_adapter_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = replace(single_run(), trace_replications=(0,))
+    write_experiment(config, evidence(), tmp_path / "first")
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("building an adapter costs far more than using it")
+
+    monkeypatch.setattr(TypeAdapter, "__init__", forbidden)
+    write_experiment(config, evidence(), tmp_path / "second")
 
 
 def truncated_scenario_experiment() -> Experiment:
