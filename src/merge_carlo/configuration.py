@@ -213,7 +213,8 @@ def _local_time(decimals: str, limit: str = "") -> tuple[object, ...]:
             raise ValueError(f'write a local time in quotes and without an offset, such as "15:00:00"{limit}')
         return value
 
-    return Field(json_schema_extra={"pattern": pattern}), BeforeValidator(check)
+    # No `format: time`, which needs an offset.
+    return WithJsonSchema({"type": "string", "pattern": pattern}), BeforeValidator(check)
 
 
 class WeeklyWindowConfig(_ConfigModel):
@@ -242,9 +243,17 @@ def not_a_number(value: object) -> object:
     raise ValueError("must be a date and time, such as 2026-01-31T09:00:00")
 
 
+# `format: date-time` needs an offset, so the schema only checks for a date at the start. What may follow has many
+# forms, and PyYAML also reads 2026-9-7 9:00:00 without quotes.
+_STARTS_WITH_DATE = r"^\d{4}-\d\d?-\d\d?"
+_AbsenceTime = Annotated[
+    datetime, WithJsonSchema({"type": "string", "pattern": _STARTS_WITH_DATE}), BeforeValidator(not_a_number)
+]
+
+
 class AbsenceConfig(_ConfigModel):
-    start: Annotated[datetime, BeforeValidator(not_a_number)]
-    end: Annotated[datetime, BeforeValidator(not_a_number)]
+    start: _AbsenceTime
+    end: _AbsenceTime
 
     @field_validator("start", "end")
     @classmethod
@@ -294,7 +303,9 @@ def _plain_number(value: object) -> object:
 class ExecutionConfig(_ConfigModel):
     """Persisted run inputs needed to reproduce a calibrated experiment."""
 
-    observation_start: datetime | None = None
+    observation_start: (
+        Annotated[datetime, WithJsonSchema({"type": "string", "pattern": _STARTS_WITH_DATE + "[^Zz+-]*$"})] | None
+    ) = None
     horizon_days: int = Field(default=7, strict=True, ge=1, le=MAX_HORIZON_DAYS)
     warmup_days: int = Field(default=7, strict=True, ge=0, le=MAX_HORIZON_DAYS)
     root_seed: int = Field(default=42, strict=True, ge=0)

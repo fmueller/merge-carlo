@@ -175,9 +175,14 @@ Notable user-facing changes are recorded here using
 - Editors and checks that use the schemas from `merge-carlo schema` now find more mistakes before a
   run: an abandonment time in `elapsed_seconds` of zero or less, a negative index in
   `trace_replications`, a scenario named `baseline`, an empty `friction: {}`, a probability above 1 in
-  a response curve, and a `holdout_status` other than `pass`. Files that merge-carlo accepts are not
-  affected. Export the schemas again to get these checks. The configuration guide lists
+  a response curve, a `holdout_status` other than `pass`, and a UTC offset in `observation_start`.
+  Files that merge-carlo accepts are not affected. Export the schemas again to get these checks. The
+  configuration guide lists
   [the limits that the schemas do not hold](docs/configuration.md#limits-on-attempts-and-aliases).
+- Editors that check the exported scenario schema no longer mark valid local times, such as
+  `"09:00:00"` in a duty window, as errors. The schema asked for a UTC offset, which duty windows,
+  pipeline times and `observation_start` must not have and absences may leave out. Export the schemas
+  again to get this. What merge-carlo accepts is unchanged.
 - merge-carlo now runs where the operating system has no time-zone database, such as Windows and
   some minimal containers. Before, `demo` stopped with `unknown timezone: UTC`, and `simulate`
   refused valid scenario files. The package `tzdata` is now installed with it and supplies only

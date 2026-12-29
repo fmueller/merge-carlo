@@ -109,8 +109,12 @@ The exported schemas hold the limits of single keys and lists, such as 100,000 v
   only in `trace_replications`.
 - A number that may have decimals must be finite, so `.inf`, `.nan` and numbers above about 1.8 × 10³⁰⁸ are refused.
 - A `timezone` must be in the time-zone database, such as `Europe/Berlin`.
-- A date and time must exist and be written as a date, not as a number. `observation_start` takes no UTC offset. In the
-  `fit` of a curve and in quality signals, a time and an offset are required. The times of quality signals must also be
+- A date must exist, so `2026-02-30` is refused. For `observation_start` and absences, the schemas check only that
+  the text starts like a date, such as `2026-09-07`, and that `observation_start` has no UTC offset. They leave out
+  `format: date-time`, which needs an offset and would refuse valid files.
+- In the `fit` of a curve and in quality signals, a time and an offset are required. The schemas say so with
+  `format: date-time`, which some tools ignore. Others accept only the full form, such as `2026-01-31T09:00:00Z`,
+  although merge-carlo also reads shorter ones, such as `2026-01-31 09:00Z`. The times of quality signals must also be
   in the years 1 to 9999 in UTC.
 - The `evidence` of a fitted curve must be more than blank space.
 - Text must be valid Unicode. Escapes such as `"\ud83d\ude00"`, which some JSON tools write for an emoji, are

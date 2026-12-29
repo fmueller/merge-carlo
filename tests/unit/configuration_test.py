@@ -26,6 +26,15 @@ from merge_carlo.simulation.calendars import LocalAbsence
 pytestmark = pytest.mark.unit
 
 
+class _EditorLoader(yaml.SafeLoader):
+    """Keep unquoted times as text, as editors do. PyYAML turns them into date objects."""
+
+    yaml_implicit_resolvers = {
+        first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+
+
 def test_shipped_examples_validate_against_exported_schemas(tmp_path: Path) -> None:
     export_schemas(tmp_path)
     examples = Path("examples")
@@ -38,8 +47,10 @@ def test_shipped_examples_validate_against_exported_schemas(tmp_path: Path) -> N
         ("scenarios", "deployment-pipeline"),
         ("scenarios", "review-policies"),
         ("scenarios", "verification-friction"),
+        ("scenarios", "batch-merge-queue"),
         ("assumptions", "verification-friction-assumptions"),
         ("assumptions", "review-policies-assumptions"),
+        ("assumptions", "batch-merge-queue-assumptions"),
     ):
         schema = json.loads((tmp_path / f"{contract}.schema.json").read_text(encoding="utf-8"))
         document = yaml.safe_load((examples / f"{name}.yaml").read_text(encoding="utf-8"))
@@ -60,10 +71,12 @@ def test_export_is_deterministic_and_documents_effort_composition(tmp_path: Path
     assert {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in first.iterdir()} == {
         "assumptions.schema.json": "9c983958794ab5b674707dc5c11349e41eaef4d078a818aa43ddd927a962d267",
         "quality-signals.schema.json": "709810457010d30f0111fe3e9e35f74fe4db91ae8886705f47a67ad926040a60",
-        "scenarios.schema.json": "ac4669a0f6b76295e37b51fad52010baa65ed192bb35820cfe356797332e3652",
+        "scenarios.schema.json": "6c90a9b5afd576f5a898722498098dd941946f6b24ff08b2fbca2802a3ce0bc8",
     }
     scenarios = json.loads((first / "scenarios.schema.json").read_text(encoding="utf-8"))
     assert "default" not in scenarios["properties"]["comparisons"]  # an empty list is rejected
+    # `format` needs a UTC offset, which local times do not have. Only the times of a fitted curve need one.
+    assert {name for name, part in scenarios["$defs"].items() if '"format"' in json.dumps(part)} == {"CurveFitConfig"}
     schema = json.loads((first / "assumptions.schema.json").read_text(encoding="utf-8"))
     multiplier = schema["$defs"]["AssumptionSetConfig"]["properties"]["effort_multiplier"]
     composition = "ceil(sampled active-service seconds × effort_multiplier × effort_factor of the origin)"
@@ -102,6 +115,13 @@ scenarios:
         "holdout_end: '2026-02-01T00:00:00Z', holdout_status: VALUE}}}}"
     )
     curve = "{input: batch_size, points: [{at: 1, value: 0}, {at: 2, value: VALUE}]}"
+    start = "{schema_version: 1, execution: {observation_start: VALUE}, scenarios: []}"
+    local = ("2026-09-07", "2026-9-7 9:00:00", "'2026-09-07 09:00'", "'2026-09-07T09:00:00,5'")
+    absence = (
+        "{schema_version: 1, scenarios: [{name: a, absences: [{reviewer: r, absences: [{start: VALUE, end: END}]}]}]}"
+    )
+    naive, aware = absence.replace("END", "'2026-10-01'"), absence.replace("END", "'2026-10-01T00:00:00Z'")
+    offsets = ("2026-9-7 9:00:00 +2", "'2026-09-07T09:00-05:00'", "'2026-09-07T09:00:00Z'")
     for contract, text, accepted, refused, message in (
         ("assumptions", empirical, ("0.5",), ("0",), "active_service.seconds.1: Input should be greater than 0"),
         ("assumptions", abandonment, ("0.5",), ("0", "-1"), "elapsed_seconds.1: Input should be greater than 0"),
@@ -112,12 +132,15 @@ scenarios:
         ("scenarios", conflicts, ("1",), ("1.5",), "probability must be between zero and one"),
         ("scenarios", delays, ("1.5",), ("-1",), "value: Input should be greater than or equal"),
         ("scenarios", fitted, ("pass",), ("fail", "insufficient_evidence"), "did not pass its temporal holdout"),
+        ("scenarios", start, local, ("'2026-09-07T09:00z'", *offsets), "observation_start must be a naive local"),
+        ("scenarios", naive, local, ("1700000000", "'1700000000'"), "start: Value error, must be a date and time"),
+        ("scenarios", aware, offsets, ("'09:00'",), "start: Input should be a valid datetime"),
     ):
         schema = Draft202012Validator(json.loads((tmp_path / f"{contract}.schema.json").read_text(encoding="utf-8")))
         loader = load_assumption_config if contract == "assumptions" else load_scenario_config
         for value in (*accepted, *refused):
             document = text.replace("CURVE", curve).replace("VALUE", value)
-            assert schema.is_valid(yaml.safe_load(document)) == (value in accepted), (message, value)
+            assert schema.is_valid(yaml.load(document, Loader=_EditorLoader)) == (value in accepted), (message, value)
             path.write_text(document, encoding="utf-8")
             if value in accepted:
                 loader(path)

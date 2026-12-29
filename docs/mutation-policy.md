@@ -116,7 +116,7 @@ The raw results of each part stay available as `mutation-part-N` artifacts, and 
 combined list as `mutation-results`.
 
 A mutant without a covering test is different from a missing one. mutmut runs nothing for
-it and records `no tests`. It counts as not killed. This applies to the 17 mutants of
+it and records `no tests`. It counts as not killed. This applies to all mutants of
 `configuration._local_time`: the function is called only while its module is imported, and
 mutmut discards calls made before the first test starts.
 
