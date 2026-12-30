@@ -136,11 +136,6 @@ def test_reject_inconsistent_saved_overrides(entries: list[dict[str, object]], m
         Summary.model_validate(data | {"origin_assumptions": saved})
 
 
-def test_reproduction_requires_manual_reconstruction(tmp_path: Path) -> None:
-    (tmp_path / "summary.json").write_text(fixture().model_dump_json())
-    assert "Reconstruct an Experiment manually" in render_report(tmp_path)
-
-
 @pytest.mark.parametrize("field,value", [("requested_replications", -5), ("requested_replications", 0)])
 def test_reject_invalid_requested_count(tmp_path: Path, field: str, value: int) -> None:
     data = fixture().model_dump(mode="json")

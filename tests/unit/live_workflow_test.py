@@ -533,17 +533,22 @@ def test_resume_after_a_finished_run_replaces_the_results_with_the_dataset(
 
 
 @pytest.mark.parametrize(
-    ("function", "stage", "code"),
+    ("function", "stage", "code", "error"),
     [
-        ("export", "collection", 3),
-        ("write_inspection", "inspection", 2),
-        ("_coverage", "calibration-inputs", 2),
-        ("/reviews", "collection", 3),
-        ("write_calibration", "calibration", 2),
-        ("simulate", "simulation", 2),
+        (function, stage, code, error)
+        for function, stage, code in (
+            ("export", "collection", 3),
+            ("write_inspection", "inspection", 2),
+            ("_coverage", "calibration-inputs", 2),
+            ("/reviews", "collection", 3),
+            ("write_calibration", "calibration", 2),
+            ("simulate", "simulation", 2),
+        )
+        for error in (ValueError, OverflowError)
+        # A failing request raises neither, so one case is enough.
+        if (function, error) != ("/reviews", OverflowError)
     ],
 )
-@pytest.mark.parametrize("error", [ValueError, OverflowError])
 def test_resume_that_stops_after_the_dataset_changed_shows_no_earlier_result(
     finished: _FinishedRun,
     monkeypatch: pytest.MonkeyPatch,
@@ -570,7 +575,7 @@ def test_resume_that_stops_after_the_dataset_changed_shows_no_earlier_result(
     assert (repository["artifacts"]["model"] is None) == (stage != "simulation")
     assert all((finished.output / path).exists() for path in repository["artifacts"].values() if path)
     assert "not replaced" not in repository["error"]
-    assert ("--horizon-days" in repository["error"]) == (error is OverflowError and function != "/reviews")
+    assert ("--horizon-days" in repository["error"]) == (error is OverflowError)
     has_inputs = function not in ("export", "write_inspection", "_coverage")
     assert (repository["artifacts"]["human_reviewers"] is not None) == has_inputs
     assert (finished.repo / "inputs/reviewer-candidates.json").exists() == has_inputs

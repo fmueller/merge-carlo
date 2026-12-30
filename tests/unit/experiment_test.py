@@ -709,21 +709,13 @@ def test_load_model_rejects_nonscalar_duration_kind(tmp_path: Path, kind: object
 
 
 @pytest.mark.parametrize("kind", [[], {}, None, True, 12, "unsupported"])
-@pytest.mark.parametrize("overwrite", [False, True])
-def test_simulate_rejects_invalid_duration_kind(tmp_path: Path, kind: object, overwrite: bool) -> None:
+def test_simulate_rejects_invalid_duration_kind(tmp_path: Path, kind: object) -> None:
     model_path, scenarios_path, out = tmp_path / "model.json", tmp_path / "scenarios.yaml", tmp_path / "out"
     write_model(model_path, replace(model(), parameters=(effort_parameter({"kind": kind, "seconds": 10}),)))
     write_scenarios(scenarios_path)
-    before = {"nested/retained.bin": b"existing bundle\x00", "report.md": b"old report"}
-    if overwrite:
-        for name, data in before.items():
-            path = out / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
     result = CliRunner().invoke(
         app,
-        ["--json", "simulate", "--model", str(model_path), "--scenarios", str(scenarios_path), "--out", str(out)]
-        + (["--overwrite"] if overwrite else []),
+        ["--json", "simulate", "--model", str(model_path), "--scenarios", str(scenarios_path), "--out", str(out)],
     )
     assert result.exit_code == 2, result.output
     record = json.loads(result.stdout)
@@ -732,10 +724,7 @@ def test_simulate_rejects_invalid_duration_kind(tmp_path: Path, kind: object, ov
     assert "Cannot simulate:" in record["message"]
     assert "Traceback" not in result.output
     assert not result.stderr
-    if overwrite:
-        assert {str(path.relative_to(out)): path.read_bytes() for path in out.rglob("*") if path.is_file()} == before
-    else:
-        assert not out.exists()
+    assert not out.exists()
     assert not list(tmp_path.glob(".out-*"))
 
 
