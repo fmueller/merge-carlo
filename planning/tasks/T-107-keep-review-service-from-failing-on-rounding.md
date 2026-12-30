@@ -23,7 +23,7 @@ The defect predates the merge queue, which only adds event times that can trigge
 
 ## Verification Notes
 
-- On `2e00239`, without a merge queue, this raises: one reviewer on duty for a 300-second run, 200 seconds of service, immediate checks, 53.993 seconds of coordination, and pull requests ready at 0, 2.593 and 54.549, plus one at 0.556 that bypasses review.
+- On `3f580ed`, without a merge queue, this raises: one reviewer on duty for a 300-second run, 200 seconds of service, immediate checks, 53.993 seconds of coordination, and pull requests ready at 0, 2.593 and 54.549, plus one at 0.556 that bypasses review.
 - The same example with a merge queue build of 53.993 seconds instead of the coordination delay also raises.
 
 ## Main code

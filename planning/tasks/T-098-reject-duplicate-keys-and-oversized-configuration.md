@@ -78,7 +78,7 @@ Make scenario and assumption files fail early when they would lose data or hang 
   version 1 may not reject it. Pipeline times are new and reject it.
 - `Experiment.check_duty` is called by `simulate`, not on construction, because `prepare-validation` builds an experiment
   that it does not run. T-115 covers the pipeline calendar and dated absences there.
-- Evidence: 72 bundles, 12 from the shipped examples and 60 generated, are byte-identical to those of `75528b4`. Of 4,000
+- Evidence: 72 bundles, 12 from the shipped examples and 60 generated, are byte-identical to those of `998a4e5`. Of 4,000
   small generated files, none loads with another value. One replication reaches 10,000 zero-time attempts in 0.4 to 4.3 s.
 - The independent review found that `prepare-validation` refused files it accepted before, and that building an error could
   still take 1.9 GiB. Both are fixed.

@@ -35,14 +35,14 @@ updated_at: "2026-12-26T03:04:29Z"
 - The counts cover the fitting interval: pull requests that became ready in it, or were created in it with unknown
   readiness. `calibrate` also counts older ones, so its numbers can be higher, and it accepts a dataset whose only usable
   pull requests are older than the analysis start.
-- Reproduced at 435c9ba with the real commands on a mocked collection, all 56 training pull requests reopened:
+- Reproduced at 6ed2af3 with the real commands on a mocked collection, all 56 training pull requests reopened:
   `calibrate` exited 2, `prepare-validation` exited 0 with `usable_pull_requests: 0`. Now both exit 2 with the same counts,
   and an absent or empty output directory stays as it was. With one usable, `prepare-validation` still exits 0.
-- 1,500 random datasets under both policies, compared with 435c9ba: all 686 prepared with a usable pull request are
+- 1,500 random datasets under both policies, compared with 6ed2af3: all 686 prepared with a usable pull request are
   byte-identical. 153 prepared with none are now refused. 351 that failed for another reason now name this cause, and
   the other 310 errors are unchanged.
 - The live workflow script already refused through `calibrate_model`; checked with reopened work, nothing added.
-- Differential mutation against 435c9ba, all mutants of both modules in 12 minutes: calibration 89.8%, holdout 91.1%. In
+- Differential mutation against 6ed2af3, all mutants of both modules in 12 minutes: calibration 89.8%, holdout 91.1%. In
   the changed lines only three text mutants of the messages survived.
 - Review (low tier, one reviewer without nested agents): nothing blocking. Fixed: the documentation said one usable pull
   request is enough without naming the follow-up rule, and the changelog listed a fix to an unreleased command.

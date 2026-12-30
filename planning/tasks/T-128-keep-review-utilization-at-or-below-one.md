@@ -28,7 +28,7 @@ exact as well.
 
 ## Verification Notes
 
-- Found during T-107. In 3,000 random runs on `c892eb8`, 5 had a utilization of 1.0000000000000002, one of them without a
+- Found during T-107. In 3,000 random runs on `34c990b`, 5 had a utilization of 1.0000000000000002, one of them without a
   merge queue: 39.04200000000001 seconds consumed in 39.042 seconds of duty.
 
 ## Implementation Notes
@@ -37,7 +37,7 @@ exact as well.
   `Measurement` now adds those seconds as fractions. They sum to at most the exact duty, and dividing two correctly rounded
   floats keeps that order. The same holds for repeat visits and new work, which add a part of the same seconds.
 - Nothing is limited to the duty, so a real accounting error would still show as a value above one. The new property test
-  compares consumed service with the reviewer's own account. It fails on `e68052b` with and without its pinned example.
+  compares consumed service with the reviewer's own account. It fails on `0f24f84` with and without its pinned example.
 - Service is counted before the interval is skipped for having no length as a float, because its exact length can be positive.
 - In 9,000 random runs, the old engine exceeded the duty in 88 and the new one in none. The four service values changed in
   3,504 runs, by at most 3.9e-12 of the value. No pull request, event, queue or other measure changed.

@@ -33,7 +33,7 @@ On 2026-12-27 the maintainer decided that a missing GitHub permission must be vi
 
 ## Verification Notes
 
-- Reproduced on `c43cc32` with synthetic answers: `collect` with all optional data, once with only the repository request refused and once with every later request refused, each with 401, 403 and 404.
+- Reproduced on `080bd25` with synthetic answers: `collect` with all optional data, once with only the repository request refused and once with every later request refused, each with 401, 403 and 404.
 
 ## Main code
 

@@ -33,7 +33,7 @@ updated_at: "2026-12-29T12:13:52Z"
 
 ## Implementation Notes
 
-- Found by round 2 of the synthetic end-to-end QA of v0.2.0 on 2026-12-29, at commit `2f5ec19`, as an open question. The outer loop reproduced it and decided to fix it.
+- Found by round 2 of the synthetic end-to-end QA of v0.2.0 on 2026-12-29, at commit `4adc8d0`, as an open question. The outer loop reproduced it and decided to fix it.
 - A pseudonym is the hexadecimal HMAC-SHA256 that `WorkspaceKey.actor` returns.
 - The script refuses an entry of another form with exit code 2, before any request and before it creates anything. Leaving the entry out would change the roster that the user meant. The accepted form is 64 lowercase hexadecimal characters, which no login can have, because GitHub allows at most 39 characters.
 - A well-formed pseudonym from another key cannot be told apart by its form. The message for each repository covers it, and the run continues.

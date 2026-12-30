@@ -62,7 +62,7 @@ Report the full trade-off across integration policies from saved artifacts and c
     to measure. If only they differ, the advice is to raise them. Without the file, the advice is general.
   - "Few pairs" has no threshold. Every direction shows how many pairs it rests on and how many a limit removed.
 - T-099 adds reversals of other measures for pull requests. It can reuse `_by_direction`.
-- Evidence: 21 bundles (seven example files, three models, 20 replications) from `894eae0b` and from this change have 159 identical
+- Evidence: 21 bundles (seven example files, three models, 20 replications) from `06d48de3` and from this change have 159 identical
   files. Only `report.md` and its hash in the manifest differ, for the five examples with an integration policy. The six
   bundles without one are identical in every byte. The summary bound does not change, because no field is new.
 - `test_the_scenario_suite_of_the_spec_shows_every_trade_off_over_the_same_work` runs all seven groups of the spec from one

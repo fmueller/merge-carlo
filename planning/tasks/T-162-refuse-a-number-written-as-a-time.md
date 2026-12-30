@@ -36,7 +36,7 @@ Quality-signal files refuse both forms since they exist, through `dated` in `src
 
 ## Implementation Notes
 
-- Found by round 3 of the synthetic end-to-end QA of v0.2.0 on 2026-12-29, at commit `bc2608d`, and reproduced by the outer loop. Same in `2f5ec19`. For `collect`, 0.1.1 behaves the same.
+- Found by round 3 of the synthetic end-to-end QA of v0.2.0 on 2026-12-29, at commit `1303a4d`, and reproduced by the outer loop. Same in `4adc8d0`. For `collect`, 0.1.1 behaves the same.
 - `Timestamp` now checks the value before Pydantic converts it, so every part of `collect` and the quality-signal files share one check. Pull requests, reviews and lifecycle events with such a record make `collect` exit 3. In CI checks, merge queue history and delivery history the record is an `invalid_record` too and the part is incomplete, but the exit code stays 0, as `docs/cohort-collection.md` says for optional data.
 - Before, a number in `created_at` could also leave out a pull request, a deployment or an update of trunk without a word, because the time was then outside the interval.
 - A plain check before the conversion would have refused every time in the evidence: `validate` reads it in the strict JSON mode of Pydantic, which refuses text that a function returns. The evidence fields therefore convert the text themselves.

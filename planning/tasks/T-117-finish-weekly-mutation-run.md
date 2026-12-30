@@ -12,7 +12,7 @@ updated_at: "2026-12-26T12:00:27Z"
 
 ## Description
 
-After the v0.2.0 branch is merged, the weekly `Mutation tests` job will probably reach its 180-minute limit every week. T-103 estimates 7 to 10 hours for the 20,551 mutants at `957cedb`. A stopped job uploads no results and enforces no floor, so the full gate would no longer check anything. GitHub also stops every job on its own runners after 6 hours, so a longer limit alone is not a reliable remedy.
+After the v0.2.0 branch is merged, the weekly `Mutation tests` job will probably reach its 180-minute limit every week. T-103 estimates 7 to 10 hours for the 20,551 mutants at `784701c`. A stopped job uploads no results and enforces no floor, so the full gate would no longer check anything. GitHub also stops every job on its own runners after 6 hours, so a longer limit alone is not a reliable remedy.
 
 On 2026-12-26 the maintainer chose the first of these remedies:
 

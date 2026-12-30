@@ -34,7 +34,7 @@ The reader has further limits that calibration may not know either, such as the 
 
 ## Implementation Notes
 
-- Found by round 2 of the synthetic end-to-end QA of v0.2.0 on 2026-12-29, at commit `2f5ec19`. The outer loop confirmed in the source that only the reader checks the limit.
+- Found by round 2 of the synthetic end-to-end QA of v0.2.0 on 2026-12-29, at commit `4adc8d0`. The outer loop confirmed in the source that only the reader checks the limit.
 - `write_calibration` serializes the model and compares it with the limits before it creates a directory. `prepare_holdout` creates missing parent directories of `--out` earlier, as before, so empty ones can stay after a refusal.
 - `MAX_TEMPLATES`, `MAX_ARRIVALS` and `MAX_PARAMETER_VALUES` are defined once in `src/merge_carlo/simulation/runner.py`, and `MAX_JSON_BYTES` in `src/merge_carlo/calibration.py`. The reader imports them.
 - Not checked by the writer, because calibration cannot reach them: 1,000 parameters (it writes at most 10), and 1,000,000 arrivals, which take at least 47 MB.

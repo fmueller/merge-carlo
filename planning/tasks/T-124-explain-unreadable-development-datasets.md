@@ -23,7 +23,7 @@ T-077 changed the unreleased schema 2. A dataset that a development version wrot
 
 ## Verification Notes
 
-- Use a file written by ce42e42 with a CI record, and a test that removes the column from a new file.
+- Use a file written by 1a398b6 with a CI record, and a test that removes the column from a new file.
 
 ## Main code
 

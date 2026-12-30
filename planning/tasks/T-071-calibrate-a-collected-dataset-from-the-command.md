@@ -61,13 +61,13 @@ Expose the existing calibration path as an offline `merge-carlo calibrate` comma
 
 ### Evidence (2026-12-23)
 
-- 450 random synthetic datasets, compared with fd5b67d: all 150 with early snapshots
+- 450 random synthetic datasets, compared with 7a7e522: all 150 with early snapshots
   gave identical results. Of 150 collected late, 135 were identical and 15 went from
   a model with no usable pull request to the new error. All 150 created at or after
   the cutoff now fail. The command matched the Python API on all 450.
 - `calibrate` ran without network or `GITHUB_TOKEN`, and `simulate` accepted its model.
 - `mise run check` passed with 899 tests in 37 s while mutation tests ran (876 before).
-- Differential mutation against fd5b67d passed the 70% floor: artifacts 81.5%,
+- Differential mutation against 7a7e522 passed the 70% floor: artifacts 81.5%,
   calibration 89.4%, cli 81.6%, features 88.8%, holdout 90.9%, inspection 83.2%. It
   started before the last small fixes to features, inspection and calibration.
 - Not run: a dataset really produced by `collect` from GitHub.

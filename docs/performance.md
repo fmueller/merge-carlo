@@ -159,8 +159,9 @@ Since then, saving a run builds one adapter for each saved type and reuses it fo
 row and every later save in the same process. Measured on 2026-12-29 on a 2-CPU Linux
 machine (Intel Xeon at 2.60 GHz, 4 GB, Python 3.13.5, pydantic 2.14.4), before and after
 that change, with the benchmark command above and two traced replications. Both sides are
-unreleased development versions after 0.1.1; the side before is commit `e02d8c0`. Each
-value is the mean of three runs, which alternated between the two sides:
+unreleased development versions after 0.1.1; the side before is commit `2cf49a8`, measured
+before it was rebased onto the dependency updates of `main`. Each value is the mean of
+three runs, which alternated between the two sides:
 
 | Replications | Wall seconds before | Wall seconds after | Peak RSS before | Peak RSS after |
 | ---: | ---: | ---: | ---: | ---: |

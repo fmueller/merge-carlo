@@ -24,7 +24,7 @@ updated_at: "2026-12-27T09:09:10Z"
 
 ## Verification Notes
 
-- Reproduced on `75528b4` and with T-098: with `observation_start: 2026-03-30`, a warm-up over 2026-03-29, held-out weeks in February and a pipeline time of 02:30 on Sundays in Europe/Berlin, `prepare_holdout` fails with `nonexistent local boundary 2026-03-29T02:30:00`.
+- Reproduced on `998a4e5` and with T-098: with `observation_start: 2026-03-30`, a warm-up over 2026-03-29, held-out weeks in February and a pipeline time of 02:30 on Sundays in Europe/Berlin, `prepare_holdout` fails with `nonexistent local boundary 2026-03-29T02:30:00`.
 
 ## Implementation Notes
 

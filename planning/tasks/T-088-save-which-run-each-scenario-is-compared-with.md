@@ -41,7 +41,7 @@ Let a scenario file declare which runs are compared. Today every scenario is com
   identical sides.
 - Undefined reasons and units: `test_unusable_sides_give_each_measure_its_reason` and
   `test_runs_that_count_different_units_are_never_subtracted`. No run counts batches yet; T-089 adds them.
-- Without a list: 16 default bundles match 7d92cfc except for the new fields in `summary.json` and
+- Without a list: 16 default bundles match 148edee except for the new fields in `summary.json` and
   `paired-deltas.jsonl` and their hashes in `manifest.json`.
 - Scenario and assumption file versions: `docs/configuration.md#when-a-file-version-changes`.
 - Open maintainer decision: the summary size check is a worst-case estimate. It refuses runs above about 790 pairs of

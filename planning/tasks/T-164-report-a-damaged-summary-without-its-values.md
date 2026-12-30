@@ -41,7 +41,7 @@ evidence.PRIVATE_KEY
 
 ## Implementation Notes
 
-- Found by the independent review of T-162 on 2026-12-29 and reproduced at `a60f0d0` with that change. The change did not touch this code.
+- Found by the independent review of T-162 on 2026-12-29 and reproduced at `9b4adb1` with that change. The change did not touch this code.
 - Known exception: a crafted summary that is valid under the contract, with counts whose sum over all runs has more than 4,300 digits and an incomplete comparison, still fails in rendering with Python's own message. It repeats no content, but does not name the file. A bound on the counts would change what the reader accepts.
 - 2026-12-29T20:44:04Z: verification pass
 - 2026-12-29T20:44:12Z: verification pass

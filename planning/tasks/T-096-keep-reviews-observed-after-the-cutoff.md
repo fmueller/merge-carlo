@@ -37,8 +37,8 @@ The rebuild condition in `build_features` in `src/merge_carlo/features.py`. Upda
 - Rebuild and kept reviews: `test_one_late_review_rebuilds_history_and_keeps_reviews_from_before_the_cutoff`. No rebuild
   at the exact cutoff or for later work: `test_a_pull_request_created_at_the_cutoff_needs_no_rebuild`.
 - A synthetic collection with the list one minute before the cutoff and the reviews one minute after kept 10 of 10 first
-  reviews, against 0 at 76c6d91. The live workflow script, the command and the Python API wrote identical bundles.
-- 400 random datasets observed by the cutoff and 400 `prepare-validation` runs match 76c6d91 byte for byte.
+  reviews, against 0 at d7831a4. The live workflow script, the command and the Python API wrote identical bundles.
+- 400 random datasets observed by the cutoff and 400 `prepare-validation` runs match d7831a4 byte for byte.
 - `as_of` gives reviews the earlier observation time of their pull request. A review submitted in between is kept, and an
   outcome is certified only up to that earlier time.
 - The error and the model card now say "collected at least partly after" the cutoff.

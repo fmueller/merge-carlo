@@ -34,5 +34,5 @@ updated_at: "2026-12-28T06:45:20Z"
 
 ## Implementation Notes
 
-- Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `ab8fc9f`, and reproduced by the outer loop.
+- Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `9794d16`, and reproduced by the outer loop.
 - 2026-12-28T06:45:20Z: verification pass

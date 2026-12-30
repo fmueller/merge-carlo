@@ -94,7 +94,7 @@ The end-to-end check of T-089 found every saved number correct, but `report.md` 
 - Attempts per integrated increment, `direct_verification` against a queue: 2.273 against 1.279 with requested changes, 1.275
   against 1.288 without. With conflicts alone at 0.3: 1.647 against 1.0.
 - Shared pipeline draws of `trunk-each` with `small-each`: 65 of 65 under light load, 408 of 3,197 under heavy load.
-- The eight example bundles have the same 63 saved files as those of `6a44b665`. Only `report.md` and its hash in
+- The eight example bundles have the same 63 saved files as those of `c1fe63fe`. Only `report.md` and its hash in
   `manifest.json` differ, in the five examples with an integration policy.
 - Of the test gaps in the acceptance, later work had closed three: batch pairs in the merge tables, utilization without duty
   and an unused `bypass`. Each fault was put into a copy, and a test now fails for every one.

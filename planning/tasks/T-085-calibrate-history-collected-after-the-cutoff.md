@@ -67,7 +67,7 @@ afterwards, so this task covers the Python API and the live workflow script.
 
 ### Evidence (2026-12-23)
 
-- Compared with 2e766be on 150 random datasets each: `prepare-validation` output and
+- Compared with 4cc932f on 150 random datasets each: `prepare-validation` output and
   calibration of early snapshots are byte-identical.
 - On 150 random datasets, rewriting only later history left all three model files
   identical 149 times; one dataset had no usable pull request and stopped with that
@@ -77,7 +77,7 @@ afterwards, so this task covers the Python API and the live workflow script.
   Without the filter for reopened work, 39 differed.
 - Not rerun: the Helm dataset of T-048 is not available here.
 - `mise run check` passed with 876 tests in 20 s (872 before). Differential mutation
-  against 2e766be passed the floor: calibration 89.1%, features 88.6%, holdout 91.5%.
+  against 4cc932f passed the floor: calibration 89.1%, features 88.6%, holdout 91.5%.
 
 ### Review
 

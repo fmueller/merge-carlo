@@ -24,7 +24,7 @@ A scenario that sets `bypass` without `eligible_fraction` bypasses nothing. The 
 
 ## Verification Notes
 
-- Reproduced on `fc85ae8`, before T-079, with a pull-request run: a scenario with `bypass` and no `eligible_fraction` gave the same results as its baseline, and 0 of 28 merges were unreviewed.
+- Reproduced on `982f3e0`, before T-079, with a pull-request run: a scenario with `bypass` and no `eligible_fraction` gave the same results as its baseline, and 0 of 28 merges were unreviewed.
 
 ## Main code
 

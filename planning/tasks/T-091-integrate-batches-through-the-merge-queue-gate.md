@@ -83,7 +83,7 @@ The queue module from T-075, the integration model from T-078, `src/merge_carlo/
     queued runs has batches, also with the same packaging.
 - `merge_queue.started_entries` is not the denominator of a conflict rate, because it counts batches that return after they
   passed the check. No saved measure counts the checks.
-- Evidence: 20,000 random runs without the new gate give the results and draws of `20342bd`, except one with decimal seconds
+- Evidence: 20,000 random runs without the new gate give the results and draws of `1ddd2ae`, except one with decimal seconds
   and a curve over `intervening_integrations`, which now treats one saved moment as one. 18 bundles of the six older examples
   with 3 seeds differ only in a new `merge_queue: null` in `replications.jsonl` and its hash. A separate model that steps
   through every second agrees with every visit, build and batch in 17,721 of 24,000 random runs with the gate; the other

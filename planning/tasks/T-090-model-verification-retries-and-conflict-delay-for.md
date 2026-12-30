@@ -59,7 +59,7 @@ The integration model from T-078, `src/merge_carlo/configuration.py` and `report
   - Only attempts and conflict delay per integrated increment compare in pairs, because their unit is one increment.
 - Paired scenarios always share failure and conflict draws. They share a drawn conflict delay only for the same first
   conflicting increment and number, and a flake only for the same opening increment and attempt.
-- Evidence: 12,000 random runs without friction give the digest of `0635218`. 12 saved bundles over 4 examples and 3 seeds
+- Evidence: 12,000 random runs without friction give the digest of `532c654`. 12 saved bundles over 4 examples and 3 seeds
   differ from it only in added `friction` keys and rows, an empty `curve_uses` in `summary.json` and the file hashes in
   the manifest. No report, model card or resolved file changed. A model that steps through every second agrees on all
   2,520 of 3,000 random friction runs that were not truncated. It shares the readings above.

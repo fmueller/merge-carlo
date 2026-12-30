@@ -35,6 +35,6 @@ Every other kind of invalid JSON in these files gives a message such as `invalid
 
 ## Implementation Notes
 
-- Found by the independent review of T-164 on 2026-12-29 and reproduced at `103719f` with that change for all three files. The change did not touch this code.
+- Found by the independent review of T-164 on 2026-12-29 and reproduced at `64d3ac1` with that change for all three files. The change did not touch this code.
 - Not part of this task: a `summary.json` with consistent replication counts of about 4,300 digits passes the contract, and rendering then fails with the same Python message.
 - 2026-12-29T21:46:35Z: verification pass

@@ -80,7 +80,7 @@ A new module under `src/merge_carlo/simulation/`, reusing `randomness.py`, `cale
   `no_eligible_reviewer`.
 - A batch emptied while packaging held it open ends `closed` with no verification.
 - `run_fifo` is unchanged: 40,000 random runs after the extraction and 10,000 with the finished engine gave the same
-  results as `90b9291`. Two reviewers repeated this with their own scripts, including the order of random draws.
+  results as `eb53aaa`. Two reviewers repeated this with their own scripts, including the order of random draws.
 - Three second-by-second models, two of them written by reviewers, agreed with `run_integration`. They share the
   readings above, so they do not confirm those choices. For truncated runs they compare only the truncation.
 - Differential mutation score: `integration` 366/377, `engine` 884/922 with two mutants stopped before they had a

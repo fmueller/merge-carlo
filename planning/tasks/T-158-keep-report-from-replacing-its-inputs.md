@@ -33,7 +33,7 @@ T-149 made the command safe for `<bundle>/report.md` and for the user's own file
 
 ## Implementation Notes
 
-- Found by round 2 of the synthetic end-to-end QA of v0.2.0 on 2026-12-29, at commit `2f5ec19`, and reproduced by the outer loop for five bundle files and the validation file.
+- Found by round 2 of the synthetic end-to-end QA of v0.2.0 on 2026-12-29, at commit `4adc8d0`, and reproduced by the outer loop for five bundle files and the validation file.
 - `bundle_file` in `src/merge_carlo/artifacts.py` names the bundle file that a path leads to. It compares the place (directory and name), the target of a link that stands for a bundle file, and the file itself, so it also finds hard links and missing files. `report` checks the validation file first.
 - `missing/../file` does not exist until `write_report` creates `missing`, and then leads to the file. The check therefore resolves the parent of `--out` first. Before, `--out none/../link` could also replace a link.
 - A file system ignores case if the manifest is also found as `MANIFEST.JSON`. This was checked on a real one, an NTFS image mounted with `lowntfs-3g -o ignore_case`. There, `<bundle>/REPORT.md` used to replace the report without updating its hash in the manifest. Now it is treated as `report.md`.

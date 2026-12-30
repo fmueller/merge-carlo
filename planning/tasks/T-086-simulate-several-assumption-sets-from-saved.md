@@ -40,7 +40,7 @@ Let `merge-carlo simulate` run the named assumption sets of a versioned assumpti
 ## Implementation Notes
 
 - 2026-12-24T00:25:47Z: verification pass
-- Default output: `simulate` and `demo` bundles are byte-identical to 5a79724. The same holds for every bundle of 29
+- Default output: `simulate` and `demo` bundles are byte-identical to bc397a5. The same holds for every bundle of 29
   default-run variants of effort, demand, absence and bypass.
 - Shared draws: `test_assumption_sets_share_draws_and_their_order_changes_nothing` compares whole bundles.
 - Effect and provenance: `test_simulate_applies_every_assumption_and_saves_its_provenance` checks hand-calculated times.

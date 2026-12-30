@@ -25,7 +25,7 @@ updated_at: "2026-12-27T21:11:57Z"
 
 ## Verification Notes
 
-- Reproduced on `4cfbdc8` with `_default_scenarios`: a first call for a cutoff of 2026-06-16, UTC and 7 days, then one for 2026-08-01, Europe/Berlin and 14 days. The file still starts on 2026-06-17, in UTC, with 7 days.
+- Reproduced on `58c0331` with `_default_scenarios`: a first call for a cutoff of 2026-06-16, UTC and 7 days, then one for 2026-08-01, Europe/Berlin and 14 days. The file still starts on 2026-06-17, in UTC, with 7 days.
 
 ## Main code
 

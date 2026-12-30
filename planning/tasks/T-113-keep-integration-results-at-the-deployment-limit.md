@@ -55,7 +55,7 @@ When one increment needs more attempts than `max_deployment_attempts` allows, T-
     what it holds. The model version stays: no history changes, and no release had a pipeline.
 - "Truncated runs are missing" in the direction table now depends on truncated runs. It read `comparison_incomplete`, which
   the deployment limit also sets, although it leaves out no merge.
-- Evidence: 20,000 random batch runs give the results and the order of draws of `c0a972d`. In 5,694 of them that reach only
+- Evidence: 20,000 random batch runs give the results and the order of draws of `5fea6c4`. In 5,694 of them that reach only
   the deployment limit, every other value equals the same run without a pipeline, over both gates, reviews and triggers, all
   three policies, both kinds of packaging, and with and without bypass and friction. 14 bundles of the seven example scenario
   files with 2 seeds differ only in the new fields and in the pipeline section of the two deployment reports.

@@ -46,7 +46,7 @@ A pull request that closed before the analysis start, was marked ready while clo
   after the end was counted, and without an author it raised `arrivals_unplaced`, which is evidence. No arrival or other
   observed outcome changes. Work reopened inside the interval stays an arrival, as `docs/validation.md` explains.
 - Starting backlog and drafts, explained: they hold only work open at the cutoff, which the collector keeps anyway.
-- 1,200 generated datasets under both policies, compared with 4d7e84e: `calibrate` never changed. All 637 datasets
+- 1,200 generated datasets under both policies, compared with 226942d: `calibrate` never changed. All 637 datasets
   without such work gave the same files or the same error. Affected datasets gave the parent's fit with that work removed
   from the dataset, in all 458 comparable cases; `already_fitted`, arrivals, benchmark, backlog and drafts never changed.
 - With such work as the only usable work, the parent published evidence. Now the command refuses it as T-105 defined.

@@ -48,14 +48,14 @@ updated_at: "2026-12-26T01:49:11Z"
   `observed_at` of its pull request to reach the horizon end.
 - A merge dated after the row's `observed_at` counts as a merge, but its horizon outcome stays undefined if the horizon
   ends after `observed_at`. Certifying only such positives would favor merged work.
-- Reproduced at c32f8cb: `test_a_slow_list_certifies_nothing_after_the_request_of_its_page` certified a merged pull request
+- Reproduced at c3a8801: `test_a_slow_list_certifies_nothing_after_the_request_of_its_page` certified a merged pull request
   as unmerged and counted a week with a missing arrival.
-- 1,500 synthetic repositories that change during a slow collection, compared with what really happened: c32f8cb certified
+- 1,500 synthetic repositories that change during a slow collection, compared with what really happened: c3a8801 certified
   120 wrong merge outcomes, 64 wrong weeks and 187 wrong views at the validation end; now none. Reviews were never wrong.
 - 400 random datasets without `fetched_at`: all 2,400 results of `inspect`, `calibrate` at three cutoffs,
-  `prepare-validation` and `historical` are byte-identical to c32f8cb, including errors.
+  `prepare-validation` and `historical` are byte-identical to c3a8801, including errors.
 - 120 collections with shuffled pages and a fixed clock had one content hash.
-- Differential mutation against c32f8cb, all 3,609 mutants: cohort 90.5%, features 91.2%, github 84.5%, inspection 83.8%,
+- Differential mutation against c3a8801, all 3,609 mutants: cohort 90.5%, features 91.2%, github 84.5%, inspection 83.8%,
   store 84.6%. In the new code only equivalent mutants and the check for equally long lists survived.
 - Review (high tier, one reviewer without nested agents): nothing blocking. Fixed: an exception for a row with only
   `fetched_at`, the date of the size snapshot, and three inexact sentences. `comment-hygiene` was skipped because

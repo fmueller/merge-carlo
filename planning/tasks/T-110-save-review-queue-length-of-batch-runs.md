@@ -55,7 +55,7 @@ The same section asks for completed reviews with requested changes or findings. 
     there would drop exactly the runs without reviews from the summary.
   - None of the four has a paired delta, also between runs with the same packaging, like the other counts of batches.
   - The report lists only scenarios whose settings allow a blocking review.
-- Evidence: 20,000 random batch runs and 20,000 pull-request runs give the results and the order of draws of `4b670bd`. The
+- Evidence: 20,000 random batch runs and 20,000 pull-request runs give the results and the order of draws of `634e641`. The
   measures match a separate count at every event in the 7,645 runs that have them, and the pull-request run in 5,292 matching
   runs. 14 bundles of the seven example scenario files with 2 seeds differ only in the new rows, keys and report table.
 - In `examples/review-policies.yaml`, `review-first` now has a value where the count of requested changes was missing.

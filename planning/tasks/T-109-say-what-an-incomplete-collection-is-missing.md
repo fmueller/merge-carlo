@@ -54,7 +54,7 @@ On 2026-12-25 the maintainer decided that an unsupported state or review ID in a
 - The pull request number is shown beside the ID, because GitHub's pages show only the number. Both come from the store.
 - The count is printed only when it is above zero, and not when `calibrate` or `prepare-validation` fail. `inspection.json`
   always holds it. The artifacts of `calibrate` and `prepare-validation` do not.
-- 80 random datasets collected at 60800d2, 60 of them incomplete, and the same ones without the fields that v0.1.1 lacked:
+- 80 random datasets collected at e9fc19e, 60 of them incomplete, and the same ones without the fields that v0.1.1 lacked:
   hash, `inspect`, `historical`, `calibrate` at three cutoffs and `prepare-validation` at two are identical in both
   versions, apart from the added `inspect` fields, the count line and the pointer to `inspect`. 40 new collections without
   rejected records or unknown dismissals are identical too.
@@ -64,7 +64,7 @@ On 2026-12-25 the maintainer decided that an unsupported state or review ID in a
   repeat "the same command", a leaked token hidden by an unreadable record, and a wait hidden by a failed connection. Kept:
   `invalid_payload` ranks above the waits, because a retry may not fix it. `comment-hygiene` was skipped because
   `uncomment` is not installed.
-- Differential mutation against 60800d2, all 4,407 mutants in 34 minutes: cli 81.6%, features 91.7%, holdout 91.4%,
+- Differential mutation against e9fc19e, all 4,407 mutants in 34 minutes: cli 81.6%, features 91.7%, holdout 91.4%,
   inspection 84.5%, store 85.0%. After the review fixes, on the final code: cohort 91.4%, completeness 95.2%. CLI commands are
   decorated and get no mutants.
 - 2026-12-26T04:10:04Z: verification pass

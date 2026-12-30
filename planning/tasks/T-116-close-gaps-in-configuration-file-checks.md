@@ -35,12 +35,12 @@ The end-to-end check of T-098 found no lost or changed value in accepted files. 
 
 ## Verification Notes
 
-- A 547 KB scenario file has one window name of 500,000 characters and 990 calendars that share it through `windows: *w`. It loads, writes a `resolved-scenarios.json` of 495 MB and peaks at 1,015 MiB. With six scenarios that reuse the calendars, it ended in a `MemoryError` traceback under a limit of 2.6 GB. With a name of 5 characters it needs 93 MiB. `75528b4` behaves the same.
+- A 547 KB scenario file has one window name of 500,000 characters and 990 calendars that share it through `windows: *w`. It loads, writes a `resolved-scenarios.json` of 495 MB and peaks at 1,015 MiB. With six scenarios that reuse the calendars, it ended in a `MemoryError` traceback under a limit of 2.6 GB. With a name of 5 characters it needs 93 MiB. `998a4e5` behaves the same.
 - On the check's machine, a 960 to 990 KB file without aliases took 13 to 14 s and up to 636 MiB, another of 975 KB took 19 s, and 20 pull requests at the bound took 53 s through review visits. The docs say 9 s, 328 MiB and 19 s.
 - After the change, the 547 KB file is refused in 0.3 s with 60 MiB. The largest files below the limit saved a `resolved-scenarios.json` of 53 MB and needed 465 MiB. A 982 KB file without aliases still loads in 11 to 13 s.
 - A file that reused long names in `comparisons` wrote a `paired-deltas.jsonl` of 2.7 GB, because each replication repeats them. With the limit of 1,000 characters, long names double that file, and before it was seven times as large.
 - Random files with merges give the same values and key order as PyYAML 6.0.3 with its own loader, or are refused as point 4 of "When a file version changes" says. The result is the same with PyYAML 6.0.3 and 6.0.4.
-- Every file that the shipped examples write is byte-identical to the one from `73c2b78`.
+- Every file that the shipped examples write is byte-identical to the one from `355e75b`.
 
 ## Main code
 

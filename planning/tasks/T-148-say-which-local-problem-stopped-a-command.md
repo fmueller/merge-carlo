@@ -37,7 +37,7 @@ Some refusals do not say what to correct:
 
 ## Implementation Notes
 
-- Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `ab8fc9f`, and reproduced by the outer loop.
+- Found by round 1 of the synthetic end-to-end QA of v0.2.0 on 2026-12-28, at commit `9794d16`, and reproduced by the outer loop.
 - SQLite reports a full disk as `sqlite3.OperationalError`, which the store turned into a plain `StoreError`. It now tells local storage failures apart by SQLite's result code.
 - `collect` exits 3 instead of 2 for local storage failures of the dataset, for a workspace directory that it cannot create, and for an invalid repository ID from GitHub. `docs/cohort-collection.md` keeps 2 for invalid input, and other local file errors already exited 3.
 - T-153 covers the files that a first run leaves if it stops before it stored anything. T-154 covers damaged datasets that end in a traceback.

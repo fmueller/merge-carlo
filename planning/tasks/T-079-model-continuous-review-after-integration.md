@@ -56,7 +56,7 @@ The integration model from T-078 and the review-capacity code in `src/merge_carl
 - `waiting_items_*` counts integrated batches whose review has not started. T-110 needs another name for the batches
   that wait for a blocking review.
 - In a batch trace, `bypass_eligible` is the operator's label. The drawn eligibility is not saved.
-- 80,000 runs of varied workloads gave the results and the order of draws of `fc85ae8`. Saved bundles over 12 seeds and
+- 80,000 runs of varied workloads gave the results and the order of draws of `982f3e0`. Saved bundles over 12 seeds and
   four kinds of run differed only in added keys and rows, and in two report sentences about batches.
 - Differential mutation: `integration` 686 of 696 killed. Its ten survivors are message text, default seeds and changes
   without an observable effect. `engine`, `metrics` and `packaging` have no survivor in new code that a test could see.

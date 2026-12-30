@@ -67,7 +67,7 @@ The integration model from T-078 plus a new pipeline module. Triggers, durations
 - `WeeklySchedule` in `calendars.py` holds the daylight-saving rules that duty calendars and declared times share.
 - Existing behavior, not changed: a local time such as `"10:00:00,5"` is accepted although the exported schema rejects
   it, and decimals after the sixth are dropped. This applies to duty windows and now to `calendar.times`.
-- Evidence: 12,000 random engine runs before the last fixes and 6,000 after them give the digest of `e95121a`, also with
+- Evidence: 12,000 random engine runs before the last fixes and 6,000 after them give the digest of `7492e3d`, also with
   a pipeline. 16 saved bundles over 4 seeds and 4 examples differ from it only in added `pipeline` keys and rows, and
   no report changed. 68 runs that got a pipeline kept every other saved value.
 - A model that steps through every second agrees on 25,000 random pipelines. A reviewer wrote a simulator from the
