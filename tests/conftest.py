@@ -18,6 +18,10 @@ settings.register_profile("default", settings.get_profile("default"), deadline=N
 for _name in ("GITHUB_TOKEN", "GH_TOKEN"):
     os.environ.pop(_name, None)
 
+# In a second worktree, git gives its hooks a GIT_DIR. With it, the repositories that tests build would be the real one.
+for _name in [name for name in os.environ if name.startswith("GIT_")]:
+    del os.environ[_name]
+
 _LOOKUPS = {"socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo"}
 _blocked: list[str] = []
 

@@ -1,4 +1,4 @@
-"""The network guard of tests/conftest.py, exercised in a pytest run of its own."""
+"""The guards of tests/conftest.py, exercised in a pytest run of its own."""
 
 import os
 import re
@@ -22,7 +22,8 @@ from contextlib import suppress
 import pytest
 
 ADDRESS = ("127.0.0.1", 9)
-TOKENS_AT_IMPORT = {"GITHUB_TOKEN", "GH_TOKEN"} & os.environ.keys()
+HIDDEN = {"GITHUB_TOKEN", "GH_TOKEN", "GIT_DIR", "GIT_INDEX_FILE"}
+SEEN_AT_IMPORT = HIDDEN & os.environ.keys()
 
 
 def connect():
@@ -96,20 +97,21 @@ def test_allowed_unix_socket(tmp_path, monkeypatch):
         assert right.recv(1) == b"x"
 
 
-def test_allowed_without_a_token():
-    assert not TOKENS_AT_IMPORT
-    assert not {"GITHUB_TOKEN", "GH_TOKEN"} & os.environ.keys()
+def test_allowed_without_a_token_or_the_real_repository():
+    assert not SEEN_AT_IMPORT
+    assert not HIDDEN & os.environ.keys()
 """
 
 
-def test_guard_blocks_the_network_and_hides_real_tokens(tmp_path: Path) -> None:
+def test_guard_blocks_the_network_and_hides_real_tokens_and_the_real_repository(tmp_path: Path) -> None:
     shutil.copy(Path(__file__).parents[1] / "conftest.py", tmp_path)
     (tmp_path / "suite_test.py").write_text(_SUITE, encoding="utf-8")
 
+    hidden = {"GITHUB_TOKEN": "real-token", "GH_TOKEN": "real-token", "GIT_DIR": "real.git", "GIT_INDEX_FILE": "index"}
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-rA", "--tb=no", "--color=no", "-p", "no:cacheprovider", "suite_test.py"],
         cwd=tmp_path,
-        env={**os.environ, "GITHUB_TOKEN": "real-token", "GH_TOKEN": "real-token", "COLUMNS": "200"},
+        env={**os.environ, **hidden, "COLUMNS": "200"},
         capture_output=True,
         text=True,
         timeout=60,

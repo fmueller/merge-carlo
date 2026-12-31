@@ -11,6 +11,11 @@ fail() {
   exit 1
 }
 
+# In a second worktree, git gives its hooks a GIT_DIR. With it, every git command
+# below would change the real repository instead of the fixture.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
 # The fixture repository is built without hooks, which is exactly the history a
 # `--no-verify` commit or a rebase produces.
 repo="$tmp_dir/repo"
