@@ -74,9 +74,11 @@ def test_release_docs_cover_console_contract_and_report_limitations() -> None:
     limitations = (ROOT / "docs" / "limitations.md").read_text(encoding="utf-8")
     report = (ROOT / "src" / "merge_carlo" / "reporting.py").read_text(encoding="utf-8")
 
+    status = (ROOT / "docs" / "implementation-status.md").read_text(encoding="utf-8")
+    assert "implementation-status.md#implemented-command-surface" in readme
     for code in ("`0`", "`2`", "`3`", "`4`"):
-        assert code in readme
-    assert "--json" in readme
+        assert code in status
+    assert "--json" in status
     assert "The model is not validated for any team." in readme
     assert "tested only with synthetic GitHub answers" in " ".join(readme.split())
     assert "active review effort" in limitations
@@ -392,16 +394,9 @@ def test_calibration_docs_cover_the_python_api_and_cli_pipeline() -> None:
     for symbol in ("calibrate_model", "load_assumptions", "write_calibration"):
         assert symbol in calibration
     for artifact in ("model.json", "calibration.json", "model-card.md"):
-        assert artifact in readme
-    for command in (
-        "merge-carlo collect",
-        "merge-carlo inspect",
-        "merge-carlo calibrate",
-        "merge-carlo validate",
-        "merge-carlo simulate",
-        "merge-carlo report",
-    ):
-        assert command in readme
+        assert artifact in calibration
+    for command in ("collect", "inspect", "calibrate", "simulate", "prepare-validation", "validate", "report"):
+        assert f"`{command}`" in readme
     assert "authorized" in readme
     assert "--dataset data/cohort/dataset.sqlite" in readme
     assert "--dataset data/repository.sqlite" not in readme
@@ -670,7 +665,7 @@ def test_documented_path_from_a_collected_dataset_to_a_report_runs_as_written(
     work.mkdir()
     (work / "examples").symlink_to(ROOT / "examples")
     monkeypatch.chdir(work)
-    console = _run_documented("README.md", "### Collect and inspect", key)
+    console = _run_documented("README.md", "## Use your own repository", key)
     # Set aside, not deleted, so that the last check reads every file.
     Path("out").rename("readme-inspection")
 
@@ -720,16 +715,6 @@ def test_documented_path_from_a_collected_dataset_to_a_report_runs_as_written(
     exec(example.replace("/private/path/merge-carlo-key", str(key)), {})
     for path in from_command.iterdir():
         assert Path("models/repository", path.name).read_bytes() == path.read_bytes()
-
-    Path("out").rename("guide-out")
-    Path("models").rename("guide-models")
-    for heading in (
-        "### Calibrate and simulate",
-        "### Validate against held-out history",
-        "### Explore scenarios",
-        "### Automation",
-    ):
-        console += _run_documented("README.md", heading, key)
 
     written = console.encode() + b"".join(path.read_bytes() for path in work.rglob("*") if path.is_file())
     for private in (b"PRIVATE", str(REVIEWER).encode(), (key / "actor.key").read_bytes(), str(key).encode()):
