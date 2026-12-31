@@ -16,6 +16,10 @@ These steps start from a dataset that [`collect`](cohort-collection.md) wrote to
 `inspect` works without the key; finding pseudonyms, `calibrate` and
 `prepare-validation` need it. Of these commands, only `collect` contacts GitHub.
 
+**With an installed merge-carlo, no checkout is needed.** Leave out `uv run` before `merge-carlo`, and download
+[`examples/scenarios.yaml`](../examples/scenarios.yaml) instead of copying it. The one command that starts
+Python is [explained below](#human-reviewers).
+
 The dates fit a collection from 2026-04-01 to 2026-09-01, as in the README. Choose a
 `--cutoff` inside your own analysis interval, with at least one complete week from
 Monday to Sunday between the analysis start and the cutoff. Weeks that ended after the
@@ -155,6 +159,9 @@ key = WorkspaceKey(pathlib.Path(sys.argv[1]))
 print(json.dumps(sorted(key.actor(int(account)) for account in sys.argv[2:])))' \
   /private/path/merge-carlo-key 9000000001 > configs/human-reviewers.json
 ```
+
+Outside a checkout, start this command with `uv run --no-project --with merge-carlo==0.2.0 python -c`
+instead of `uv run python -c`. uv may then download the package first.
 
 The command works offline and writes only pseudonyms. **Pseudonyms are not anonymous.**
 Pull-request numbers and review times can be matched with GitHub, and anyone with the key

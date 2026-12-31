@@ -2,6 +2,10 @@
 
 ## Current candidate and authorization boundary
 
+**Version `0.2.0` is prepared but not published.** Its package version, README and
+[release notes](release-notes-v0.2.0.md) are ready. Before you tag it, make the
+[changes of the release day](#changes-of-the-release-day).
+
 Version `0.1.1` is the first PyPI release, published and verified on 2026-10-31
 under T-067. Its TestPyPI rehearsal, PyPI distribution checks, clean installation,
 offline demo and actual package-page rendering passed. The v0.1.0 GitHub release
@@ -10,15 +14,15 @@ was cancelled before upload and T-064 is superseded. Do not rewrite that tag
 or reuse its immutable distribution filenames. Neither release has evidence from an
 authorized live GitHub dataset, a real team or real-data validation.
 See [implementation status](implementation-status.md) for the evidence, including that for
-the unreleased v0.2.0.
+v0.2.0.
 
 Trusted publishers and protected environments are configured for both indexes.
 Each future candidate still needs its own TestPyPI and PyPI checks.
 Preparation alone never authorizes creating tags or releases, dispatching
 publishers, or changing shared environments. Each environment approval remains
 a maintainer action. Keep changes under Unreleased during preparation and
-record index-install evidence only after it succeeds. The procedure below uses
-v0.1.1 as the completed example; do not dispatch it again or reuse its files.
+record index-install evidence only after it succeeds. The procedure below is
+written for v0.2.0.
 
 The release uses two top-level GitHub Actions workflows:
 
@@ -66,8 +70,8 @@ uv run twine check "$dist_dir"/*
 Review README and affected public documentation as part of independent candidate
 review. Check the packaged long description, clean-install and first-run
 commands, CLI options, links/images outside GitHub, status accuracy, and
-synthetic/live-integration caveats. The README marks what is unreleased and links to the tag of the
-published version, so both change with each release. Inspect the rendered description locally
+synthetic/live-integration caveats. The README names one version and links to its tag, so both
+change with each release. Inspect the rendered description locally
 and again on TestPyPI before publishing to PyPI. A metadata check alone does
 not verify readable output or working resource links.
 
@@ -82,14 +86,14 @@ the index checks succeed. If publication slips to another date, reconcile the
 changelog and candidate before proceeding; do not rewrite a published tag.
 Both publish workflows require the release tag to point at current `origin/main`;
 do not advance main between rehearsal and publication. With explicit release
-authorization, create and push `v0.1.1` at that reviewed commit. Do not create a
+authorization, create and push `v0.2.0` at that reviewed commit. Do not create a
 published GitHub release yet: that event starts the PyPI workflow.
 
 Once the tag exists and the trusted TestPyPI publisher is configured, dispatch
 and watch the test-index workflow under the same publication authorization:
 
 ```bash
-gh workflow run test-index.yml --repo fmueller/merge-carlo -f tag=v0.1.1
+gh workflow run test-index.yml --repo fmueller/merge-carlo -f tag=v0.2.0
 gh run list --repo fmueller/merge-carlo --workflow test-index.yml --limit 1
 gh run watch <run-id> --repo fmueller/merge-carlo --exit-status
 python -m pip index versions merge-carlo --index-url https://test.pypi.org/simple
@@ -102,12 +106,11 @@ succeeds should a maintainer create the published GitHub release using the
 existing tag. The release body needs the two lines described in
 [Evidence lines in the release notes](#evidence-lines-in-the-release-notes).
 Use the release wording finalized before tagging, without upgrading the model
-evidence claims. The v0.1.1 notes in this example predate the rule and would not
-pass it now:
+evidence claims:
 
 ```bash
-gh release create v0.1.1 --repo fmueller/merge-carlo --verify-tag \
-  --title "v0.1.1" --notes-file docs/release-notes-v0.1.1.md
+gh release create v0.2.0 --repo fmueller/merge-carlo --verify-tag \
+  --title "v0.2.0" --notes-file docs/release-notes-v0.2.0.md
 ```
 
 `release.yml` then requires the release tag to match the package version, point
@@ -115,11 +118,25 @@ at the current `main` commit, be stable rather than a prerelease, and contain
 both evidence lines before PyPI trusted publishing can start.
 
 After the PyPI workflow succeeds, verify both published distributions and their
-metadata, install `merge-carlo==0.1.1` from PyPI in a clean environment, and run
+metadata, install `merge-carlo==0.2.0` from PyPI in a clean environment, and run
 `merge-carlo --version`, `merge-carlo --help`, and the documented offline demo.
 Record the release/tag target, workflow runs, index URLs, and installation/demo
-outcomes in T-067. Only then describe the package install instructions as
+outcomes in a task for the publication. Only then describe the package install instructions as
 verified and confirm that the dated changelog's release/tag links resolve.
+
+## Changes of the release day
+
+Land these together on `main`, and tag that commit:
+
+1. In `CHANGELOG.md`, put `## [0.2.0] - YYYY-MM-DD` with the date of publication below an empty
+   `## [Unreleased]`. At the end of the file, let `[Unreleased]` compare `v0.2.0...HEAD` and add
+   `[0.2.0]` with the link to its GitHub release.
+2. In `README.md`, delete the note that 0.2.0 is not on PyPI yet.
+3. On this page, delete the paragraph that 0.2.0 is not published.
+4. In `tests/unit/release_test.py`, update `test_initial_release_changelog_retains_evidence_limits` to the
+   new heading and links.
+
+If other commits reached `main` in the meantime, check whether the changelog and the README are still right.
 
 ## Evidence lines in the release notes
 

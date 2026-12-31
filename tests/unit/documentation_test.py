@@ -3,6 +3,7 @@ import re
 import shlex
 import subprocess
 import textwrap
+import tomllib
 from collections.abc import Sequence
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
@@ -76,7 +77,8 @@ def test_release_docs_cover_console_contract_and_report_limitations() -> None:
     for code in ("`0`", "`2`", "`3`", "`4`"):
         assert code in readme
     assert "--json" in readme
-    assert "Authorized live GitHub integration has not been completed" in readme
+    assert "The model is not validated for any team." in readme
+    assert "tested only with synthetic GitHub answers" in " ".join(readme.split())
     assert "active review effort" in limitations
     assert "defect_escape_rate: null" in report
     assert "Historical fit is not causal validation" in report
@@ -401,10 +403,9 @@ def test_calibration_docs_cover_the_python_api_and_cli_pipeline() -> None:
     ):
         assert command in readme
     assert "authorized" in readme
-    assert "Authorized live GitHub integration has not been completed" in readme
     assert "--dataset data/cohort/dataset.sqlite" in readme
     assert "--dataset data/repository.sqlite" not in readme
-    assert "https://github.com/fmueller/merge-carlo/blob/v0.1.1/docs/calibration.md" in readme
+    assert "https://github.com/fmueller/merge-carlo/blob/v0.2.0/docs/calibration.md" in readme
     assert "```python" not in readme
 
 
@@ -414,7 +415,8 @@ def test_readme_resources_resolve_outside_the_repository() -> None:
     targets = re.findall(r"\]\(([^)]+)\)", readme) + re.findall(r'<img[^>]+src="([^"]+)"', readme)
     assert targets
     assert all(target.startswith(("https://", "#")) for target in targets)
-    assert "uv tool install merge-carlo==0.1.1" in readme
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert f"uv tool install merge-carlo=={version}" in readme
     assert "merge-carlo demo --out out/demo --seed 42 --replications 200" in readme
     assert "pending publication verification" not in readme
     assert "--until" not in readme
@@ -720,7 +722,13 @@ def test_documented_path_from_a_collected_dataset_to_a_report_runs_as_written(
         assert Path("models/repository", path.name).read_bytes() == path.read_bytes()
 
     Path("out").rename("guide-out")
-    for heading in ("### Calibrate, validate, and compare", "### Unreleased version 0.2.0", "### Automation"):
+    Path("models").rename("guide-models")
+    for heading in (
+        "### Calibrate and simulate",
+        "### Validate against held-out history",
+        "### Explore scenarios",
+        "### Automation",
+    ):
         console += _run_documented("README.md", heading, key)
 
     written = console.encode() + b"".join(path.read_bytes() for path in work.rglob("*") if path.is_file())

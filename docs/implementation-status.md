@@ -1,14 +1,12 @@
 # Implementation status
 
 This page says what is implemented, what was verified, what is limited or unsupported, and what
-remains, for the released version 0.1.1 and for v0.2.0, which is **not released**. “Implemented” does
-not imply that a model is validated for a real workflow or that a release is ready to publish.
+remains, for versions 0.1.1 and 0.2.0. [PyPI](https://pypi.org/project/merge-carlo/#history) lists the
+versions that are published. “Implemented” does not imply that a model is validated for a real workflow or that a release is ready to publish.
 
-Last updated: 2026-12-28.
+Last updated: 2026-12-31.
 
-## v0.2.0, not released
-
-Everything here needs a [checkout](../CONTRIBUTING.md#setup). `merge-carlo --version` still prints 0.1.1 there.
+## v0.2.0
 
 | Scope of the [spec](../specs/v0.2.0.md) | Status |
 | --- | --- |
@@ -53,7 +51,7 @@ Stable process exit codes are:
 
 ## Verification evidence
 
-This section is about the published versions. For v0.2.0, the acceptance points and their evidence are
+This section is about versions 0.1.0 and 0.1.1. For v0.2.0, the acceptance points and their evidence are
 in the notes of [T-092](../planning/tasks/T-092-align-public-documentation-with-v0-2-0.md).
 
 The v0.1.0 [TestPyPI rehearsal](https://github.com/fmueller/merge-carlo/actions/runs/41189333111)
@@ -137,11 +135,11 @@ counts (T-037).
 
 ## Limited or unverified
 
-- **Authorized live GitHub integration has not been completed.** Bounded
+- **Authorized live GitHub integration has not been completed for versions 0.1.0 and 0.1.1.** Bounded
   anonymous probes exercised five public repositories and found the expected
   incomplete-collection safeguards plus one calibration-to-simulation contract
   defect, fixed before T-063. No authorized dataset was
-  collected as evidence for the published releases.
+  collected as evidence for versions 0.1.0 and 0.1.1.
 - **v0.2.0 is not validated.** On 2026-12-23, T-048 collected the public repository `helm/helm` with a
   token, using a development version, and completed one held-out validation, which [failed four of five
   gates](research/merge-carlo-helm-findings.md#second-exercise-with-prepare-validation). Later changes to
@@ -169,7 +167,7 @@ counts (T-037).
   timezone and SQLite URI gaps were addressed by completed T-043; that old
   survivor table is not a current defect inventory.
 - The weekly mutation run is split into ten parallel jobs, because the v0.2.0 code
-  is not expected to finish in one (T-117). The three hosted runs so far took 38 to
+  is not expected to finish in one (T-117). The four hosted runs up to 2026-12-29 took 38 to
   117 minutes per job, and every module was above the floor; see the
   [mutation policy](mutation-policy.md#weekly-run-in-ten-parts-t-117).
 

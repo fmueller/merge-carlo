@@ -34,7 +34,7 @@ these](cohort-collection.md#verification-status).
 **No held-out validation has passed.** The one run with the current preparation, on the public repository
 `helm/helm`, failed four of five gates. The model is therefore not validated for Helm or for any team;
 the [case study](research/merge-carlo-helm-findings.md) has the numbers. No private repository or real
-team has been collected or calibrated, and the released version 0.1.1 claims no live run at all; see
+team has been collected or calibrated, and version 0.1.1 claims no live run at all; see
 [implementation status](implementation-status.md#limited-or-unverified). The release mutation gate result is recorded in the mutation policy;
 a passing floor is test-efficacy evidence for discovered functions only, not a
 release readiness or model validity claim. Mutation scores cover only the
