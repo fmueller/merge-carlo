@@ -7,11 +7,13 @@
 [![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue)](https://github.com/fmueller/merge-carlo/blob/v0.2.0/pyproject.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/fmueller/merge-carlo/blob/v0.2.0/LICENSE)
 
-**What happens to your code reviews when AI tools open many more pull requests?**
+**What happens to your software delivery when AI writes more of the code?**
 
-merge-carlo simulates your review process, so you can compare options before you change anything: more
-review time, an absent reviewer, a merge queue, smaller batches, or review after merging. It runs on your
-machine, only reads from GitHub, and calls no LLM.
+merge-carlo simulates the way from a finished change to production: checks, code review, merging and
+deployment. See where work piles up, and compare options before you change anything: more review time, a
+merge queue, smaller batches, or review after merging.
+
+It runs on your machine, only reads from GitHub, and calls no LLM.
 
 ## Try it
 
@@ -29,7 +31,8 @@ Without uv, run `python -m pip install merge-carlo==0.2.0` in a virtual environm
 
 ## What it can and cannot tell you
 
-A result says what follows **if your assumptions hold**. It is not a forecast.
+A result says what follows **if your assumptions hold**. It is not a forecast. Planning and coding are not
+simulated, so it cannot say whether AI makes writing code faster.
 
 - **The model is not validated for any team.** The latest test against real history, on `helm/helm`,
   [failed four of five checks](https://github.com/fmueller/merge-carlo/blob/v0.2.0/docs/research/merge-carlo-helm-findings.md#second-exercise-with-prepare-validation).
@@ -45,7 +48,7 @@ you act on a result.
 
 | Command | What it does |
 | --- | --- |
-| `collect` | Reads the review history of one repository from GitHub |
+| `collect` | Reads the pull-request history of one repository from GitHub |
 | `inspect` | Shows what the data covers and what is missing |
 | `calibrate` | Builds a model from the data and your assumptions |
 | `simulate` | Runs your scenarios and writes a report |

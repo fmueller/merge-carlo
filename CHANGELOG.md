@@ -101,6 +101,8 @@ Notable user-facing changes are recorded here using
 
 ### Changed
 
+- merge-carlo now describes itself as a simulator for software delivery, from a finished change to
+  production, because it covers more than review. Planning and coding are still not simulated.
 - `simulate` refuses a run before it starts when its saved summary could become too large to read.
   A baseline and 1,000 scenarios still fit with one assumption set, 10-character names and 1,000
   replications. Several sets or longer names lower that number, and memory or the limit on

@@ -49,11 +49,16 @@ replication count even though rows stream.
 
 ## What the model is
 
-The simulated system begins when a pull request is **ready for review** and ends
-at merge, close-without-merge, or the observation horizon. Initial task
-discovery and coding are outside the boundary. merge-carlo therefore tests the
-review-system consequences of an assumed pull-request workload. It does not
-estimate coding-time savings or the number of valuable tasks a team completes.
+The simulated system begins when a change is **ready for review**. A pull request
+ends at merge, close-without-merge, or the observation horizon. In a scenario with
+an [integration policy](configuration.md#compare-integration-policies), review can also
+come after integration, and with a
+[deployment pipeline](configuration.md#add-a-deployment-pipeline) the work is followed to
+production. Task discovery and coding are outside the boundary, and so is what
+happens in production. merge-carlo therefore tests what an assumed workload
+means for review and delivery. It is not a simulator of the whole software
+development life cycle. It does not estimate coding-time savings or the number
+of valuable tasks a team completes.
 
 ## Identifiability
 

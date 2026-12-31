@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="t">
-  <title id="t">merge-carlo — offline-first simulation of pull-request review workflows</title>
+  <title id="t">merge-carlo — offline-first simulation of software delivery, from review to production</title>
   <rect width="1280" height="640" fill="#14161C"/>
 
   <g transform="translate(96 150) scale(5)">
@@ -27,7 +27,7 @@
     <text x="480" y="232" fill="#9E8BFF" font-size="22" font-weight="600" letter-spacing="3.4">OFFLINE-FIRST &#183; READ-ONLY &#183; NO LLM CALLS</text>
     <text x="480" y="326" fill="#F1EEF9" font-size="92" font-weight="700" letter-spacing="-2">merge-carlo</text>
     <text x="480" y="386" fill="#A9A4BE" font-size="32" font-weight="400">Discrete-event Monte Carlo simulation of</text>
-    <text x="480" y="430" fill="#A9A4BE" font-size="32" font-weight="400">pull-request review workflows.</text>
+    <text x="480" y="430" fill="#A9A4BE" font-size="32" font-weight="400">software delivery, from review to production.</text>
     <text x="480" y="508" fill="#6E6A84" font-size="24" font-weight="400">github.com/fmueller/merge-carlo</text>
   </g>
 </svg>

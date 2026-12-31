@@ -1,7 +1,7 @@
 [project]
 name = "merge-carlo"
 version = "0.2.0"
-description = "Offline scenario explorer for human and AI pull-request review workflows"
+description = "Monte Carlo simulator for software delivery with human and AI changes, from review to production"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "Apache-2.0"
@@ -15,6 +15,7 @@ keywords = [
     "monte-carlo",
     "pull-requests",
     "simulation",
+    "software-delivery",
 ]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",

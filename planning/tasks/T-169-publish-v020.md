@@ -32,3 +32,5 @@ authorized the release on 2026-12-31 and approves both uploads in GitHub.
 - Before the tag, the maintainer had the dependency updates #58, #59 and #60 merged.
 - The maintainer asked for a shorter README before the release. The first test upload (run 53028261088, on `73a0f11`) was
   cancelled before its approval, so no index received a file. The tag `v0.2.0` then moved to the commit with the new README.
+- The maintainer then chose to describe merge-carlo as a simulator for software delivery, not only for review. The second test
+  upload (run 53029301993, on `0882256`) was cancelled before its approval too, and the tag moves again.

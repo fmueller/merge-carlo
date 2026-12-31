@@ -4,8 +4,10 @@ Guidance for coding agents working in the merge-carlo repository.
 
 ## Scope and intent
 
-- merge-carlo is a local, read-only, offline-first simulator of pull-request
-  review workflows. It makes no LLM calls and takes no GitHub write action.
+- merge-carlo is a local, read-only, offline-first simulator of software
+  delivery, from a change that is ready for review to production. Planning and
+  coding are not simulated. It makes no LLM calls and takes no GitHub write
+  action.
 - The active spec (named in `planning/STATE.md`) is the scope boundary. Work
   outside it needs a spec change first, not a larger diff.
 - Keep changes small and cohesive. Do not scaffold roadmap architecture without

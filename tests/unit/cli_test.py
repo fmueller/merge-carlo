@@ -49,7 +49,7 @@ def test_help_describes_the_tool(runner: CliRunner) -> None:
     text = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
 
     assert result.exit_code == 0
-    assert "review capacity" in text
+    assert "from review to production" in text
     assert "--json" in text
 
 

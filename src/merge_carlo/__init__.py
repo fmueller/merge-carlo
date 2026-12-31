@@ -1,4 +1,4 @@
-"""merge-carlo: an offline scenario explorer for pull-request review workflows."""
+"""merge-carlo: an offline simulator for software delivery, from review to production."""
 
 from importlib.metadata import PackageNotFoundError, version
 

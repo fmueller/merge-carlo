@@ -1,7 +1,8 @@
 # merge-carlo v0.2.0
 
-This version simulates more of the way from an open pull request to production, and does the whole path
-from a collected dataset to a report on the command line.
+merge-carlo is now a simulator for software delivery, not only for code review. It follows a change from the
+moment it is ready until it reaches production: checks, review, merging and deployment. Planning and coding
+are not simulated. The whole path from a collected dataset to a report now works on the command line.
 
 ## What is new
 

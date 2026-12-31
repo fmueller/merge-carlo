@@ -90,7 +90,7 @@ class JsonTyperGroup(typer.core.TyperGroup):
 app = typer.Typer(
     name="merge-carlo",
     cls=JsonTyperGroup,
-    help="Explore how AI pull-request demand interacts with human review capacity.",
+    help="Simulate how human and AI changes get from review to production.",
     no_args_is_help=True,
 )
 
@@ -154,7 +154,7 @@ def main(
         typer.Option("--json", is_eager=True, help="Write one JSON object per console message."),
     ] = False,
 ) -> None:
-    """merge-carlo simulates pull-request review workflows offline."""
+    """merge-carlo simulates how human and AI changes get from review to production, offline."""
 
 
 @app.command()
