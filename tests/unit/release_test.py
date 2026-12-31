@@ -82,10 +82,12 @@ def test_initial_release_changelog_retains_evidence_limits() -> None:
 
     assert re.findall(r"^## .*", changelog, re.MULTILINE) == [
         "## [Unreleased]",
+        "## [0.2.0] - 2026-12-31",
         "## [0.1.1] - 2026-10-31",
         "## [0.1.0] - 2026-10-31",
     ]
-    assert "[Unreleased]: https://github.com/fmueller/merge-carlo/compare/v0.1.1...HEAD" in changelog
+    assert "[Unreleased]: https://github.com/fmueller/merge-carlo/compare/v0.2.0...HEAD" in changelog
+    assert "[0.2.0]: https://github.com/fmueller/merge-carlo/releases/tag/v0.2.0" in changelog
     assert "[0.1.1]: https://github.com/fmueller/merge-carlo/releases/tag/v0.1.1" in changelog
     assert "[0.1.0]: https://github.com/fmueller/merge-carlo/releases/tag/v0.1.0" in changelog
     assert "Live GitHub integration has not been run." in changelog

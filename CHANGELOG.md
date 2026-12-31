@@ -6,6 +6,8 @@ Notable user-facing changes are recorded here using
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
 ### Added
 
 - Test how much a result depends on its assumptions: `simulate --assumptions` runs every named
@@ -376,6 +378,7 @@ Initial release of the offline-first scenario explorer.
 - [Performance measurements](docs/performance.md) cover one synthetic workload
   on one machine, not a general runtime or scalability guarantee.
 
-[Unreleased]: https://github.com/fmueller/merge-carlo/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/fmueller/merge-carlo/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/fmueller/merge-carlo/releases/tag/v0.2.0
 [0.1.1]: https://github.com/fmueller/merge-carlo/releases/tag/v0.1.1
 [0.1.0]: https://github.com/fmueller/merge-carlo/releases/tag/v0.1.0

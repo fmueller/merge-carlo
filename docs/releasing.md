@@ -2,10 +2,6 @@
 
 ## Current candidate and authorization boundary
 
-**Version `0.2.0` is prepared but not published.** Its package version, README and
-[release notes](release-notes-v0.2.0.md) are ready. Before you tag it, make the
-[changes of the release day](#changes-of-the-release-day).
-
 Version `0.1.1` is the first PyPI release, published and verified on 2026-10-31
 under T-067. Its TestPyPI rehearsal, PyPI distribution checks, clean installation,
 offline demo and actual package-page rendering passed. The v0.1.0 GitHub release

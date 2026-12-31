@@ -21,10 +21,6 @@ models. No part of merge-carlo calls an LLM or writes to GitHub.
 
 ## Install
 
-> [!NOTE]
-> **Version 0.2.0 is not on PyPI yet.** Until it is, the install commands below fail, and links to `v0.2.0` do not
-> open. The published version is 0.1.1; see [its page on PyPI](https://pypi.org/project/merge-carlo/0.1.1/).
-
 Requires Python 3.12–3.14. Install the CLI in an isolated environment with
 [uv](https://docs.astral.sh/uv/):
 
